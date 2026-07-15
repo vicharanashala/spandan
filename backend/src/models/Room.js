@@ -71,6 +71,7 @@ const roomSchema = new mongoose.Schema({
     segmentTime: { type: Number, default: 10 },
     questionsPerSegment: { type: Number, default: 5 },
     difficulty: { type: String, default: 'medium' },
+    adaptiveDifficulty: { type: Boolean, default: false },
     questionProvider: { type: String, default: 'minimax' },
     questionTypeMix: {
       MCQ: { type: Number, default: 0 },
