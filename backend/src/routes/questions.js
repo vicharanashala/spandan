@@ -52,12 +52,13 @@ const generationLimit = (req, res, next) => {
 
 router.post('/generate', authorize('teacher'), requireApprovedTeacher, generationLimit, async (req, res) => {
   try {
-    const { transcript, config, roomId } = req.body
+    const { transcript, config } = req.body
     const {
       numQuestions = 2,
       difficulty = 'medium',
       provider = 'minimax',
-      questionTypeMix = null
+      questionTypeMix = null,
+      roomId = null
     } = config || {}
 
     if (typeof transcript !== 'string' || transcript.trim().length === 0) {
