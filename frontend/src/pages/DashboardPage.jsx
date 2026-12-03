@@ -7,8 +7,11 @@ import useSocketStore from '../stores/socketStore'
 import Sidebar from '../components/Sidebar'
 import useIsMobile from '../hooks/useIsMobile'
 import useNow from '../hooks/useNow'
+import { classApi } from '../lib/api'
 import { PageHeader, pageWash, greeting, dateLabel, LiveClock, inputStyle, primaryButton, ChoiceCard, RoomCard, Pill, EmptyState } from '../components/AppUI'
 import { StatTile, TileGrid, SectionLabel, SectionHeader, cardStyle } from '../components/InsightUI'
+import { ChartColumn, CircleDot, Clapperboard, Hand, Inbox, Library, MessageSquare, Mic, Plus } from 'lucide-react'
+import { Ico } from '../components/icons'
 
 function DashboardPage() {
   const navigate = useNavigate()
@@ -23,6 +26,8 @@ function DashboardPage() {
   const [videoUrl, setVideoUrl] = useState('')
   const [isCreating, setIsCreating] = useState(false)
   const [checked, setChecked] = useState(false)
+  const [classes, setClasses] = useState([])
+  const [createError, setCreateError] = useState('')
 
   // Video Mode needs a Chromium browser (getDisplayMedia tab-audio capture on the teacher side).
   const isChromium = /Chrome|Edg/.test(navigator.userAgent) && !/OPR|Opera/.test(navigator.userAgent)
@@ -35,15 +40,41 @@ function DashboardPage() {
     totalResponses: 0
   })
 
+  const { socket } = useSocketStore()
+
+  const fetchClassesList = async () => {
+    try {
+      const data = await classApi.getAll()
+      setClasses(data.classes || [])
+    } catch (err) {
+      // non-fatal
+    }
+  }
+
   // Initial setup
   useEffect(() => {
     if (token) {
       setAuthToken(token)
       fetchRooms()
       fetchTeacherStats()
+      fetchClassesList()
     }
     setChecked(true)
   }, [token])
+
+  useEffect(() => {
+    if (!socket) return
+    const refresh = () => {
+      fetchRooms()
+      fetchClassesList()
+    }
+    socket.on('class:session-started', refresh)
+    socket.on('class:updated', refresh)
+    return () => {
+      socket.off('class:session-started', refresh)
+      socket.off('class:updated', refresh)
+    }
+  }, [socket])
 
   const fetchTeacherStats = async () => {
     try {
@@ -100,9 +131,14 @@ function DashboardPage() {
   }, [checked, token, navigate])
 
   const handleCreateRoom = async () => {
+    if (hasLiveClassSession) {
+      setCreateError('End the current live session first.')
+      return
+    }
     if (!roomName.trim()) return
     if (mode === 'video' && !isValidYouTube(videoUrl)) return
     setIsCreating(true)
+    setCreateError('')
     try {
       const settings = { mode }
       if (mode === 'video') settings.videoUrl = videoUrl.trim()
@@ -110,8 +146,10 @@ function DashboardPage() {
       setRoomName('')
       setVideoUrl('')
       setMode('normal')
+      await fetchRooms()
     } catch (err) {
       console.error('Failed to create room:', err)
+      setCreateError(err.message || 'Failed to create room')
     } finally {
       setIsCreating(false)
     }
@@ -143,7 +181,11 @@ function DashboardPage() {
     )
   }
 
-  const disabled = isCreating || !roomName.trim() || (mode === 'video' && !isValidYouTube(videoUrl))
+  const hasLiveClassSession = Boolean(
+    (classes && classes.some(c => c.activeSession)) ||
+    (rooms && rooms.some(r => r.classId && !r.endedAt && r.isActive !== false))
+  )
+  const disabled = isCreating || hasLiveClassSession || !roomName.trim() || (mode === 'video' && !isValidYouTube(videoUrl))
   const activeRooms = (rooms || []).filter(r => !r.endedAt)
   const firstName = (user?.name || 'Teacher').split(' ')[0]
 
@@ -169,7 +211,7 @@ function DashboardPage() {
         maxWidth: '100%',
         boxSizing: 'border-box'
       }}>
-        <PageHeader isMobile={isMobile} icon="👋" eyebrow={<>{dateLabel(now)} · <LiveClock /></>}
+        <PageHeader isMobile={isMobile} icon={Hand} eyebrow={<>{dateLabel(now)} · <LiveClock /></>}
           title={`${greeting(now)}, ${firstName}!`} subtitle="Manage your rooms and questions" />
 
         {/* Dashboard content */}
@@ -177,17 +219,57 @@ function DashboardPage() {
           <SectionLabel>Overview</SectionLabel>
           <TileGrid isMobile={isMobile} cols={4} tour="stats">
             {[
-              { icon: '📚', label: 'Total rooms', value: stats.totalRooms, sub: `${stats.totalRooms - stats.activeRooms} ended`, tint: 'var(--accent)' },
-              { icon: '🟢', label: 'Active rooms', value: stats.activeRooms, sub: stats.activeRooms ? 'open right now' : 'none open', tint: '#10b981' },
-              { icon: '📊', label: 'Total polls', value: stats.totalPolls, sub: stats.totalRooms ? `${Math.round(stats.totalPolls / stats.totalRooms * 10) / 10} per room` : 'across all rooms', tint: '#8b5cf6' },
-              { icon: '💬', label: 'Total responses', value: stats.totalResponses.toLocaleString(), sub: stats.totalPolls ? `${Math.round(stats.totalResponses / stats.totalPolls)} per poll` : 'student answers', tint: '#0ea5e9' },
+              { icon: Library, label: 'Total rooms', value: stats.totalRooms, sub: `${stats.totalRooms - stats.activeRooms} ended`, tint: 'var(--accent)' },
+              { icon: CircleDot, label: 'Active rooms', value: stats.activeRooms, sub: stats.activeRooms ? 'open right now' : 'none open', tint: '#10b981' },
+              { icon: ChartColumn, label: 'Total polls', value: stats.totalPolls, sub: stats.totalRooms ? `${Math.round(stats.totalPolls / stats.totalRooms * 10) / 10} per room` : 'across all rooms', tint: '#8b5cf6' },
+              { icon: MessageSquare, label: 'Total responses', value: stats.totalResponses.toLocaleString(), sub: stats.totalPolls ? `${Math.round(stats.totalResponses / stats.totalPolls)} per poll` : 'student answers', tint: '#0ea5e9' },
             ].map(t => <StatTile key={t.label} {...t} isMobile={isMobile} />)}
           </TileGrid>
 
           {/* Create Room Section */}
           <SectionLabel>Start a session</SectionLabel>
           <div data-tour="create-room" className="insight-card" style={cardStyle(isMobile)}>
-            <SectionHeader icon="＋" title="Create New Room" hint="Give it a name and pick how you will teach. Students join with the room code." />
+            <SectionHeader
+              icon={Plus}
+              title="Create New Room"
+              hint={
+                hasLiveClassSession
+                  ? 'A live class session is in progress. End the current live session first.'
+                  : 'Give it a name and pick how you will teach. Students join with the room code.'
+              }
+            />
+            {hasLiveClassSession && (
+              <div style={{
+                padding: '10px 14px',
+                borderRadius: '12px',
+                background: 'color-mix(in srgb, #f59e0b 12%, var(--bg-card))',
+                border: '1px solid color-mix(in srgb, #f59e0b 35%, transparent)',
+                color: '#d97706',
+                marginBottom: '14px',
+                fontSize: '13px',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px'
+              }}>
+                <CircleDot size={16} className="app-pulse" />
+                <span>End the current live session first.</span>
+              </div>
+            )}
+            {createError && (
+              <div style={{
+                padding: '10px 14px',
+                borderRadius: '12px',
+                background: 'color-mix(in srgb, #ef4444 12%, var(--bg-card))',
+                border: '1px solid color-mix(in srgb, #ef4444 35%, transparent)',
+                color: '#ef4444',
+                marginBottom: '14px',
+                fontSize: '13px',
+                fontWeight: 600
+              }}>
+                {createError}
+              </div>
+            )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'flex', gap: '12px', flexDirection: isMobile ? 'column' : 'row' }}>
                 <input
@@ -195,14 +277,20 @@ function DashboardPage() {
                   className="app-input"
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
-                  placeholder="Room name, e.g. DBMS Lecture 12"
+                  placeholder={hasLiveClassSession ? 'End the current live session first' : 'Room name, e.g. DBMS Lecture 12'}
                   aria-label="Room name"
+                  disabled={hasLiveClassSession}
                   style={inputStyle({ flex: 1 })}
                   onKeyDown={(e) => e.key === 'Enter' && handleCreateRoom()}
                 />
                 {!isMobile && (
-                  <button onClick={handleCreateRoom} disabled={disabled} style={primaryButton(disabled)}>
-                    {isCreating ? 'Creating…' : '＋ Create Room'}
+                  <button
+                    onClick={handleCreateRoom}
+                    disabled={disabled}
+                    title={hasLiveClassSession ? 'End the current live session first.' : undefined}
+                    style={primaryButton(disabled)}
+                  >
+                    {isCreating ? 'Creating…' : <><Ico as={Plus} /> Create Room</>}
                   </button>
                 )}
               </div>
@@ -210,8 +298,8 @@ function DashboardPage() {
               {/* Room mode */}
               <div role="radiogroup" aria-label="Room mode" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                 {[
-                  { key: 'normal', icon: '🎙️', title: 'Normal', desc: 'Live mic + transcript', tint: 'var(--accent)' },
-                  { key: 'video', icon: '🎬', title: 'Video', desc: 'YouTube video or live link', tint: '#ec4899' }
+                  { key: 'normal', icon: Mic, title: 'Normal', desc: 'Live mic + transcript', tint: 'var(--accent)' },
+                  { key: 'video', icon: Clapperboard, title: 'Video', desc: 'YouTube video or live link', tint: '#ec4899' }
                 ].map((opt) => (
                   <ChoiceCard key={opt.key} icon={opt.icon} title={opt.title} description={opt.desc} tint={opt.tint} active={mode === opt.key} onClick={() => setMode(opt.key)} />
                 ))}
@@ -253,8 +341,13 @@ function DashboardPage() {
               )}
               {/* phones: the button comes below the Normal / Video selector, at full width */}
               {isMobile && (
-                <button onClick={handleCreateRoom} disabled={disabled} style={primaryButton(disabled, { width: '100%' })}>
-                  {isCreating ? 'Creating…' : '＋ Create Room'}
+                <button
+                  onClick={handleCreateRoom}
+                  disabled={disabled}
+                  title={hasLiveClassSession ? 'End the current live session first.' : undefined}
+                  style={primaryButton(disabled, { width: '100%' })}
+                >
+                  {isCreating ? 'Creating…' : <><Ico as={Plus} /> Create Room</>}
                 </button>
               )}
             </div>
@@ -271,7 +364,7 @@ function DashboardPage() {
               {activeRooms.map((room) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? '🎬' : '🎙️'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
                   tint={room.settings?.mode === 'video' ? '#ec4899' : 'var(--accent)'}
                   title={room.name}
                   code={room.code}
@@ -284,7 +377,7 @@ function DashboardPage() {
               ))}
             </div>
           ) : (
-            <EmptyState icon="📭" title="No active rooms" description="Create your first room above. It will appear here while it is open." />
+            <EmptyState icon={Inbox} title="No active rooms" description="Create your first room above. It will appear here while it is open." />
           )}
         </div>
       </div>

@@ -26,6 +26,7 @@ import transcriptRoutes from './routes/transcripts.js'
 import responseRoutes from './routes/responses.js'
 import researchRoutes from './routes/research.js'
 import adminRoutes from './routes/admin.js'
+import classRoutes from './routes/classes.js'
 
 // Import models for reference
 import './models/index.js'
@@ -391,6 +392,7 @@ app.use('/api/transcripts', transcriptRoutes)
 app.use('/api/responses', responseRoutes)
 app.use('/api/research', researchRoutes)
 app.use('/api/admin', adminRoutes)
+app.use('/api/classes', classRoutes)
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -418,6 +420,7 @@ async function authenticateSocket(socket, token) {
   socket.data.role = u?.role || null
   socket.data.tokenExp = decoded.exp || null // seconds since epoch; used to enforce freshness below
   connectedUsers.set(socket.id, decoded.userId)
+  socket.join('user:' + decoded.userId)
   return socket.data
 }
 
@@ -576,7 +579,17 @@ io.on('connection', (socket) => {
       // Authorize BEFORE subscribing to the room channel: resolve the room and check that this
       // caller is allowed in (teacher must own it; student may join an active room by code).
       const room = await Room.findByCode(roomCode)
-      const decision = canJoinRoom({ role, userId, room })
+      let isClassMember = false
+      if (room?.classId && role === 'student') {
+        const ClassMember = (await import('./models/ClassMember.js')).default
+        const membership = await ClassMember.findOne({
+          classId: room.classId,
+          studentId: userId,
+          status: 'active'
+        })
+        isClassMember = !!membership
+      }
+      const decision = canJoinRoom({ role, userId, room, isClassMember })
       if (!decision.ok) {
         socket.emit('room:error', { error: decision.error })
         return
@@ -607,9 +620,52 @@ io.on('connection', (socket) => {
       if (vp) socket.emit('video:progress', { time: vp.time, playing: vp.playing })
       // If the teacher's question popup is currently open, a late-joining student must start paused.
       if (videoPaused.get(roomCode)) socket.emit('video:pause')
+
+      // Late-join recovery: if an active question is running and student has not answered it yet, surface it
+      if (role === 'student' && room.currentQuestion) {
+        try {
+          const Question = (await import('./models/Question.js')).default
+          const Response = (await import('./models/Response.js')).default
+          const q = await Question.findById(room.currentQuestion).lean()
+          if (q && (!q.closeAt || new Date(q.closeAt) > new Date())) {
+            const alreadyAnswered = await Response.findOne({ questionId: q._id, studentId: userId })
+            if (!alreadyAnswered) {
+              socket.emit('question:started', {
+                questionId: q._id,
+                question: sanitizeQuestionForStudents(q),
+                timer: q.timeToAnswer || 30,
+                startTime: Date.now()
+              })
+            }
+          }
+        } catch { /* non-fatal */ }
+      }
     } catch (error) {
       console.error('Error in room:join:', error)
       socket.emit('room:error', { error: 'Failed to join room' })
+    }
+  })
+
+  // Class subscriptions for real-time class room events
+  socket.on('class:join', (data) => {
+    const classId = typeof data === 'string' ? data : data?.classId
+    if (classId) {
+      const roomKey = `class:${classId}`
+      socket.join(roomKey)
+      if (!socket.data) socket.data = {}
+      if (!socket.data.joinedClasses) socket.data.joinedClasses = new Set()
+      socket.data.joinedClasses.add(roomKey)
+    }
+  })
+
+  socket.on('class:leave', (data) => {
+    const classId = typeof data === 'string' ? data : data?.classId
+    if (classId) {
+      const roomKey = `class:${classId}`
+      socket.leave(roomKey)
+      if (socket.data?.joinedClasses) {
+        socket.data.joinedClasses.delete(roomKey)
+      }
     }
   })
 
@@ -717,6 +773,12 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (socket.data?._expiryTimer) { clearTimeout(socket.data._expiryTimer); socket.data._expiryTimer = null }
+    if (socket.data?.joinedClasses) {
+      for (const roomKey of socket.data.joinedClasses) {
+        socket.leave(roomKey)
+      }
+      socket.data.joinedClasses.clear()
+    }
     const userId = connectedUsers.get(socket.id)
     connectedUsers.delete(socket.id)
     console.log('Client disconnected:', socket.id, userId ? `(user: ${userId})` : '')

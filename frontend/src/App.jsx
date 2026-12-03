@@ -1,3 +1,4 @@
+
 import React, { useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import useThemeStore from './stores/themeStore'
@@ -21,6 +22,10 @@ import ProfilePage from './pages/ProfilePage'
 import HelpModal from './components/HelpModal'
 import Tour from './components/Tour'
 import AdminPage from './pages/AdminPage'
+import TeacherClassesPage from './pages/TeacherClassesPage'
+import TeacherClassDetailPage from './pages/TeacherClassDetailPage'
+import StudentClassesPage from './pages/StudentClassesPage'
+import StudentClassDetailPage from './pages/StudentClassDetailPage'
 import { isTokenExpired } from './lib/jwt.js'
 
 function App() {
@@ -28,10 +33,6 @@ function App() {
   const { token, isAuthenticated } = useAuthStore()
   const { connect, disconnect } = useSocketStore()
 
-  // On load, if the persisted token is already expired (e.g. the app was opened from a bookmark with a
-  // cached session), drop it immediately so the user lands on the login screen with a clear message
-  // instead of a logged-in-looking UI that only fails when they try to answer. This backs up the
-  // onRehydrateStorage check in authStore for any timing edge.
   useEffect(() => {
     const { token: t } = useAuthStore.getState()
     if (t && isTokenExpired(t)) {
@@ -39,7 +40,6 @@ function App() {
     }
   }, [])
 
-  // Connect socket when user is authenticated with valid token
   useEffect(() => {
     if (token && isAuthenticated) {
       console.log('App: connecting socket with token')
@@ -50,7 +50,6 @@ function App() {
     }
   }, [token, isAuthenticated, connect, disconnect])
 
-  // Cleanup socket on unmount
   useEffect(() => {
     return () => {
       disconnect()
@@ -67,92 +66,198 @@ function App() {
 
   return (
     <BrowserRouter basename="/spandan">
-      {/* Mounted once for every page: the ⓘ help popup and the guided tour overlay (auto-starts per page). */}
       <HelpModal />
       <Tour />
+
       <Routes>
         <Route path="/" element={<AuthPage />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="/teacher" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <DashboardPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/teacher/create-room" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <CreateRoomPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/teacher/manage-room" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <ManageRoomPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/teacher/profile" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <ProfilePage />
-          </ProtectedRoute>
-        } />
-        <Route path="/teacher/room-history" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <RoomHistoryPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/teacher/room/:roomId" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <RoomDetailPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/teacher/room/:roomId/results" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <RoomResultsPage />
-          </ProtectedRoute>
-        } />
-        {/* The old sidebar "Manual" pages are gone (help now lives in the ⓘ popup); keep bookmarks working. */}
-        <Route path="/teacher/help" element={<Navigate to="/teacher" replace />} />
-        <Route path="/student/help" element={<Navigate to="/student" replace />} />
-        {/* Admin-only: teacher approval page. Guarded to teachers here and to isAdmin inside the page + API. */}
-        <Route path="/admin" element={
-          <ProtectedRoute allowedRoles={['teacher']}>
-            <AdminPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/student" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <StudentDashboard />
-          </ProtectedRoute>
-        } />
-        <Route path="/student/performance" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <StudentPerformancePage />
-          </ProtectedRoute>
-        } />
-        <Route path="/student/join-room" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <JoinRoomPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/student/room-history" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <RoomHistoryPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/student/profile" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <ProfilePage />
-          </ProtectedRoute>
-        } />
-        <Route path="/student/room/:roomId/results" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <RoomResultsPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/student/session/:roomCode" element={
-          <ProtectedRoute allowedRoles={['student']}>
-            <StudentRoomPage />
-          </ProtectedRoute>
-        } />
+
+        {/* Teacher routes */}
+        <Route
+          path="/teacher"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <DashboardPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/classes"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <TeacherClassesPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/classes/:id"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <TeacherClassDetailPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/create-room"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <CreateRoomPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/manage-room"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <ManageRoomPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/profile"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <ProfilePage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/room-history"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <RoomHistoryPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/room/:roomId"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <RoomDetailPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/room/:roomId/results"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <RoomResultsPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/teacher/help"
+          element={<Navigate to="/teacher" replace />}
+        />
+
+        <Route
+          path="/student/help"
+          element={<Navigate to="/student" replace />}
+        />
+
+        {/* Admin route */}
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute allowedRoles={['teacher']}>
+              <AdminPage />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Student routes */}
+        <Route
+          path="/student"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <StudentDashboard />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/classes"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <StudentClassesPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/classes/:id"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <StudentClassDetailPage />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Student Performance page */}
+        <Route
+          path="/student/performance"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <StudentPerformancePage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/join-room"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <JoinRoomPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/room-history"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <RoomHistoryPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/profile"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <ProfilePage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/room/:roomId/results"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <RoomResultsPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/student/session/:roomCode"
+          element={
+            <ProtectedRoute allowedRoles={['student']}>
+              <StudentRoomPage />
+            </ProtectedRoute>
+          }
+        />
       </Routes>
     </BrowserRouter>
   )

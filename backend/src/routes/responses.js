@@ -477,6 +477,7 @@ router.get('/performance/student/:studentId', async (req, res) => {
     const mongoose = (await import('mongoose')).default
 
     const { studentId } = req.params
+    const { classId } = req.query
     const currentUser = req.user
 
     if (!mongoose.Types.ObjectId.isValid(studentId)) {
@@ -492,6 +493,10 @@ router.get('/performance/student/:studentId', async (req, res) => {
     }
 
     const studentObjectId = new mongoose.Types.ObjectId(studentId)
+    if (classId && !mongoose.Types.ObjectId.isValid(classId)) {
+      return res.status(400).json({ error: 'Invalid classId' })
+    }
+    const classObjectId = classId ? new mongoose.Types.ObjectId(classId) : null
 
     if (currentUser.role === 'teacher') {
       const [studentRoomIds, teacherRoomIds] = await Promise.all([
@@ -565,10 +570,13 @@ router.get('/performance/student/:studentId', async (req, res) => {
       .filter(id => mongoose.Types.ObjectId.isValid(id))
       .map(id => new mongoose.Types.ObjectId(id))
 
-    const completedRooms = await Room.find({
+    const completedRoomFilter = {
       _id: { $in: roomObjectIds },
       endedAt: { $ne: null }
-    })
+    }
+    if (classObjectId) completedRoomFilter.classId = classObjectId
+
+    const completedRooms = await Room.find(completedRoomFilter)
       .select('_id name code createdAt updatedAt endedAt')
       .sort({ endedAt: 1 })
       .lean()
