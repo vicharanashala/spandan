@@ -190,22 +190,22 @@ export function SectionNav({ sections, isMobile }) {
 }
 
 // ---------- Question-wise tables: the clickable question number, and the question shown on expand ----------
-export function QPill({ n, open, compact }) {
+export function QPill({ n, label, open, compact }) {
   return (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 3, padding: compact ? '3px 7px' : '3px 10px', borderRadius: 999, fontWeight: 700, fontSize: compact ? 12 : 12.5, whiteSpace: 'nowrap',
       color: open ? '#fff' : 'var(--accent)', background: open ? 'var(--accent)' : tintBg('var(--accent)', 10),
       border: `1px solid ${open ? 'transparent' : tintBg('var(--accent)', 30)}`
     }}>
-      {open ? <ChevronDown size={12} strokeWidth={2.5} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={2.5} aria-hidden="true" />}Q{n}
+      {open ? <ChevronDown size={12} strokeWidth={2.5} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={2.5} aria-hidden="true" />}{label ?? `Q${n}`}
     </span>
   )
 }
 
-export function QuestionBox({ n, type, text, children }) {
+export function QuestionBox({ n, label, type, text, children }) {
   return (
     <div style={{ marginBottom: 14, padding: '12px 14px', borderRadius: 12, background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderLeft: '4px solid var(--accent)' }}>
-      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>Q{n}{type ? ` · ${type}` : ''}</div>
+      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>{label ?? `Q${n}`}{type ? ` · ${type}` : ''}</div>
       <div style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.45, color: 'var(--text-primary)' }}>{text}</div>
       {children}
     </div>

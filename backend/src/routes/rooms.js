@@ -3,7 +3,8 @@ import { createRoom, getRoomById, getRoomByCode, getRoomsByTeacher, getRoomsBySt
 import { authenticate } from '../middleware/auth.js'
 import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
-import { rebuildSnapshot } from '../services/resultsSnapshot.js'
+import { rebuildSnapshot, invalidate as invalidateSnapshot } from '../services/resultsSnapshot.js'
+import { pregenerateNeededRemediation } from '../services/questionService.js'
 import { prewarmInsights } from '../services/insightsCache.js'
 
 const router = express.Router()
@@ -161,6 +162,12 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
       rebuildSnapshot(room._id).catch((e) => console.error('[rooms] snapshot pre-warm failed:', e.message))
       // Same for the results-page insights: computed once here (works with or without Redis).
       prewarmInsights(room._id).catch((e) => console.error('[rooms] insights pre-warm failed:', e.message))
+      // Generate any follow-ups students will actually need (each student's hardest N wrong answers) that
+      // weren't pre-generated during class. Students hitting /remediation/generate meanwhile just wait on the
+      // same in-flight generation. Drop the results snapshot afterwards so it picks the new follow-ups up.
+      pregenerateNeededRemediation(room._id)
+        .then((n) => (n > 0 ? invalidateSnapshot(room._id) : null))
+        .catch((e) => console.error('[rooms] follow-up top-up failed:', e.message))
     }
     
     res.json({ message: 'Room updated successfully', room: updatedRoom })

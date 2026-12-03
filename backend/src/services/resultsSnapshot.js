@@ -149,6 +149,8 @@ export async function buildSnapshot(roomId) {
           responseTime: resp.responseTime,
           pointsEarned: resp.points
         }),
+        // Follow-up explanation: only once answered (see GET /responses/room/:roomId/student/:studentId).
+        ...(q.isRemediation && resp && q.explanation ? { explanation: q.explanation } : {}),
         createdAt: q.createdAt
       }
     }).filter(Boolean)

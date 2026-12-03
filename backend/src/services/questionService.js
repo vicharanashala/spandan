@@ -1,5 +1,6 @@
 import dotenv from 'dotenv'
 dotenv.config()
+import mongoose from 'mongoose'
 import Question from '../models/Question.js'
 import Response from '../models/Response.js'
 import Room from '../models/Room.js'
@@ -949,3 +950,77 @@ export async function ensureRemediationQuestion(roomId, parentQuestion, provider
     return null
   }
 }
+
+// --- Selective follow-up generation ---------------------------------------------------------------
+// Each student only gets their `maxFollowUpQuestions` HARDEST wrong questions (lowest class accuracy
+// first — see routes/remediation.js), so generating a follow-up for every question anyone missed
+// wastes LLM calls. These two helpers generate only what will actually be needed.
+
+async function classAccuracyMap(roomId) {
+  const grouped = await Response.aggregate([
+    { $match: { roomId: new mongoose.Types.ObjectId(String(roomId)), isRemediation: { $ne: true } } },
+    { $group: { _id: '$questionId', total: { $sum: 1 }, correct: { $sum: { $cond: ['$isCorrect', 1, 0] } } } }
+  ])
+  return new Map(grouped.map((g) => [String(g._id), g.total > 0 ? g.correct / g.total : 0]))
+}
+
+// During class: true only if this question is among the `n` lowest-accuracy questions so far. Any
+// student who got it wrong is then guaranteed to be served its follow-up (ties count against it, to
+// stay on the safe side), so generating it early can never be wasted. Anything else is left for the
+// room-end top-up below, which knows exactly who needs what.
+export async function isAmongHardestQuestions(roomId, questionId, n) {
+  const acc = await classAccuracyMap(roomId)
+  const qid = String(questionId)
+  const target = acc.get(qid)
+  if (target === undefined) return true
+  let ahead = 0
+  for (const [id, a] of acc) if (id !== qid && a <= target) ahead++
+  return ahead < n
+}
+
+// At room end: work out each student's hardest `max` wrong questions (same rule as /remediation/generate),
+// and generate follow-ups only for the union of those that aren't ready yet. Returns how many are ready.
+export async function pregenerateNeededRemediation(roomId, { concurrency = 3 } = {}) {
+  const room = await Room.findById(roomId).select('settings').lean()
+  const configured = room?.settings?.maxFollowUpQuestions
+  const maxFollowUps = Math.max(0, Math.min(5, Number.isFinite(configured) ? configured : 2))
+  if (!room || maxFollowUps === 0) return 0
+  const provider = room.settings?.questionProvider || 'minimax'
+
+  const [wrong, acc] = await Promise.all([
+    Response.find({ roomId, isCorrect: false, isRemediation: { $ne: true } }).select('studentId questionId').lean(),
+    classAccuracyMap(roomId)
+  ])
+
+  const byStudent = new Map()
+  for (const r of wrong) {
+    const sid = String(r.studentId)
+    if (!byStudent.has(sid)) byStudent.set(sid, [])
+    byStudent.get(sid).push(String(r.questionId))
+  }
+  const needed = new Set()
+  for (const qids of byStudent.values()) {
+    qids.sort((a, b) => (acc.get(a) || 0) - (acc.get(b) || 0)).slice(0, maxFollowUps).forEach((q) => needed.add(q))
+  }
+  if (needed.size === 0) return 0
+
+  const parents = await Question.find({ _id: { $in: [...needed] } }).lean()
+  console.log(`[remediation] Room ended: ${needed.size} follow-up question(s) needed (max ${maxFollowUps} per student)`)
+
+  let next = 0
+  let ready = 0
+  const worker = async () => {
+    while (next < parents.length) {
+      const parent = parents[next++]
+      try {
+        if (await ensureRemediationQuestion(roomId, parent, provider)) ready++
+      } catch (e) {
+        console.error('[remediation] Room-end generation failed for question:', parent._id, e.message)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, parents.length) }, worker))
+  console.log(`[remediation] Room-end generation finished: ${ready}/${parents.length} ready`)
+  return ready
+}
+

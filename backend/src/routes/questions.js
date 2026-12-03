@@ -229,7 +229,7 @@ router.get('/', async (req, res) => {
     // follow-ups via /responses/room/:roomId/student/:id). Only the teacher's results page opts in
     // (?includeRemediation=true) to review them, and then only finished ones — never the
     // '(generating…)' / failed placeholders.
-    const teacherWantsFollowUps = isTeacher && includeRemediation === 'true'
+    const teacherWantsFollowUps = isTeacher && includeRemediation === 'true' && !!room?.endedAt // hidden until the room ends
     const notRemediation = { isRemediation: { $ne: true } }
     const filter = isTeacher
       ? (teacherWantsFollowUps

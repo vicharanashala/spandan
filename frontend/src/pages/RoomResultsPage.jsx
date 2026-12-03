@@ -5,7 +5,7 @@ import useRoomStore from '../stores/roomStore'
 import useSocketStore from '../stores/socketStore'
 import Sidebar from '../components/Sidebar'
 import { PageHeader, Pill } from '../components/AppUI'
-import { SectionHeader, cardStyle } from '../components/InsightUI'
+import { SectionHeader, cardStyle, QPill, QuestionBox } from '../components/InsightUI'
 import { API_URL } from '../config.js'
 import { fetchAllRoomQuestions } from '../services/questionService'
 import useIsMobile from '../hooks/useIsMobile'
@@ -20,6 +20,18 @@ import { Ico, renderIcon } from '../components/icons'
 const tintBg = (c, pct) => `color-mix(in srgb, ${c} ${pct}%, transparent)`
 const toneInk = (c) => `color-mix(in srgb, ${c}, white var(--tone-lift))`
 
+// Follow-up questions are LLM-generated and may contain HTML entities (&amp; etc.) — decode for display.
+const decodeHtml = (text) => {
+  if (!text || typeof text !== 'string') return text || ''
+  const el = document.createElement('textarea')
+  el.innerHTML = text
+  return el.value
+}
+
+// Follow-up table cells — same look as the class Question-wise analysis table (StudentInsights/RoomInsights).
+const fuTh = { textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--border-color)', fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600, whiteSpace: 'nowrap' }
+const fuTd = { padding: '8px 10px', borderBottom: '1px solid var(--border-color)', whiteSpace: 'nowrap' }
+
 function RoomResultsPage() {
   const { roomId } = useParams()
   const navigate = useNavigate()
@@ -30,6 +42,7 @@ function RoomResultsPage() {
 
   const [room, setRoom] = useState(null)
   const [questions, setQuestions] = useState([])
+  const [openFollowUp, setOpenFollowUp] = useState(null) // expanded follow-up question id (click F1, F2…)
   const [responses, setResponses] = useState({})
   const [isLoading, setIsLoading] = useState(true)
   const [insights, setInsights] = useState(null)   // GET /responses/insights/:roomId (teacher: full, student: own results vs class)
@@ -245,6 +258,7 @@ function RoomResultsPage() {
   // than the quiz itself — split them into their own reviewable section instead of the main list.
   const mainQuestions = questions.filter(q => !q.isRemediation)
   const remediationQuestions = questions.filter(q => q.isRemediation)
+  const isTeacherView = user?.role === 'teacher'
 
   // Fallback summary cards — only shown if the insights call failed. Normally each role's single tile
   // row lives in RoomInsights / StudentInsights (one source of numbers, no duplicates).
@@ -633,163 +647,80 @@ function RoomResultsPage() {
                   : 'Extra practice questions based on what you missed above. They don\'t count toward your points or rank.'}
               />
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                {remediationQuestions.map((q, index) => {
-                  const qStats = responses[q._id] || {}
-                  const isTeacher = user?.role === 'teacher'
-
-                  const correctRate = isTeacher && qStats.totalResponses > 0
-                    ? Math.round((qStats.correctCount / qStats.totalResponses) * 100)
-                    : q.answered ? (q.isCorrect ? 100 : 0) : null
-
-                  const scoreColor = isTeacher
-                    ? (correctRate >= 70 ? '#059669' : correctRate >= 40 ? '#d97706' : '#dc2626')
-                    : (q.answered ? (q.isCorrect ? '#059669' : '#dc2626') : '#d97706')
-
-                  return (
-                    <div key={q._id} style={{
-                      padding: isMobile ? '16px' : '20px',
-                      background: 'var(--bg-primary)',
-                      borderRadius: 'var(--radius)',
-                      border: '1px solid var(--border-color)',
-                      minWidth: 0
-                    }}>
-                      <div style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        gap: '16px',
-                        flexDirection: isMobile ? 'column' : 'row'
-                      }}>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
-                            <Pill tone="#8b5cf6">Follow-up Q{index + 1} · practice</Pill>
-                            {!isTeacher && q.answered && (
-                              <Pill tone={q.isCorrect ? '#059669' : '#dc2626'}>
-                                {q.isCorrect ? <><Ico as={Check} /> Correct</> : <><Ico as={X} /> Incorrect</>}
-                              </Pill>
+              <div className="thin-scroll" style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', color: 'var(--text-primary)' }}>
+                  <thead>
+                    <tr>
+                      <th style={fuTh}>#</th>
+                      {isTeacherView
+                        ? <><th style={fuTh}>Class correct</th><th style={fuTh}>Responses</th></>
+                        : <th style={fuTh}>Your result</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {remediationQuestions.map((q, index) => {
+                      const isOpen = openFollowUp === q._id
+                      const qStats = responses[q._id] || {}
+                      const correctRate = isTeacherView && qStats.totalResponses > 0
+                        ? Math.round((qStats.correctCount / qStats.totalResponses) * 100)
+                        : null
+                      // Only reveal the correct answer once the student has answered (teachers always see it).
+                      const showCorrectAnswer = isTeacherView || q.answered
+                      return (
+                        <React.Fragment key={q._id}>
+                          <tr onClick={() => setOpenFollowUp(isOpen ? null : q._id)} aria-expanded={isOpen}
+                            style={{ cursor: 'pointer', background: isOpen ? 'var(--nav-hover)' : 'transparent' }}>
+                            <td style={fuTd}><QPill n={index + 1} label={`F${index + 1}`} open={isOpen} compact={isMobile} /></td>
+                            {isTeacherView ? (
+                              <>
+                                <td style={fuTd}>{correctRate !== null ? `${correctRate}%` : '—'}</td>
+                                <td style={fuTd}>{qStats.totalResponses || 0}</td>
+                              </>
+                            ) : (
+                              <td style={fuTd}>
+                                {!q.answered
+                                  ? <span style={{ color: 'var(--text-secondary)' }}>not answered</span>
+                                  : q.isCorrect
+                                    ? <span style={{ color: toneInk('#059669'), fontWeight: 700 }}><Ico as={Check} /> correct</span>
+                                    : <span style={{ color: toneInk('#dc2626'), fontWeight: 700 }}><Ico as={X} /> incorrect</span>}
+                              </td>
                             )}
-                          </div>
-                          <p style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', margin: '0 0 14px', lineHeight: 1.45 }}>
-                            {q.question}
-                          </p>
-
-                          <div style={{ display: 'grid', gap: '8px' }}>
-                            {q.options && q.options.map((opt, optIdx) => {
-                              // for follow-up questions, only reveal correct answer if student has answered
-                              // (teachers always see the correct answer)
-                              const showCorrectAnswer = isTeacher || q.answered
-                              const isCorrect = showCorrectAnswer && opt.isCorrect
-                              const isSelected = q.selectedOption === optIdx
-                              const showAsSelected = isTeacher ? isCorrect : isSelected
-                              const highlightStyle = showAsSelected
-                                ? (isTeacher ? tintBg('#059669', 12) : (isSelected ? (isCorrect ? tintBg('#059669', 12) : tintBg('#dc2626', 12)) : tintBg('#059669', 12)))
-                                : 'var(--bg-card)'
-                              const borderStyle = showAsSelected
-                                ? (isTeacher ? '2px solid #059669' : (isSelected ? '2px solid var(--accent)' : '2px solid #059669'))
-                                : '1px solid var(--border-color)'
-
-                              return (
-                                <div key={optIdx} style={{
-                                  padding: '10px 14px',
-                                  background: highlightStyle,
-                                  borderRadius: 'var(--radius-sm)',
-                                  border: borderStyle,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '12px',
-                                  minWidth: 0
-                                }}>
-                                  <span style={{
-                                    width: '24px',
-                                    height: '24px',
-                                    borderRadius: '50%',
-                                    background: isCorrect ? '#059669' : 'var(--border-color)',
-                                    color: isCorrect ? 'white' : 'var(--text-secondary)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    fontSize: '11px',
-                                    fontWeight: 700,
-                                    flexShrink: 0
-                                  }}>
-                                    {String.fromCharCode(65 + optIdx)}
-                                  </span>
-                                  <span style={{
-                                    fontSize: '14px',
-                                    color: 'var(--text-primary)',
-                                    fontWeight: isCorrect ? 600 : 400,
-                                    minWidth: 0
-                                  }}>
-                                    {opt.text}
-                                  </span>
-                                  {isTeacher && isCorrect && (
-                                    <span style={{ marginLeft: 'auto', color: toneInk('#059669'), fontSize: '14px', flexShrink: 0, display: 'inline-flex' }}><Check size={16} strokeWidth={2.75} aria-label="Correct" /></span>
-                                  )}
-                                  {!isTeacher && isSelected && (
-                                    <span style={{ marginLeft: 'auto', color: 'var(--accent)', fontSize: '13px', fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap' }}>Your answer</span>
-                                  )}
-                                  {!isTeacher && isCorrect && !isSelected && (
-                                    <span style={{ marginLeft: 'auto', color: toneInk('#059669'), fontSize: '13px', fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap' }}>Correct answer</span>
-                                  )}
-                                </div>
-                              )
-                            })}
-                          </div>
-
-                          {!isTeacher && !q.answered && (
-                            <div style={{
-                              marginTop: '12px',
-                              padding: '10px 14px',
-                              background: tintBg('#f59e0b', 12),
-                              border: `1px solid ${tintBg('#f59e0b', 30)}`,
-                              borderRadius: 'var(--radius-sm)',
-                              color: toneInk('#b45309'),
-                              fontSize: '13px',
-                              fontWeight: 600,
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px'
-                            }}>
-                              <TriangleAlert size={16} aria-hidden="true" /> You didn't complete this follow-up question
-                            </div>
+                          </tr>
+                          {isOpen && (
+                            <tr>
+                              <td colSpan={isTeacherView ? 3 : 2} style={{ ...fuTd, whiteSpace: 'normal', background: 'var(--bg-primary)' }}>
+                                <QuestionBox n={index + 1} label={`Follow-up ${index + 1} · practice`} text={q.question} />
+                                <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
+                                  {(q.options || []).map((o, i) => {
+                                    const correct = showCorrectAnswer && o.isCorrect
+                                    const picked = !isTeacherView && q.selectedOption === i
+                                    return (
+                                      <li key={i} style={{ fontWeight: correct ? 700 : 400, color: correct ? toneInk('#059669') : picked ? toneInk('#dc2626') : 'inherit' }}>
+                                        {String.fromCharCode(65 + i)}. {o.text}
+                                        {correct ? <> <Ico as={Check} aria-label="correct" /></> : ''}
+                                        {picked ? ' · your pick' : ''}
+                                      </li>
+                                    )
+                                  })}
+                                </ol>
+                                {showCorrectAnswer && q.explanation && (
+                                  <div style={{ marginTop: '10px', fontSize: '13px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '8px 10px' }}>
+                                    <strong>Explanation:</strong> {decodeHtml(q.explanation)}
+                                  </div>
+                                )}
+                                {!isTeacherView && !q.answered && (
+                                  <div style={{ marginTop: '12px', padding: '10px 14px', background: tintBg('#f59e0b', 12), border: `1px solid ${tintBg('#f59e0b', 30)}`, borderRadius: 'var(--radius-sm)', color: toneInk('#b45309'), fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <TriangleAlert size={16} aria-hidden="true" /> You didn't complete this follow-up question
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
                           )}
-                        </div>
-
-                        <div style={{
-                          minWidth: isMobile ? 0 : '120px',
-                          width: isMobile ? '100%' : 'auto',
-                          textAlign: 'center',
-                          padding: '16px',
-                          background: tintBg(scoreColor, 12),
-                          border: `1px solid ${tintBg(scoreColor, 24)}`,
-                          borderRadius: 'var(--radius)',
-                          flexShrink: 0
-                        }}>
-                          {isTeacher ? (
-                            <>
-                              <div style={{ fontSize: isMobile ? '28px' : '32px', fontWeight: 700, letterSpacing: '-0.02em', color: toneInk(scoreColor) }}>
-                                {correctRate !== null ? `${correctRate}%` : '—'}
-                              </div>
-                              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', fontWeight: 500 }}>
-                                {qStats.totalResponses || 0} responses
-                              </div>
-                            </>
-                          ) : (
-                            <>
-                              <div style={{ fontSize: isMobile ? '22px' : '24px', fontWeight: 700, letterSpacing: '-0.02em', color: toneInk(scoreColor) }}>
-                                {q.answered ? (q.isCorrect ? 'Correct' : 'Missed') : '—'}
-                              </div>
-                              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', fontWeight: 500 }}>
-                                practice
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
+                        </React.Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

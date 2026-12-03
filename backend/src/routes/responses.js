@@ -249,6 +249,7 @@ router.post('/', authorize('student'), async (req, res) => {
     // of the last segment fold (Option A) — the student still gets their points immediately below.
     const live = req.app.get('liveUpdates')
     live?.scheduleCounts(roomId)
+    if (!isCorrect) live?.scheduleRemediation?.(roomId, questionId)
     const rankInfo = (live ? await live.getRank(roomId, studentId) : null) || {}
 
     // Withhold the answerer's OWN correctness (isCorrect + points) from the immediate response while
@@ -479,7 +480,7 @@ router.get('/stats/room/:roomId', async (req, res) => {
     const questionStats = buildQuestionStats(questions, tallies).map((s) => ({
       ...s,
       isRemediation: remediationById.get(String(s.questionId)) ?? false
-    }))
+    })).filter((s) => ended || !s.isRemediation) // keep pre-generated follow-ups hidden until the room ends
     // Remediation questions are personalized/generated after the fact — exclude them from the
     // headline count so this matches what the teacher actually configured (see resultsSnapshot.js,
     // which applies the same filter on the cached/ended-room path).
@@ -612,7 +613,8 @@ router.get('/room/:roomId/student/:studentId', async (req, res) => {
     // correctly (or never saw) — matches the filter resultsSnapshot.js applies for ended rooms, so
     // a student sees the same set of remediation questions whether the room is live or over.
     const questionsWithResponses = questions
-      .filter(q => !q.isRemediation || q.generationStatus === 'ready')
+      // Follow-ups are pre-generated during the session but must stay hidden until the room ends.
+      .filter(q => !q.isRemediation || (ended && q.generationStatus === 'ready'))
       .map(q => {
       const qIdStr = toIdString(q._id)
       const studentResponse = responseMap[qIdStr]
@@ -656,6 +658,9 @@ router.get('/room/:roomId/student/:studentId', async (req, res) => {
           // isCorrect + pointsEarned both reveal correctness → withhold for the live poll, send once past.
           ...(isActive ? {} : { isCorrect: studentResponse.isCorrect, pointsEarned: studentResponse.points })
         }),
+        // Follow-up explanation: only once the student has answered it (same gate as the correct option
+        // above) — the results page shows it under the follow-up. Never sent for unanswered follow-ups.
+        ...(q.isRemediation && studentResponse && q.explanation ? { explanation: q.explanation } : {}),
         createdAt: q.createdAt
       }
     }).filter(Boolean)

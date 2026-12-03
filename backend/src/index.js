@@ -310,8 +310,29 @@ async function getCachedStudentRank(roomId, studentId) {
   return { rank: state.rankByStudent?.get(String(studentId)) ?? null, totalParticipants: state.total ?? null }
 }
 
+// Server-side trigger: don't rely on the frontend sending 'question:end'. When a wrong answer is
+// submitted, wait until answers to that question go quiet, then pre-generate the follow-up once.
+const REMEDIATION_DEBOUNCE_MS = Number(process.env.REMEDIATION_DEBOUNCE_MS) || 10000
+const remediationTimers = new Map() // `${roomId}:${questionId}` -> timer
+
+function scheduleRemediation(roomId, questionId) {
+  const key = `${roomId}:${questionId}`
+  if (remediationTimers.has(key)) clearTimeout(remediationTimers.get(key))
+  remediationTimers.set(key, setTimeout(async () => {
+    remediationTimers.delete(key)
+    try {
+      const Room = (await import('./models/Room.js')).default
+      const room = await Room.findById(roomId).select('settings').lean()
+      if (room) await preGenerateRemediation(room, questionId, 0)
+    } catch (e) {
+      console.error('[remediation] scheduled pre-gen failed:', e.message)
+    }
+  }, REMEDIATION_DEBOUNCE_MS))
+}
+
 app.set('liveUpdates', {
   scheduleCounts: scheduleCountsBroadcast,
+  scheduleRemediation,
   scheduleSegmentFold, // triggered by the REST POST /responses/leaderboard/:roomId/segment-done
   refreshLeaderboardNow,
   getRank: getCachedStudentRank
@@ -535,26 +556,46 @@ async function setLiveQuestion(roomId, questionId) {
 // wins the generation and the other one just waits on it — no duplicate LLM calls either way.
 const PRE_GEN_DELAY_MS = Number(process.env.REMEDIATION_PRE_GEN_DELAY_MS) || 4000
 
-async function preGenerateRemediation(room, questionId) {
+async function preGenerateRemediation(room, questionId, delayMs = PRE_GEN_DELAY_MS) {
   // Teacher turned follow-ups off for this room (0) — don't spend LLM calls generating them.
   const maxFollowUps = room.settings?.maxFollowUpQuestions ?? 2
-  if (maxFollowUps <= 0) return
+  console.log('[remediation] Pre-generation triggered for question:', questionId)
+  if (maxFollowUps <= 0) {
+    console.log('[remediation] Skipped: follow-up questions are disabled for this room')
+    return
+  }
 
-  await new Promise(r => setTimeout(r, PRE_GEN_DELAY_MS))
+  console.log(`[remediation] Waiting ${delayMs}ms for late responses...`)
+  await new Promise(r => setTimeout(r, delayMs))
   try {
     const Question = (await import('./models/Question.js')).default
     const Response = (await import('./models/Response.js')).default
-    const { ensureRemediationQuestion } = await import('./services/questionService.js')
+    const { ensureRemediationQuestion, isAmongHardestQuestions } = await import('./services/questionService.js')
 
     const parentQuestion = await Question.findById(questionId).lean()
-    if (!parentQuestion || parentQuestion.isRemediation) return
+    if (!parentQuestion || parentQuestion.isRemediation) {
+      console.log('[remediation] Skipped: question not found or is already a follow-up')
+      return
+    }
 
     // Skip the LLM call entirely if nobody actually got this one wrong.
     const anyWrong = await Response.exists({ roomId: room._id, questionId, isCorrect: false })
-    if (!anyWrong) return
+    if (!anyWrong) {
+      console.log('[remediation] Skipped: no incorrect answers were found')
+      return
+    }
+
+    // Each student only gets their `maxFollowUps` hardest wrong questions, so during class only pre-generate
+    // for questions certain to be picked; the rest are generated at room end, only if a student needs them.
+    if (!(await isAmongHardestQuestions(room._id, questionId, maxFollowUps))) {
+      console.log(`[remediation] Not pre-generating: not among the ${maxFollowUps} hardest questions so far (room-end top-up covers it if needed)`)
+      return
+    }
 
     const provider = room.settings?.questionProvider || 'minimax'
-    await ensureRemediationQuestion(room._id, parentQuestion, provider)
+    console.log('[remediation] Incorrect answer found. Generating follow-up using:', provider)
+    const result = await ensureRemediationQuestion(room._id, parentQuestion, provider)
+    console.log('[remediation] Result:', result?._id, result?.generationStatus)
   } catch (err) {
     console.error('[remediation] Pre-generation failed for question:', questionId, err.message)
   }
@@ -720,8 +761,10 @@ io.on('connection', (socket) => {
   })
 
   socket.on('question:end', async (data) => {
+    console.log('[socket] question:end received', data?.roomCode, data?.questionId, 'role=', socket.data?.role)
     const room = await verifyRoomOwner(socket, data?.roomCode)
-    if (!room) return
+    if (!room) { console.log('[socket] question:end rejected: not room owner'); return }
+    console.log('[remediation] Teacher ended question:', data.questionId)
     io.to(data.roomCode).emit('question:ended', {
       questionId: data.questionId,
       results: data.results
