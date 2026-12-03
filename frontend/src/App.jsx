@@ -22,10 +22,19 @@ import ProfilePage from './pages/ProfilePage'
 import HelpModal from './components/HelpModal'
 import Tour from './components/Tour'
 import AdminPage from './pages/AdminPage'
+
+// Class management features from combined-features
 import TeacherClassesPage from './pages/TeacherClassesPage'
 import TeacherClassDetailPage from './pages/TeacherClassDetailPage'
 import StudentClassesPage from './pages/StudentClassesPage'
 import StudentClassDetailPage from './pages/StudentClassDetailPage'
+
+// Terms and Research features from official main
+import TermsPage from './pages/TermsPage'
+import TermsGate from './components/TermsGate'
+import ResearchNoticeGate from './components/ResearchNoticeGate'
+import ResearchOptOutDialog from './components/ResearchOptOutDialog'
+
 import { isTokenExpired } from './lib/jwt.js'
 
 function App() {
@@ -69,10 +78,16 @@ function App() {
       <HelpModal />
       <Tour />
 
+      {/* Official main branch: terms and research features */}
+      <TermsGate />
+      <ResearchNoticeGate />
+      <ResearchOptOutDialog />
+
       <Routes>
         <Route path="/" element={<AuthPage />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/terms" element={<TermsPage />} />
 
         {/* Teacher routes */}
         <Route
@@ -204,7 +219,6 @@ function App() {
           }
         />
 
-        {/* Student Performance page */}
         <Route
           path="/student/performance"
           element={

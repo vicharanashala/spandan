@@ -1,8 +1,10 @@
+
 import React, { useState, useEffect, useLayoutEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import SpandanIcon from './SpandanIcon'
-import { LayoutDashboard, Plus, Settings, History as HistoryIcon, Link as LinkIcon, ShieldCheck, Menu, X, School, TrendingUp } from 'lucide-react'
+import { LayoutDashboard, Plus, Settings, History as HistoryIcon, Link as LinkIcon, ShieldCheck, School, TrendingUp, FlaskConical, Menu, X } from 'lucide-react'
 import { renderIcon } from './icons'
+import useResearchOptOutStore from '../stores/researchOptOutStore'
 
 
 const menuItems = {
@@ -17,7 +19,7 @@ const menuItems = {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/student' },
     { id: 'classes', label: 'Classes', icon: School, path: '/student/classes' },
     { id: 'join-room', label: 'Join Room', icon: LinkIcon, path: '/student/join-room' },
-   // { id: 'performance', label: 'Our Growth', icon: TrendingUp, path: '/student/performance' },
+    // { id: 'performance', label: 'Our Growth', icon: TrendingUp, path: '/student/performance' },
     { id: 'room-history', label: 'Room History', icon: HistoryIcon, path: '/student/room-history' },
   ]
 }
@@ -33,7 +35,9 @@ export default function Sidebar({ user }) {
   const navigate = useNavigate()
   const location = useLocation()
   const role = user?.role || 'student'
+  const openResearchOptOut = useResearchOptOutStore((s) => s.open)
   const baseItems = menuItems[role] || menuItems.student
+
   // Admins get an extra "Approvals" entry at the end. (The old "Manual" entry is gone: help now
   // lives in the ⓘ drawer in every page header.)
   let items = baseItems
@@ -205,8 +209,23 @@ export default function Sidebar({ user }) {
           })}
         </nav>
 
-        {/* User card → profile */}
+        {/* User card → profile, with the research opt-out button (Terms of Use, Section 8) just above it */}
         <div style={{ padding: showLabels ? '12px' : '12px 0', borderTop: '1px solid var(--border-color)' }}>
+          <button
+            onClick={openResearchOptOut}
+            title="Research opt-out"
+            aria-label="Research opt-out"
+            className="sb-item"
+            style={{
+              width: showLabels ? '100%' : '48px', height: showLabels ? 'auto' : '40px', margin: showLabels ? '0 0 8px' : '0 auto 8px',
+              display: 'flex', alignItems: 'center', justifyContent: showLabels ? 'flex-start' : 'center', gap: '8px',
+              padding: showLabels ? '6px 10px' : '0', border: 'none', borderRadius: '10px', background: 'transparent',
+              color: 'var(--text-secondary)', fontSize: '12.5px', fontWeight: 600, cursor: 'pointer', textAlign: 'left'
+            }}
+          >
+            <FlaskConical size={showLabels ? 15 : 18} aria-hidden="true" />
+            {showLabels && <span style={{ whiteSpace: 'nowrap', textDecoration: 'underline', textUnderlineOffset: 3 }}>Research opt-out</span>}
+          </button>
           <button
             onClick={() => navigate(profilePath)}
             title="Your profile"

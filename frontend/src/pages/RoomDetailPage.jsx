@@ -16,11 +16,12 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
-import { saveTranscript } from '../services/transcriptService'
+import { saveTranscript, getTranscripts } from '../services/transcriptService'
+import { lastSegmentInData, segmentToStart } from '../lib/segments'
 import { installUnlockOnInteraction } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
 import { transcribeAudio, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
-import { requestQuestionGeneration, fetchAllRoomQuestions } from '../services/questionService'
+import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
 import { API_URL } from '../config.js'
 import { ArrowLeft, Check, Clapperboard, Copy, FileText, Hourglass, LoaderCircle, Mic as MicIcon, PenLine, RefreshCw, Settings, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
@@ -74,6 +75,10 @@ function RoomDetailPage() {
 
   // Segment tracking
   const [currentSegment, setCurrentSegment] = useState(0)
+  // Highest segment this room already has data for (seeded from the server on load, raised on every
+  // segment save), so a reload continues the numbering instead of starting again at 1.
+  const lastSegmentRef = useRef(0)
+  const markSegmentUsed = (n) => { if (n > lastSegmentRef.current) lastSegmentRef.current = n }
   const [segmentTranscript, setSegmentTranscript] = useState('')
   const [segmentTimeLeft, setSegmentTimeLeft] = useState(0)
   const segmentTimerRef = useRef(null)
@@ -359,7 +364,6 @@ function RoomDetailPage() {
       // Resume for next segment
       setIsPendingReview(false)
       setGenerateQEnabled(true)
-      setCurrentSegment(prev => prev + 1)
       setTranscript('')
       setSegmentTranscript('')
       segmentTranscriptRef.current = ''
@@ -398,6 +402,7 @@ function RoomDetailPage() {
       // Questions are in hand and the review popup is up — NOW persist the transcript, fire-and-forget
       // so a slow/failed/hung save can never block the pipeline or lose the generated questions.
       // source defaults to 'audio' (real segment).
+      markSegmentUsed(currentSegment)
       saveTranscript(room._id, currentSegment, textToUse, roomSettings.segmentTime * 60)
         .catch((err) => console.error('[SEGMENT] Failed to save transcript (questions already generated):', err))
     }
@@ -519,6 +524,11 @@ function RoomDetailPage() {
       // not just the first 50.
       const questions = await fetchAllRoomQuestions(rid)
       setGeneratedQuestions(questions)
+      markSegmentUsed(lastSegmentInData(questions))
+      // Transcripts also count: a segment whose questions were all rejected leaves only its transcript.
+      getTranscripts(rid)
+        .then((data) => markSegmentUsed(lastSegmentInData([], data?.transcripts)))
+        .catch((err) => console.error('Failed to load transcripts for segment numbering:', err))
       // Also load answer counts
       const countsRes = await fetch(`${API_URL}/responses/counts/${rid}`, {
         headers: { 'Authorization': `Bearer ${token}` }
@@ -690,7 +700,7 @@ function RoomDetailPage() {
     if (isVideoMode) {
       if (!streamRef.current) return
       setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
-      setCurrentSegment(prev => resetSegment ? 1 : prev + 1)
+      setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: resetSegment }))
       setSegmentTranscript(''); segmentTranscriptRef.current = ''
       transcriptionQueueRef.current = []
       nextSequenceRef.current = 0
@@ -731,7 +741,7 @@ function RoomDetailPage() {
       setTranscript('')
       finalTranscriptRef.current = ''
       accumulatedTranscriptRef.current = ''
-      setCurrentSegment(prev => resetSegment ? 1 : prev + 1)
+      setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: resetSegment }))
       setSegmentTranscript('')
       segmentTranscriptRef.current = ''
 
@@ -949,7 +959,7 @@ function RoomDetailPage() {
       setSegmentTranscript(''); segmentTranscriptRef.current = ''
       transcriptionQueueRef.current = []; nextSequenceRef.current = 0
       pendingSequenceRef.current = 0; isProcessingQueueRef.current = false
-      setCurrentSegment(1)
+      setCurrentSegment(segmentToStart({ lastUsed: lastSegmentRef.current, fresh: true }))
       setVideoSessionActive(true)
       setModelStatus('Ready - press play to begin')
 
@@ -1051,6 +1061,7 @@ function RoomDetailPage() {
         setIsPopupOpen(true)
         // Persist the transcript only once questions exist — fire-and-forget so it never blocks.
         // Live transcript → source 'audio'; segmentIndex matches the questions (currentSegment).
+        markSegmentUsed(currentSegment)
         saveTranscript(room._id, currentSegment, textToUse, roomSettings.segmentTime * 60)
           .catch((err) => console.error('[MANUAL] Failed to save transcript (questions already generated):', err))
       }
@@ -1062,7 +1073,17 @@ function RoomDetailPage() {
     setIsGeneratingQuestions(false)
   }
 
-  const handleApproveQuestion = async (question) => {
+  // Review log for generated questions. `meta` comes from the approval pop-up: { generated, batchId,
+  // position }; `source` is which pop-up it came from. Approvals ride on POST /questions (the server
+  // logs them with the stored question); rejections and skips are sent here, fire-and-forget.
+  const reviewEntry = (question, meta, source) =>
+    meta ? { ...meta, source, segmentIndex: question?.segmentIndex ?? null } : undefined
+  const logReviews = (decision, items, source) => {
+    const entries = items.filter((m) => m?.generated).map((m) => ({ ...reviewEntry(m.generated, m, source), decision }))
+    logQuestionReviews(room?._id, entries)
+  }
+
+  const handleApproveQuestion = async (question, meta) => {
     try {
       const response = await fetch(`${API_URL}/questions`, {
         method: 'POST',
@@ -1079,7 +1100,8 @@ function RoomDetailPage() {
           segmentIndex: question.segmentIndex,
           timeToAnswer: question.timeToAnswer || roomSettings.timeToAnswer || 30,
           points: question.points || roomSettings.points || 100,
-          status: 'approved'
+          status: 'approved',
+          review: reviewEntry(question, meta, 'segment')
         })
       })
 
@@ -1100,12 +1122,12 @@ function RoomDetailPage() {
     }
   }
 
-  const handleRejectQuestion = (question) => {
-    console.log('Question rejected:', question.question)
+  const handleRejectQuestion = (question, meta) => {
+    if (meta) logReviews('rejected', [meta], 'segment')
   }
 
   // Handle approve from TextQuestionApprovalPopup (text-based questions)
-  const handleTextQuestionApprove = async (question) => {
+  const handleTextQuestionApprove = async (question, meta) => {
     try {
       const response = await fetch(`${API_URL}/questions`, {
         method: 'POST',
@@ -1122,7 +1144,8 @@ function RoomDetailPage() {
           segmentIndex: question.segmentIndex,
           timeToAnswer: question.timeToAnswer || roomSettings.timeToAnswer || 30,
           points: question.points || roomSettings.points || 100,
-          status: 'approved'
+          status: 'approved',
+          review: reviewEntry(question, meta, 'paste')
         })
       })
 
@@ -1142,8 +1165,8 @@ function RoomDetailPage() {
     }
   }
 
-  const handleTextQuestionReject = (question) => {
-    console.log('Text question rejected:', question.question)
+  const handleTextQuestionReject = (question, meta) => {
+    if (meta) logReviews('rejected', [meta], 'paste')
   }
 
   const handleTextQuestionClose = () => {
@@ -2030,6 +2053,7 @@ function RoomDetailPage() {
           questions={pendingQuestions}
           onApprove={handleApproveQuestion}
           onReject={handleRejectQuestion}
+          onSkip={(items) => logReviews('skipped', items, 'segment')}
           onComplete={() => {
             // All questions reviewed - close popup and resume for next segment
             setShowQuestionPopup(false)
@@ -2144,6 +2168,7 @@ function RoomDetailPage() {
           questions={pendingTextQuestions}
           onApprove={handleTextQuestionApprove}
           onReject={handleTextQuestionReject}
+          onSkip={(items) => logReviews('skipped', items, 'paste')}
           onClose={handleTextQuestionClose}
           onNext={handleTextQuestionClose}
           isLast={true}
