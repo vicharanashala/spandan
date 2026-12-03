@@ -81,3 +81,17 @@ export const fetchAllRoomQuestions = async (roomId) => {
   }
   return all
 }
+
+// Log the teacher's review of generated questions (rejected / skipped; approvals ride on POST /questions).
+// Fire-and-forget: never awaited by the review flow and never throws. keepalive lets the request finish
+// even if the page is closing.
+export const logQuestionReviews = (roomId, entries) => {
+  if (!roomId || !Array.isArray(entries) || entries.length === 0) return
+  const token = useAuthStore.getState().token
+  fetch(`${API_URL}/questions/reviews`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+    body: JSON.stringify({ roomId, entries }),
+    keepalive: true
+  }).catch((err) => console.error('[review-log] failed to log question reviews:', err))
+}
