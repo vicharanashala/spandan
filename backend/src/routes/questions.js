@@ -4,6 +4,7 @@ import { generateQuestions, AI_PROVIDERS } from '../services/questionService.js'
 import { getGenerationQueue } from '../services/generationQueue.js'
 import { stripObject } from '../utils/sanitize.js'
 import { checkRoomOwnership } from '../utils/roomOwnership.js'
+import { logApproval, logDecisions } from '../services/questionReviewService.js'
 
 const router = express.Router()
 
@@ -116,10 +117,12 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
       type, 
       question, 
       options, 
+      explanation = '',
       timeToAnswer = 30, 
       points = 100,
       status = 'approved',
-      segmentIndex = 0
+      segmentIndex = 0,
+      review = null
     } = req.body
 
     if (!roomId || !type || !question || !options) {
@@ -139,11 +142,18 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
     // The frontend renders these as React text nodes, which auto-escape at
     // render time, so entity-encoding here is unnecessary and would show
     // literally (e.g. &quot;) on the student side.
-    const sanitizedData = stripObject({ roomId, type, question, options, timeToAnswer, points, status, segmentIndex })
+    const sanitizedData = stripObject({ roomId, type, question, options, explanation, timeToAnswer, points, status, segmentIndex })
 
     const newQuestion = new Question(sanitizedData)
 
     await newQuestion.save()
+
+    // An AI-generated question launched from an approval pop-up carries its review metadata (the
+    // generated original, batch and position). Log it without holding up the launch; logApproval
+    // never throws.
+    if (review) {
+      logApproval(review, newQuestion.toObject(), { roomId: room._id, teacherId: req.user._id })
+    }
 
     res.status(201).json({
       success: true,
@@ -155,6 +165,31 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
       success: false,
       error: 'Failed to create question'
     })
+  }
+})
+
+// POST /api/questions/reviews - Log generated questions the teacher rejected or skipped
+// Body: { roomId, entries: [{ decision: 'rejected'|'skipped', generated, batchId, position, source, segmentIndex }] }
+// Authorization: the room's owning teacher. Approvals are logged by POST /questions instead.
+router.post('/reviews', authorize('teacher'), requireApprovedTeacher, async (req, res) => {
+  try {
+    const { roomId, entries } = req.body || {}
+    if (!roomId || !Array.isArray(entries) || entries.length === 0 || entries.length > 50) {
+      return res.status(400).json({ error: 'roomId and 1-50 entries are required' })
+    }
+
+    const Room = (await import('../models/Room.js')).default
+    const room = await Room.findById(roomId)
+    const ownership = checkRoomOwnership(room, req.user._id)
+    if (!ownership.ok) {
+      return res.status(ownership.status).json({ error: ownership.error })
+    }
+
+    const logged = await logDecisions(entries, { roomId: room._id, teacherId: req.user._id })
+    res.status(201).json({ success: true, logged })
+  } catch (error) {
+    console.error('Error logging question reviews:', error)
+    res.status(500).json({ success: false, error: 'Failed to log question reviews' })
   }
 })
 

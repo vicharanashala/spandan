@@ -13,6 +13,7 @@ export const createQuestion = async (data, createdBy) => {
     roomId: data.roomId,  // Use roomId to match Question model
     question: data.question,
     options: data.options,
+    explanation: data.explanation || '',
     type: data.type || 'MCQ',
     status: data.status || 'pending',  // pending for manual, approved for AI
     segmentIndex: data.segmentIndex || 0,
