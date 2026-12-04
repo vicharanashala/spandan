@@ -559,13 +559,8 @@ const PRE_GEN_DELAY_MS = Number(process.env.REMEDIATION_PRE_GEN_DELAY_MS) || 400
 async function preGenerateRemediation(room, questionId, delayMs = PRE_GEN_DELAY_MS) {
   // Teacher turned follow-ups off for this room (0) — don't spend LLM calls generating them.
   const maxFollowUps = room.settings?.maxFollowUpQuestions ?? 2
-  console.log('[remediation] Pre-generation triggered for question:', questionId)
-  if (maxFollowUps <= 0) {
-    console.log('[remediation] Skipped: follow-up questions are disabled for this room')
-    return
-  }
+  if (maxFollowUps <= 0) return
 
-  console.log(`[remediation] Waiting ${delayMs}ms for late responses...`)
   await new Promise(r => setTimeout(r, delayMs))
   try {
     const Question = (await import('./models/Question.js')).default
@@ -573,27 +568,17 @@ async function preGenerateRemediation(room, questionId, delayMs = PRE_GEN_DELAY_
     const { ensureRemediationQuestion, isAmongHardestQuestions } = await import('./services/questionService.js')
 
     const parentQuestion = await Question.findById(questionId).lean()
-    if (!parentQuestion || parentQuestion.isRemediation) {
-      console.log('[remediation] Skipped: question not found or is already a follow-up')
-      return
-    }
+    if (!parentQuestion || parentQuestion.isRemediation) return
 
     // Skip the LLM call entirely if nobody actually got this one wrong.
     const anyWrong = await Response.exists({ roomId: room._id, questionId, isCorrect: false })
-    if (!anyWrong) {
-      console.log('[remediation] Skipped: no incorrect answers were found')
-      return
-    }
+    if (!anyWrong) return
 
     // Each student only gets their `maxFollowUps` hardest wrong questions, so during class only pre-generate
     // for questions certain to be picked; the rest are generated at room end, only if a student needs them.
-    if (!(await isAmongHardestQuestions(room._id, questionId, maxFollowUps))) {
-      console.log(`[remediation] Not pre-generating: not among the ${maxFollowUps} hardest questions so far (room-end top-up covers it if needed)`)
-      return
-    }
+    if (!(await isAmongHardestQuestions(room._id, questionId, maxFollowUps))) return
 
     const provider = room.settings?.questionProvider || 'minimax'
-    console.log('[remediation] Incorrect answer found. Generating follow-up using:', provider)
     const result = await ensureRemediationQuestion(room._id, parentQuestion, provider)
     console.log('[remediation] Result:', result?._id, result?.generationStatus)
   } catch (err) {
@@ -761,10 +746,8 @@ io.on('connection', (socket) => {
   })
 
   socket.on('question:end', async (data) => {
-    console.log('[socket] question:end received', data?.roomCode, data?.questionId, 'role=', socket.data?.role)
     const room = await verifyRoomOwner(socket, data?.roomCode)
-    if (!room) { console.log('[socket] question:end rejected: not room owner'); return }
-    console.log('[remediation] Teacher ended question:', data.questionId)
+    if (!room) return
     io.to(data.roomCode).emit('question:ended', {
       questionId: data.questionId,
       results: data.results
