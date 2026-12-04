@@ -91,25 +91,56 @@ export async function buildSnapshot(roomId) {
   }
 
   // Approved questions, newest-first — the exact set + order the per-student endpoint renders.
+  // Remediation questions ARE included here (a student's remediation Q&A should still show up in
+  // their results review) but each carries isRemediation/parentQuestionId so the frontend can
+  // split them into their own section instead of mixing them into the main numbered quiz list.
   const approved = allQuestions
     .filter((q) => q.status === 'approved')
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+
+  // A remediation doc is created as a '(generating…)' placeholder (status: 'approved') the
+  // instant generation starts, then flips to 'ready' once the LLM call succeeds — or 'failed'/
+  // stays stuck 'pending' if it doesn't. ensureRemediationQuestion() already treats anything
+  // short of 'ready' as "no remediation question for this one" and returns null to its own
+  // caller, but that placeholder ROW still exists in the DB with status 'approved' — so without
+  // this filter it leaks into the results payload as a literal "(generating…)" question with no
+  // options. Keep results consistent with what ensureRemediationQuestion() considers to exist.
+  const visibleForResults = approved.filter((q) => !q.isRemediation || q.generationStatus === 'ready')
 
   // Per-student breakdown, byte-identical (key order included) to the payload built by
   // GET /responses/room/:roomId/student/:studentId, so cache and direct-compute are indistinguishable.
   const byStudent = {}
   for (const sid of studentSet) {
     const byQ = respByStudentQ.get(sid)
-    byStudent[sid] = approved.map((q) => {
+    byStudent[sid] = visibleForResults.map((q) => {
       const resp = byQ && byQ.get(toIdStr(q._id))
+      if (q.isRemediation) {
+        // Remediation questions are cached/shared PER PARENT QUESTION across the whole room (see
+        // ensureRemediationQuestion) — one doc can serve every student who missed that question,
+        // so it is NOT specific to any one student. Without this check every student in the room
+        // would see every follow-up ever generated for anyone, including questions they answered
+        // correctly (or never saw), each falsely flagged "didn't complete" on their own results.
+        // Only show it to a student who actually got the parent question wrong.
+        const parentResp = byQ && byQ.get(toIdStr(q.parentQuestionId))
+        if (!parentResp || parentResp.isCorrect) return null
+      }
+      // Remediation (follow-up) questions must not reveal which option is correct until the
+      // student has actually answered — if the remediation page closes early (glitch, back
+      // button, timeout) before submission, the results payload itself must not leak isCorrect;
+      // hiding it only in the UI isn't enough since the JSON is visible via devtools/API.
+      const options = (q.isRemediation && !resp)
+        ? q.options.map(o => (o && typeof o === 'object') ? (({ isCorrect, ...opt }) => opt)(o) : o)
+        : q.options
       return {
         _id: toIdStr(q._id),
         question: q.question,
         type: q.type,
-        options: q.options,
+        options,
         segmentIndex: q.segmentIndex,
         maxPoints: q.points,
         timeToAnswer: q.timeToAnswer,
+        isRemediation: !!q.isRemediation,
+        parentQuestionId: q.parentQuestionId ? toIdStr(q.parentQuestionId) : null,
         answered: !!resp,
         ...(resp && {
           selectedOption: resp.selectedOption,
@@ -118,9 +149,11 @@ export async function buildSnapshot(roomId) {
           responseTime: resp.responseTime,
           pointsEarned: resp.points
         }),
+        // Follow-up explanation: only once answered (see GET /responses/room/:roomId/student/:studentId).
+        ...(q.isRemediation && resp && q.explanation ? { explanation: q.explanation } : {}),
         createdAt: q.createdAt
       }
-    })
+    }).filter(Boolean)
   }
 
   // Per-question stats over ALL questions (matches the stats/room endpoint, which does not filter by
@@ -128,13 +161,26 @@ export async function buildSnapshot(roomId) {
   // correctCount, every ticked option for answerCounts.
   const tallies = new Map()
   for (const [qid, list] of respByQuestion) for (const r of list) tallyResponse(tallies, qid, r)
+  const remediationById = new Map(allQuestions.map((q) => [toIdStr(q._id), !!q.isRemediation]))
   const questionStats = buildQuestionStats(allQuestions, tallies, (q) => toIdStr(q._id))
+  .map((s) => ({ ...s, isRemediation: remediationById.get(String(s.questionId)) ?? false }))
+
+  // totalQuestions reflects the quiz the teacher actually built — remediation questions are
+  // personalized, generated after the fact, and would otherwise inflate this count (and the
+  // dashboard card that reads it) beyond what the teacher configured.
+  const mainQuestionCount = allQuestions.filter((q) => !q.isRemediation).length
+
+  // Headline numbers cover the class's questions only — follow-up (remediation) answers are practice
+  // and are left out (they still appear per student in byStudent and in questionStats, flagged).
+  const remediationIds = new Set(allQuestions.filter((q) => q.isRemediation).map((q) => toIdStr(q._id)))
+  const mainResponses = responses.filter((r) => !remediationIds.has(toIdStr(r.questionId)))
+  const mainStudentSet = new Set(mainResponses.map((r) => toIdStr(r.studentId)))
 
   const stats = {
-    totalResponses: responses.length,
-    totalStudents: studentSet.size,
+    totalResponses: mainResponses.length,
+    totalStudents: mainStudentSet.size,
     totalJoined,
-    totalQuestions: allQuestions.length,
+    totalQuestions: mainQuestionCount,
     questionStats
   }
 
