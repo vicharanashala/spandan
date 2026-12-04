@@ -398,7 +398,7 @@ export function parseOptions(options, type) {
 }
 
 // MiniMax API call
-async function generateWithMiniMax(prompt, maxTokens = 8000, disableThinking = false) {
+async function generateWithMiniMax(prompt, maxTokens = 8000) {
   const response = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {
     method: 'POST',
     headers: {
@@ -406,7 +406,7 @@ async function generateWithMiniMax(prompt, maxTokens = 8000, disableThinking = f
       'Authorization': `Bearer ${config.minimaxApiKey}`
     },
     body: JSON.stringify({
-      model: 'minimax-m3',
+      model: 'MiniMax-M2.7',
       messages: [
         {
           role: 'user',
@@ -414,13 +414,7 @@ async function generateWithMiniMax(prompt, maxTokens = 8000, disableThinking = f
         }
       ],
       temperature: 0.7,
-      max_tokens: maxTokens,
-      // MiniMax-M3 thinks by default, and thinking tokens draw from the same max_tokens budget
-      // as the actual answer — with a small budget (e.g. for remediation) the model can burn the
-      // whole thing on hidden reasoning and leave nothing for the JSON we actually need (see the
-      // "16 chars, no closing JSON" failure this caused). Opt-in only, so full quiz generation
-      // (which has room for reasoning within its 8000-token budget) keeps its existing behavior.
-      ...(disableThinking ? { thinking: { type: 'disabled' } } : {})
+      max_tokens: maxTokens
     })
   })
 
@@ -524,7 +518,7 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514',
 }
 
 // Google Gemini API call
-async function generateWithGoogle(prompt, model = 'gemini-3.5-flash', maxTokens = 8000) {
+async function generateWithGoogle(prompt, model = 'gemini-2.0-flash', maxTokens = 8000) {
   const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.googleApiKey}`, {
     method: 'POST',
     headers: {

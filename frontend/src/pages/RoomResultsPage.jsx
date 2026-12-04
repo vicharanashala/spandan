@@ -79,7 +79,7 @@ function RoomResultsPage() {
       refreshTimer = setTimeout(() => {
         refreshTimer = null
         fetchRoomData(true)
-      }, 5000)
+      }, 12000)
     }
     socket.on('remediation:submitted', handleRemediationSubmitted)
 
@@ -197,8 +197,9 @@ function RoomResultsPage() {
         const totalCorrect = questionStats.filter(q => !q.isRemediation).reduce((sum, q) => sum + (q.correctCount || 0), 0)
         const averageScore = totalResponses > 0 ? Math.round((totalCorrect / totalResponses) * 100) : 0
         const uniqueStudents = rData.stats?.totalStudents || 0
-        const participationRate = roomQuestions.length > 0
-          ? Math.round((uniqueStudents / Math.max(roomQuestions.length, 1)) * 100)
+        const mainQuestionCount = roomQuestions.filter(q => !q.isRemediation).length
+        const participationRate = mainQuestionCount > 0
+          ? Math.round((uniqueStudents / Math.max(mainQuestionCount, 1)) * 100)
           : 0
 
         setStats({
@@ -689,14 +690,14 @@ function RoomResultsPage() {
                           {isOpen && (
                             <tr>
                               <td colSpan={isTeacherView ? 3 : 2} style={{ ...fuTd, whiteSpace: 'normal', background: 'var(--bg-primary)' }}>
-                                <QuestionBox n={index + 1} label={`Follow-up ${index + 1} · practice`} text={q.question} />
+                                <QuestionBox n={index + 1} label={`Follow-up ${index + 1} · practice`} text={decodeHtml(q.question)} />
                                 <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
                                   {(q.options || []).map((o, i) => {
                                     const correct = showCorrectAnswer && o.isCorrect
                                     const picked = !isTeacherView && q.selectedOption === i
                                     return (
                                       <li key={i} style={{ fontWeight: correct ? 700 : 400, color: correct ? toneInk('#059669') : picked ? toneInk('#dc2626') : 'inherit' }}>
-                                        {String.fromCharCode(65 + i)}. {o.text}
+                                        {String.fromCharCode(65 + i)}. {decodeHtml(o.text)}
                                         {correct ? <> <Ico as={Check} aria-label="correct" /></> : ''}
                                         {picked ? ' · your pick' : ''}
                                       </li>
