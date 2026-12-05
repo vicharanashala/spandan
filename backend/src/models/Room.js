@@ -28,6 +28,14 @@ const roomSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Question'
   },
+  // Newest question of the batch the adaptive difficulty was last stepped from. Lets the next
+  // generate call tell "new batch to judge" from "same batch again" (retry, all-rejected batch), so
+  // one batch can only move difficulty once. Kept outside `settings` so saving the Settings dialog
+  // can't wipe it.
+  adaptedFromQuestionId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null
+  },
   settings: {
     allowLateJoin: { type: Boolean, default: true },
     showResultsImmediately: { type: Boolean, default: true },

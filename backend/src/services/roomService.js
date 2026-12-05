@@ -116,10 +116,10 @@ export const setCurrentQuestion = async (roomId, questionId) => {
   return room
 }
 
-export const setRoomDifficulty = async (roomId, difficulty) => {
+export const setRoomDifficulty = async (roomId, difficulty, adaptedFromQuestionId) => {
   const room = await Room.findByIdAndUpdate(
     roomId,
-    { $set: { 'settings.difficulty': difficulty } },
+    { $set: { 'settings.difficulty': difficulty, adaptedFromQuestionId } },
     { new: true, runValidators: true }
   )
 
