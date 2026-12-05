@@ -35,7 +35,12 @@ export function stepDifficulty(currentDifficulty, correctnessPct) {
 // through createdAt-ordered questions while the segmentIndex stays equal, i.e. the top contiguous run
 // of same-segment questions. Any earlier batch that happens to reuse the segmentIndex is separated by
 // the intervening segments' questions, so it's correctly excluded.
-export async function resolveAdaptiveDifficulty(roomId, currentDifficulty) {
+//
+// adaptedFromQuestionId is the room's marker for the batch difficulty was last stepped from. If the
+// newest batch is still that one (no new batch approved since — e.g. a client retry, or the teacher
+// rejected everything in between), the current difficulty already reflects it, so we don't step again.
+// batchQuestionId is returned so the caller can save it as the new marker when it persists a step.
+export async function resolveAdaptiveDifficulty(roomId, currentDifficulty, adaptedFromQuestionId = null) {
   const recent = await Question.find({ roomId, status: 'approved' })
     .sort({ createdAt: -1 })
     .select('_id segmentIndex roomId')
@@ -72,7 +77,8 @@ export async function resolveAdaptiveDifficulty(roomId, currentDifficulty) {
   }
 
   const correctnessPct = Math.round((agg.correct / agg.total) * 100)
-  const difficulty = stepDifficulty(currentDifficulty, correctnessPct)
+  const alreadyApplied = adaptedFromQuestionId != null && String(adaptedFromQuestionId) === String(lastQuestion._id)
+  const difficulty = alreadyApplied ? currentDifficulty : stepDifficulty(currentDifficulty, correctnessPct)
 
-  return { difficulty, sampleSize: studentCount, correctnessPct }
+  return { difficulty, sampleSize: studentCount, correctnessPct, batchQuestionId: lastQuestion._id }
 }
