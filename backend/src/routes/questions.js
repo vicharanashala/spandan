@@ -89,6 +89,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
     // the already-stepped difficulty and step it AGAIN off the same batch. We defer the write until a
     // batch is actually produced (below) so a failed/retried generate can't ratchet difficulty.
     let persistDifficulty = null
+    let adaptedFromQuestionId = null
 
     if (roomId) {
       const Room = (await import('../models/Room.js')).default
@@ -110,12 +111,13 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
 
       if (room.settings?.adaptiveDifficulty) {
         const baseDifficulty = room.settings.difficulty || 'medium'
-        const result = await resolveAdaptiveDifficulty(roomId, baseDifficulty)
+        const result = await resolveAdaptiveDifficulty(roomId, baseDifficulty, room.adaptedFromQuestionId)
         effectiveDifficulty = result.difficulty
         resolvedDifficulty = result.difficulty
         adaptiveMeta = { sampleSize: result.sampleSize, correctnessPct: result.correctnessPct }
         if (result.difficulty !== baseDifficulty) {
           persistDifficulty = result.difficulty
+          adaptedFromQuestionId = result.batchQuestionId
         }
       }
     }
@@ -128,7 +130,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
     // (they don't re-run resolveAdaptiveDifficulty), so they can't over-step.
     const queue = getGenerationQueue()
     if (queue) {
-      if (persistDifficulty) await setRoomDifficulty(roomId, persistDifficulty)
+      if (persistDifficulty) await setRoomDifficulty(roomId, persistDifficulty, adaptedFromQuestionId)
       const job = await queue.add(
         'generate',
         { transcript, config: jobConfig, requestedBy: String(req.user._id) },
@@ -147,7 +149,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
     const questions = await generateQuestions(transcript, jobConfig)
     console.log(`Generated ${questions.length} questions successfully`)
     // Persist the adaptive step only now that a batch actually came back — see persistDifficulty above.
-    if (persistDifficulty) await setRoomDifficulty(roomId, persistDifficulty)
+    if (persistDifficulty) await setRoomDifficulty(roomId, persistDifficulty, adaptedFromQuestionId)
     res.json({ success: true, questions, resolvedDifficulty, adaptiveMeta })
   } catch (error) {
     console.error('Question generation error:', error)
