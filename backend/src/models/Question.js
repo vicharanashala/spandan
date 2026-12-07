@@ -55,12 +55,30 @@ const questionSchema = new mongoose.Schema({
   closeAt: {
     type: Date,
     default: null
+  },
+  // Server-owned answer window. startedAt/endsAt are written when the question
+  // becomes live. endsAt is null when timeToAnswer is 0 (no automatic deadline).
+  // closedAt is set once, by endQuestion, when the window is over. It does not
+  // by itself reveal the answer key — that still follows currentQuestion.
+  startedAt: {
+    type: Date,
+    default: null
+  },
+  endsAt: {
+    type: Date,
+    default: null
+  },
+  closedAt: {
+    type: Date,
+    default: null
   }
 })
 
 // Covers the hot query shapes: filter by room (+status) and sort by createdAt.
 // Without this every question read (poll load, stats, history) is a full COLLSCAN.
 questionSchema.index({ roomId: 1, status: 1, createdAt: -1 })
+// Sweep of polls whose server deadline has passed and that are not yet closed.
+questionSchema.index({ endsAt: 1, closedAt: 1 })
 
 const Question = mongoose.model('Question', questionSchema)
 

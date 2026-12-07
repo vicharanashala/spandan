@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react'
-import { PenLine, Timer, X, Check, Rocket } from 'lucide-react'
+import React, { useState } from 'react'
+import { PenLine, X, Check, Rocket } from 'lucide-react'
 import { Ico } from './icons'
 
 function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' }) {
@@ -13,11 +13,6 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
   ])
   const [timeToAnswer, setTimeToAnswer] = useState(30)
   const [points, setPoints] = useState(100)
-
-  // Launched state - once teacher launches, show timer mode
-  const [isLaunched, setIsLaunched] = useState(false)
-  const [launchedTimeLeft, setLaunchedTimeLeft] = useState(0)
-  const launchedTimerRef = useRef(null)
 
   if (!isOpen) return null
 
@@ -87,7 +82,7 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
     }
   }
 
-  const handleLaunch = () => {
+  const handleLaunch = async () => {
     if (!question.trim()) {
       alert('Please enter a question')
       return
@@ -99,63 +94,18 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
       return
     }
 
-    // First, emit the question to students via onLaunch
-    onLaunch({
+    // The console header owns the countdown. This dialog closes on a saved
+    // launch so it does not keep a second, local timer on screen.
+    const launched = await onLaunch({
       type: questionType,
       question: question.trim(),
-      options: questionType === 'TF' 
+      options: questionType === 'TF'
         ? [{ text: 'True', isCorrect: options[0].isCorrect }, { text: 'False', isCorrect: options[1].isCorrect }]
         : options.filter(o => o.text.trim()),
       timeToAnswer,
       points
     })
-
-    // Start launched timer - question is now live
-    setIsLaunched(true)
-    setLaunchedTimeLeft(timeToAnswer)
-    
-    launchedTimerRef.current = setInterval(() => {
-      setLaunchedTimeLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(launchedTimerRef.current)
-          launchedTimerRef.current = null
-          // Auto-close when timer hits 0
-          setTimeout(() => {
-            handleCloseAndReset()
-          }, 500)
-          return 0
-        }
-        return prev - 1
-      })
-    }, 1000)
-  }
-
-  const handleCloseAndReset = () => {
-    if (launchedTimerRef.current) {
-      clearInterval(launchedTimerRef.current)
-      launchedTimerRef.current = null
-    }
-    setIsLaunched(false)
-    setLaunchedTimeLeft(0)
-    // Reset form
-    setQuestion('')
-    setOptions([
-      { text: '', isCorrect: true },
-      { text: '', isCorrect: false },
-      { text: '', isCorrect: false },
-      { text: '', isCorrect: false }
-    ])
-    setTimeToAnswer(30)
-    setPoints(100)
-    onClose()
-  }
-
-  const handleManualClose = () => {
-    if (launchedTimerRef.current) {
-      clearInterval(launchedTimerRef.current)
-      launchedTimerRef.current = null
-    }
-    handleCloseAndReset()
+    if (launched) onClose()
   }
 
   const getOptionLabel = (index) => String.fromCharCode(65 + index)
@@ -196,29 +146,9 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
             <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--accent)' }}>
               <Ico as={PenLine} /> Create Question
             </h2>
-            {isLaunched && (
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '6px 14px',
-                borderRadius: '20px',
-                background: launchedTimeLeft <= 5 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)',
-                border: `2px solid ${launchedTimeLeft <= 5 ? '#ef4444' : '#10b981'}`
-              }}>
-                <span style={{ fontSize: '14px', color: launchedTimeLeft <= 5 ? '#ef4444' : '#10b981', fontWeight: '600' }}>
-                  <Ico as={Timer} /> {launchedTimeLeft <= 5 ? 'TIME! ' : ''}{launchedTimeLeft}s
-                </span>
-                {launchedTimeLeft <= 5 && (
-                  <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: '600', animation: 'pulse 0.5s infinite' }}>
-                    LEFT
-                  </span>
-                )}
-              </div>
-            )}
           </div>
           <button
-            onClick={isLaunched ? handleManualClose : onClose}
+            onClick={onClose}
             style={{
               background: 'transparent',
               border: 'none',

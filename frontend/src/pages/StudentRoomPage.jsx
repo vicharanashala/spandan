@@ -12,6 +12,7 @@ import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
+import { deadlineOffset, secondsRemaining } from '../lib/pollClock'
 import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, TriangleAlert, Trophy, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
@@ -35,13 +36,23 @@ function StudentRoomPage() {
   const [currentQuestion, setCurrentQuestion] = useState(null)
   const [selectedOptions, setSelectedOptions] = useState([]) // Array for MSQ support
   const [submitted, setSubmitted] = useState(false)
+  const [submitRejected, setSubmitRejected] = useState(false)
+  const [pollClosed, setPollClosed] = useState(false)
   const [hasAnsweredPoll, setHasAnsweredPoll] = useState(false) // Track if student has answered at least one poll
-  const [timeLeft, setTimeLeft] = useState(0)
+  const [timeLeft, setTimeLeft] = useState(null)
   const [results, setResults] = useState(null)
   // Past responses loaded from MongoDB - no sessionStorage needed
   const [pastResponses, setPastResponses] = useState([])
   const [sessionEnded, setSessionEnded] = useState(false) // room ended → show interstitial while we stagger navigation
   const timerIntervalRef = useRef(null)
+  const clockOffsetRef = useRef(0)
+  const endsAtRef = useRef(null)
+  const currentQuestionRef = useRef(null)
+  const roomRef = useRef(null)
+  const userRef = useRef(null)
+  roomRef.current = room
+  userRef.current = user
+  currentQuestionRef.current = currentQuestion
   const resultsNavTimerRef = useRef(null)
 
   // Video mode: students watch independently (pause + rewind allowed, no forward-seek), and the
@@ -106,82 +117,86 @@ function StudentRoomPage() {
   useEffect(() => {
     if (!socket) return
 
-    const handleQuestionStarted = (data) => {
-      setCurrentQuestion(data)
-      setSelectedOptions([])
-      setSubmitted(false)
-      setTimeLeft(data.timer || 30)
-      
-      if (data.question && data.question.timeToAnswer) {
-        setTimeLeft(data.question.timeToAnswer)
-      }
-      
-      // Clear any existing timer
+    // The countdown is a view of the server deadline. Hitting 0 here does not close
+    // the poll and does not reveal the answer — question:ended does the close.
+    const armCountdown = (question) => {
+      const endsAt = question?.endsAt || null
+      endsAtRef.current = endsAt
+      if (question?.serverNow) clockOffsetRef.current = deadlineOffset(question.serverNow)
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current)
         timerIntervalRef.current = null
       }
-      
-      timerIntervalRef.current = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            clearInterval(timerIntervalRef.current)
-            timerIntervalRef.current = null
-            // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
-            }
-            setCurrentQuestion(null)
-            return 0
-          }
-          return prev - 1
-        })
-      }, 1000)
+      if (!endsAt) {
+        setTimeLeft(null)
+        return
+      }
+      const tick = () => setTimeLeft(secondsRemaining(endsAtRef.current, clockOffsetRef.current))
+      tick()
+      timerIntervalRef.current = setInterval(tick, 250)
     }
+
+    const showQuestion = (question, { resetAnswer }) => {
+      if (!question || typeof question !== 'object') return
+      const normalized = question.question && typeof question.question === 'object'
+        ? { ...question.question, _id: question.question._id || question.questionId, serverNow: question.serverNow || question.question.serverNow, endsAt: question.endsAt || question.question.endsAt }
+        : question
+      currentQuestionRef.current = normalized
+      setCurrentQuestion(normalized)
+      setPollClosed(false)
+      if (resetAnswer) {
+        setSelectedOptions([])
+        setSubmitted(false)
+        setSubmitRejected(false)
+      }
+      armCountdown(normalized)
+    }
+
+    const handleQuestionStarted = (data) => showQuestion(data, { resetAnswer: true })
 
     const handleQuestionEnded = (data) => {
-      // Clear timer if running
+      const endedId = data?.questionId
+      const currentId = currentQuestionRef.current?._id || currentQuestionRef.current?.id
+      // A late close for the previous poll must not blank the question that replaced it.
+      if (endedId && currentId && String(endedId) !== String(currentId)) return
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current)
         timerIntervalRef.current = null
       }
-      
-      // Only fetch if room and user are available
-      if (room?._id && user?._id) {
-        fetchPastResponses(room._id, user._id)
-      }
-      setResults(data?.results || null)
-      setCurrentQuestion(null)
+      endsAtRef.current = null
+      setPollClosed(true)
+      setTimeLeft(0)
+      const r = roomRef.current
+      const u = userRef.current
+      if (r?._id && u?._id) fetchPastResponses(r._id, u._id)
     }
 
-    const handleNewQuestion = (question) => {
-      // Handle manually created questions from teacher
-      // Clear any existing timer
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current)
-        timerIntervalRef.current = null
+    const handleNewQuestion = (question) => showQuestion(question, { resetAnswer: true })
+
+    const handlePollState = (data) => {
+      if (!data?.question) return
+      const q = {
+        ...data.question,
+        _id: data.question._id || data.questionId,
+        endsAt: data.endsAt,
+        startedAt: data.startedAt,
+        serverNow: data.serverNow,
+        timeToAnswer: data.timeToAnswer
       }
-      
-      setCurrentQuestion(question)
-      setSelectedOptions([])
-      setSubmitted(false)
-      setTimeLeft(question.timeToAnswer || 30)
-      
-      timerIntervalRef.current = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            clearInterval(timerIntervalRef.current)
-            timerIntervalRef.current = null
-            // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
-            }
-            setCurrentQuestion(null)
-            return 0
-          }
-          return prev - 1
-        })
-      }, 1000)
+      if (!data.open) {
+        if (timerIntervalRef.current) {
+          clearInterval(timerIntervalRef.current)
+          timerIntervalRef.current = null
+        }
+        endsAtRef.current = null
+        currentQuestionRef.current = q
+        setCurrentQuestion(q)
+        setPollClosed(true)
+        setTimeLeft(data.endsAt ? 0 : null)
+        return
+      }
+      const same = String(currentQuestionRef.current?._id || '') === String(q._id)
+      showQuestion(q, { resetAnswer: !same })
     }
 
     // Self-heal after a socket reconnect: the store re-joins the room automatically, but a
@@ -210,6 +225,7 @@ function StudentRoomPage() {
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
     socket.on('new_question', handleNewQuestion)
+    socket.on('poll:state', handlePollState)
     socket.on('video:progress', handleVideoProgress)
     socket.on('video:pause', handleVideoPause)
     socket.on('video:resume', handleVideoResume)
@@ -229,6 +245,11 @@ function StudentRoomPage() {
       socket.off('question:started', handleQuestionStarted)
       socket.off('question:ended', handleQuestionEnded)
       socket.off('new_question', handleNewQuestion)
+      socket.off('poll:state', handlePollState)
+      if (timerIntervalRef.current) {
+        clearInterval(timerIntervalRef.current)
+        timerIntervalRef.current = null
+      }
       socket.off('video:progress', handleVideoProgress)
       socket.off('video:pause', handleVideoPause)
       socket.off('video:resume', handleVideoResume)
@@ -304,13 +325,19 @@ function StudentRoomPage() {
   }
 
   const handleSubmitAnswer = async () => {
-    if (selectedOptions.length === 0 || submitted || !currentQuestion) return
+    if (selectedOptions.length === 0 || submitted || !currentQuestion || pollClosed) return
+    // Displayed 0 is not the server close, but there is nothing left to send that the
+    // grace window was meant to cover — the in-flight request, if any, already left.
+    if (timeLeft === 0) return
 
     const questionId = currentQuestion._id || currentQuestion.question?._id
     const tta = currentQuestion.timeToAnswer || 30
     // Freeze responseTime at CLICK time. Scoring is based on this value, NOT on when the request
     // is actually sent, so the send-jitter below can never change a student's points.
-    const responseTime = tta - timeLeft
+    const responseTime = timeLeft == null ? 0 : tta - timeLeft
+    // Server-adjusted click time, captured before the send jitter. The grace
+    // window accepts this POST only if the click was before the poll stopped.
+    const initiatedAt = new Date(Date.now() - clockOffsetRef.current).toISOString()
     const roomId = room?._id
     const studentId = user?._id
 
@@ -344,10 +371,16 @@ function StudentRoomPage() {
           questionId,
           studentId,
           selectedOptions,
-          responseTime
+          responseTime,
+          initiatedAt
         })
       })
-      const saveData = await saveResponse.json()
+      const saveData = await saveResponse.json().catch(() => ({}))
+      if (saveResponse.status === 409 && saveData?.error === 'poll_closed') {
+        setSubmitRejected(true)
+        setPollClosed(true)
+        return
+      }
       console.log('[StudentRoom] Response saved:', saveData)
 
       // Phase 1: the server emits the throttled leaderboard/answer-count updates itself from this
@@ -616,9 +649,11 @@ function StudentRoomPage() {
                   justifyContent: 'center',
                   margin: '0 auto 16px'
                 }}>
-                  <span style={{ fontSize: '36px', fontWeight: '700' }}>{timeLeft}</span>
+                  <span style={{ fontSize: '36px', fontWeight: '700' }}>{timeLeft == null ? '—' : timeLeft}</span>
                 </div>
-                <p style={{ fontSize: '14px', opacity: 0.9 }}>seconds remaining</p>
+                <p style={{ fontSize: '14px', opacity: 0.9 }}>
+                  {pollClosed ? 'Poll closed' : timeLeft == null ? 'No time limit' : 'seconds remaining'}
+                </p>
               </div>
 
               {/* Question */}
@@ -636,8 +671,9 @@ function StudentRoomPage() {
                   const optionText = typeof option === 'string' ? option : option.text
                   const optionLabel = String.fromCharCode(65 + index)
                   
+                  const answeringClosed = submitted || pollClosed || timeLeft === 0
                   const handleOptionClick = () => {
-                    if (submitted) return
+                    if (answeringClosed) return
                     if (isMSQ) {
                       // MSQ: Toggle selection
                       setSelectedOptions(prev => 
@@ -655,7 +691,7 @@ function StudentRoomPage() {
                     <button
                       key={index}
                       onClick={handleOptionClick}
-                      disabled={submitted}
+                      disabled={answeringClosed}
                       style={{
                         width: '100%',
                         minHeight: '48px',
@@ -669,7 +705,7 @@ function StudentRoomPage() {
                         color: 'white',
                         fontSize: isMobile ? '16px' : '18px',
                         textAlign: 'left',
-                        cursor: submitted ? 'default' : 'pointer',
+                        cursor: answeringClosed ? 'default' : 'pointer',
                         display: 'flex',
                         alignItems: 'center',
                         gap: isMobile ? '12px' : '16px'
@@ -714,7 +750,19 @@ function StudentRoomPage() {
               </div>
 
               {/* Submit Button */}
-              {submitted ? (
+              {submitRejected ? (
+                <div style={{
+                  textAlign: 'center',
+                  padding: '20px',
+                  background: 'rgba(255,255,255,0.1)',
+                  borderRadius: '12px'
+                }}>
+                  <p style={{ fontSize: '18px', fontWeight: '600' }}>Not accepted</p>
+                  <p style={{ fontSize: '14px', opacity: 0.9, marginTop: '8px' }}>
+                    The poll had already closed.
+                  </p>
+                </div>
+              ) : submitted ? (
                 <div style={{
                   textAlign: 'center',
                   padding: '20px',
@@ -729,17 +777,17 @@ function StudentRoomPage() {
               ) : (
                 <button
                   onClick={handleSubmitAnswer}
-                  disabled={selectedOptions.length === 0}
+                  disabled={selectedOptions.length === 0 || pollClosed || timeLeft === 0}
                   style={{
                     width: '100%',
                     padding: '16px',
-                    background: selectedOptions.length > 0 ? '#ffd700' : 'rgba(255,255,255,0.2)',
-                    color: selectedOptions.length > 0 ? '#1f2937' : 'rgba(255,255,255,0.5)',
+                    background: selectedOptions.length > 0 && !pollClosed && timeLeft !== 0 ? '#ffd700' : 'rgba(255,255,255,0.2)',
+                    color: selectedOptions.length > 0 && !pollClosed && timeLeft !== 0 ? '#1f2937' : 'rgba(255,255,255,0.5)',
                     border: 'none',
                     borderRadius: '12px',
                     fontSize: '16px',
                     fontWeight: '600',
-                    cursor: selectedOptions.length > 0 ? 'pointer' : 'not-allowed'
+                    cursor: selectedOptions.length > 0 && !pollClosed && timeLeft !== 0 ? 'pointer' : 'not-allowed'
                   }}
                 >
                   Submit Answer
