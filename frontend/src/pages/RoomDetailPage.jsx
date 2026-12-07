@@ -24,6 +24,8 @@ import { transcribeAudio, getTranscriptionStatus, convertWebMToWav } from '../se
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
 import { API_URL } from '../config.js'
 import { ArrowLeft, Check, Clapperboard, Copy, FileText, Hourglass, LoaderCircle, Mic as MicIcon, PenLine, RefreshCw, Settings, Timer, Trophy, Users, X } from 'lucide-react'
+import PollDistribution from '../components/PollDistribution'
+import { deadlineOffset, secondsRemaining } from '../lib/pollClock'
 import { Ico } from '../components/icons'
 
 function RoomDetailPage() {
@@ -85,7 +87,12 @@ function RoomDetailPage() {
 
   // Question timer for teacher visibility
   const [activeQuestion, setActiveQuestion] = useState(null)
-  const [questionTimeLeft, setQuestionTimeLeft] = useState(0)
+  const [questionTimeLeft, setQuestionTimeLeft] = useState(null)
+  const [pollOpen, setPollOpen] = useState(false)
+  const [distribution, setDistribution] = useState(null)
+  const [liveOptionTexts, setLiveOptionTexts] = useState([])
+  const clockOffsetRef = useRef(0)
+  const endsAtRef = useRef(null)
   const questionTimerRef = useRef(null)
 
 
@@ -180,47 +187,70 @@ function RoomDetailPage() {
     return () => socket.off('counts:updated', handleCounts)
   }, [socket])
 
-  // Listen for question launch events to show timer to teacher
+  // Server deadline for the header countdown, plus the private option split.
+  // poll:state carries timing only — it must not replace the local question
+  // (that copy still has the answer key for the teacher). A local 0 does not
+  // clear the poll; question:ended does.
   useEffect(() => {
     if (!socket) return
 
-  const startQuestionTimer = (question) => {
-    const timeToAnswer = question.timeToAnswer || roomSettings.timeToAnswer || 30
-
-    // Clear any existing timer
-    if (questionTimerRef.current) {
-      clearInterval(questionTimerRef.current)
-      questionTimerRef.current = null
+    const arm = (endsAt, serverNow) => {
+      endsAtRef.current = endsAt || null
+      if (serverNow) clockOffsetRef.current = deadlineOffset(serverNow)
+      if (questionTimerRef.current) {
+        clearInterval(questionTimerRef.current)
+        questionTimerRef.current = null
+      }
+      if (!endsAt) {
+        setQuestionTimeLeft(null)
+        return
+      }
+      const tick = () => setQuestionTimeLeft(secondsRemaining(endsAtRef.current, clockOffsetRef.current))
+      tick()
+      questionTimerRef.current = setInterval(tick, 250)
     }
 
-    setActiveQuestion(question)
-    setQuestionTimeLeft(timeToAnswer)
-
-    questionTimerRef.current = setInterval(() => {
-      setQuestionTimeLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(questionTimerRef.current)
-          questionTimerRef.current = null
-          setActiveQuestion(null)
-          return 0
-        }
-        return prev - 1
+    const onState = (data) => {
+      if (!data?.questionId) return
+      setActiveQuestion({
+        _id: data.questionId,
+        question: typeof data.question?.question === 'string' ? data.question.question : '',
+        timeToAnswer: data.timeToAnswer
       })
-    }, 1000)
-  }
+      setPollOpen(!!data.open)
+      setLiveOptionTexts((data.question?.options || []).map((o) => (typeof o === 'string' ? o : o?.text || '')))
+      arm(data.endsAt, data.serverNow)
+      if (!data.open) setQuestionTimeLeft(data.endsAt ? 0 : null)
+    }
 
-  const handleQuestionLaunched = (data) => {
-    console.log('[QUESTION LAUNCHED]', data)
-  }
+    const onDistribution = (payload) => {
+      if (!payload?.questionId || !Array.isArray(payload.options)) return
+      setDistribution(payload)
+      setPollOpen(!!payload.open)
+    }
 
-    socket.on('new_question', handleQuestionLaunched)
-    socket.on('question:started', handleQuestionLaunched)
+    const onEnded = (data) => {
+      setPollOpen(false)
+      if (data?.endsAt || endsAtRef.current) setQuestionTimeLeft(0)
+      setDistribution((prev) => (
+        prev && String(prev.questionId) === String(data?.questionId) ? { ...prev, open: false } : prev
+      ))
+    }
+
+    socket.on('poll:state', onState)
+    socket.on('poll:distribution', onDistribution)
+    socket.on('question:ended', onEnded)
 
     return () => {
-      socket.off('new_question', handleQuestionLaunched)
-      socket.off('question:started', handleQuestionLaunched)
+      socket.off('poll:state', onState)
+      socket.off('poll:distribution', onDistribution)
+      socket.off('question:ended', onEnded)
+      if (questionTimerRef.current) {
+        clearInterval(questionTimerRef.current)
+        questionTimerRef.current = null
+      }
     }
-  }, [socket, roomSettings.timeToAnswer])
+  }, [socket])
 
   // Auto-scroll transcription
   useEffect(() => {
@@ -1210,14 +1240,16 @@ function RoomDetailPage() {
         } else {
           console.error('Socket not available or not connected:', { socket: !!socket, isConnected })
         }
-      } else {
-        const errorData = await response.json()
-        console.error('Failed to save question:', errorData)
-        alert('Failed to save question: ' + (errorData.error || 'Unknown error'))
+        return true
       }
+      const errorData = await response.json()
+      console.error('Failed to save question:', errorData)
+      alert('Failed to save question: ' + (errorData.error || 'Unknown error'))
+      return false
     } catch (error) {
       console.error('Failed to create question:', error)
       alert('Failed to create question')
+      return false
     }
   }
 
@@ -1383,8 +1415,8 @@ function RoomDetailPage() {
               </div>
             )}
 
-            {/* Question Timer Display - Shows when a question is active */}
-            {activeQuestion && questionTimeLeft > 0 && (
+            {/* Question timer — visual copy of the server deadline. */}
+            {activeQuestion && pollOpen && questionTimeLeft != null && (
               <div style={{
                 padding: '8px 16px',
                 background: questionTimeLeft <= 5 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.1)',
@@ -1395,24 +1427,30 @@ function RoomDetailPage() {
                 border: `2px solid ${questionTimeLeft <= 5 ? '#ef4444' : '#10b981'}`
               }}>
                 <span style={{ fontSize: '14px', color: questionTimeLeft <= 5 ? '#ef4444' : '#10b981', fontWeight: '600' }}>
-                  <Ico as={Timer} /> Answer
+                  <Ico as={Timer} /> Open
                 </span>
                 <span style={{
                   fontSize: '20px',
                   color: questionTimeLeft <= 5 ? '#ef4444' : '#10b981',
-                  fontWeight: '700',
-                  animation: questionTimeLeft <= 5 ? 'pulse 0.5s infinite' : 'none'
+                  fontWeight: '700'
                 }}>
                   {questionTimeLeft}s
                 </span>
-                {questionTimeLeft <= 5 && (
-                  <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: '600' }}>
-                    TIME!
-                  </span>
-                )}
               </div>
             )}
-            {activeQuestion && questionTimeLeft === 0 && (
+            {activeQuestion && pollOpen && questionTimeLeft == null && (
+              <div style={{
+                padding: '8px 16px',
+                background: 'rgba(16, 185, 129, 0.1)',
+                borderRadius: '8px',
+                border: '2px solid #10b981'
+              }}>
+                <span style={{ fontSize: '14px', color: '#10b981', fontWeight: '600' }}>
+                  <Ico as={Timer} /> Open
+                </span>
+              </div>
+            )}
+            {activeQuestion && !pollOpen && (
               <div style={{
                 padding: '8px 16px',
                 background: 'rgba(239, 68, 68, 0.1)',
@@ -1423,7 +1461,7 @@ function RoomDetailPage() {
                 border: '2px solid #ef4444'
               }}>
                 <span style={{ fontSize: '14px', color: '#ef4444', fontWeight: '600' }}>
-                  <Ico as={Timer} /> Time's Up!
+                  <Ico as={Timer} /> Closed
                 </span>
               </div>
             )}
@@ -1881,6 +1919,14 @@ function RoomDetailPage() {
               </div>
             </div>
           </div>
+
+          {distribution && (
+            <PollDistribution
+              questionText={activeQuestion?.question}
+              optionTexts={liveOptionTexts}
+              distribution={distribution}
+            />
+          )}
 
           {/* Third Row - Session Questions (flex) + Leaderboard (flex) */}
           <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', width: '100%', overflowX: 'hidden', boxSizing: 'border-box' }}>

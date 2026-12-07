@@ -9,6 +9,7 @@ import { checkRoomOwnership } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
 import { debug } from '../utils/debug.js'
+import { submissionDecision } from '../services/pollClock.js'
 const router = express.Router()
 
 // How many ranks are shown PUBLICLY to a student (the rest see only their own row). Must match the
@@ -60,6 +61,14 @@ async function getQuestionCached(Question, questionId) {
   return q
 }
 
+// Launch and close update the in-process copy so a submit in the same process
+// sees the new deadline without waiting out QUESTION_TTL_MS. Never inserts a
+// partial document — a miss still loads the full question from Mongo.
+export function primeQuestionWindow(questionId, fields) {
+  const hit = questionCache.get(String(questionId))
+  if (hit?.q && fields) Object.assign(hit.q, fields)
+}
+
 // The GET /responses/room/:id/student/:id read path fetches the room's FULL approved-question list.
 // That list is student-INDEPENDENT (identical for everyone in the room), yet every student hits the
 // endpoint when their poll timer expires — at classroom scale that is hundreds of identical
@@ -106,7 +115,7 @@ router.post('/', authorize('student'), async (req, res) => {
     const Question = (await import('../models/Question.js')).default
     const RoomMember = (await import('../models/RoomMember.js')).default
     
-    const { roomId, questionId, selectedOptions, responseTime } = req.body
+    const { roomId, questionId, selectedOptions, responseTime, initiatedAt } = req.body
     const studentId = req.user._id // Must be authenticated user
 
     // Verify student is in the room (member of RoomMember) — cached (Fix 4), DB fallback on miss.
@@ -125,26 +134,47 @@ router.post('/', authorize('student'), async (req, res) => {
       return res.status(404).json({ error: 'Question not found' })
     }
 
-    // Phase 3 — response-window enforcement. A poll is answerable only while it is the room's LIVE
-    // poll (room.currentQuestion), or briefly after it is superseded (until its closeAt = next-launch
-    // time + POLL_RESPONSE_GRACE_MS, which covers in-flight/late submits — see setLiveQuestion). Any
-    // other case — an old poll a bot tries to back-fill, a never-launched question, or ANY poll once
-    // the room has ended — is refused. This does not weaken the live poll (still answerable) and
-    // reveals nothing; it only closes the back-fill hole. Room is read fresh (the live pointer must
-    // not be stale); closeAt is read fresh only on the rare non-current path (the cached question copy
-    // can lag the stamp written on launch), so the hot path stays a single small room read.
+    // Response window. New votes are accepted only until the server deadline (or an
+    // earlier close). POLL_RESPONSE_GRACE_MS after that accepts a POST solely when
+    // initiatedAt is at or before the stop — the click already happened and the
+    // 0–2s send jitter has not landed yet. A vote started after the stop is
+    // rejected. initiatedAt is client-supplied and is used only for that grace
+    // check. It is not stored and is not an input to the points formula below.
+    // An ended room is refused here, before initiatedAt is considered, so a
+    // back-dated click cannot reopen it. The last poll closes on its own deadline.
+    // The room-live cache is per current poll; an older poll re-reads its own window.
     const Room = (await import('../models/Room.js')).default
     const { getRoomLive } = await import('../services/roomLiveCache.js')
     const roomLive = await getRoomLive(Room, roomId) // Redis hit → no Mongo read; miss/Redis-off → Mongo
     if (!roomLive || roomLive.endedAt) {
       return res.status(409).json({ error: 'poll_closed' })
     }
-    if (String(questionId) !== String(roomLive.currentQuestion || '')) {
-      const fresh = await Question.findById(questionId).select('closeAt')
-      const closeAt = fresh?.closeAt ? new Date(fresh.closeAt).getTime() : 0
-      if (!closeAt || Date.now() >= closeAt) {
-        return res.status(409).json({ error: 'poll_closed' })
-      }
+    const isCurrent = String(questionId) === String(roomLive.currentQuestion || '')
+    // The room-live cache holds the CURRENT poll's deadline only. A submit for an
+    // older poll must not inherit that deadline, so it re-reads its own window.
+    let endsAt
+    let closedAt
+    let closeAt
+    if (isCurrent) {
+      endsAt = roomLive.pollEndsAt !== undefined ? roomLive.pollEndsAt : question.endsAt
+      closedAt = roomLive.pollClosedAt !== undefined ? roomLive.pollClosedAt : question.closedAt
+      closeAt = question.closeAt
+    } else {
+      const fresh = await Question.findById(questionId).select('closeAt endsAt closedAt').lean()
+      closeAt = fresh?.closeAt
+      endsAt = fresh?.endsAt
+      closedAt = fresh?.closedAt
+    }
+    const decision = submissionDecision({
+      roomEnded: false,
+      isCurrent,
+      endsAt,
+      closedAt,
+      closeAt,
+      initiatedAt
+    })
+    if (!decision.accept) {
+      return res.status(409).json({ error: 'poll_closed' })
     }
 
     // Check if answer is correct based on question type
@@ -249,6 +279,7 @@ router.post('/', authorize('student'), async (req, res) => {
     // of the last segment fold (Option A) — the student still gets their points immediately below.
     const live = req.app.get('liveUpdates')
     live?.scheduleCounts(roomId)
+    live?.scheduleDistribution?.(roomId, questionId)
     const rankInfo = (live ? await live.getRank(roomId, studentId) : null) || {}
 
     // Withhold the answerer's OWN correctness (isCorrect + points) from the immediate response while

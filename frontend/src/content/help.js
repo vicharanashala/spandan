@@ -125,7 +125,7 @@ export const HELP_SECTIONS = [
       'No question reaches students until you approve it. When a generated batch is ready, a five-second chime rings, students hear their own chime at the same moment, and the Question Approval dialog opens. If you are on another tab, the browser tab title flashes "(!) Questions ready". The bell button mutes the chime on this device.',
       'In the dialog: read the question and options (the correct one is marked CORRECT), read the Explanation, click Edit to fix wording or the answer, Reject to discard a weak question, or Approve & Launch to push it to students instantly.',
       'Batch review: numbered tabs (Q1, Q2 …) step through each generated question; the progress bar tracks how far through the batch you are.',
-      'Launched questions appear on every student\'s screen with the Time to Answer countdown; answers arrive live and the leaderboard updates as they do.',
+      'Launched questions appear on every student\'s screen with a countdown of the server deadline. The server closes the poll when that deadline passes. While it is open, only you see how the class split across the options; students see the countdown, not that split.',
     ],
   },
   {

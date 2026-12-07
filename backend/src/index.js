@@ -16,6 +16,8 @@ import { canJoinRoom } from './services/roomJoinAuthz.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
 import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
+import { createPollSession } from './services/pollSession.js'
+import { stripAnswerKey, teacherChannelForJoin, roomCountsPayload } from './services/pollClock.js'
 
 // Import routes
 import authRoutes from './routes/auth.js'
@@ -92,6 +94,11 @@ if (redis.enabled) {
 // Make io accessible to routes
 app.set('io', io)
 
+// Poll open/close. Assigned before any request can arrive. The sweep starts
+// only once Mongo is connected (see startServer).
+const pollSession = createPollSession(io)
+app.set('pollSession', pollSession)
+
 // --- Live answer-counts + DEFERRED (quiet-debounce) leaderboard broadcasts (Phase 1 + 2A) ---
 // A live question can draw ~1000 answers in seconds. We split the room's live signal in two so
 // the expensive part stays OUT of the answer burst (which otherwise saturates the event loop and
@@ -119,7 +126,13 @@ const roomLive = new Map() // roomId(str) -> { countsTimer, segmentFoldTimer, ro
 
 function getRoomState(id) {
   let s = roomLive.get(id)
-  if (!s) { s = { countsTimer: null, segmentFoldTimer: null, roomCode: null, rankByStudent: new Map(), total: 0 }; roomLive.set(id, s) }
+  if (!s) {
+    s = {
+      countsTimer: null, segmentFoldTimer: null, distTimer: null, pendingDistributionQuestion: null,
+      roomCode: null, rankByStudent: new Map(), total: 0
+    }
+    roomLive.set(id, s)
+  }
   return s
 }
 
@@ -144,7 +157,7 @@ async function broadcastCounts(roomId) {
     const counts = {}
     countAgg.forEach(c => { counts[c._id.toString()] = c.count })
     const roomCode = await resolveRoomCode(roomId)
-    if (roomCode) io.to(roomCode).emit('counts:updated', { counts })
+    if (roomCode) io.to(roomCode).emit('counts:updated', roomCountsPayload(counts))
   } catch (err) {
     console.error('broadcastCounts error:', err.message)
   }
@@ -164,6 +177,31 @@ async function scheduleCountsBroadcast(roomId) {
   const s = getRoomState(id)
   if (s.countsTimer) return // already scheduled; the trailing run picks up the latest DB state
   s.countsTimer = setTimeout(() => { const st = roomLive.get(id); if (st) st.countsTimer = null; broadcastCounts(id) }, LIVE_THROTTLE_MS)
+}
+
+// Teacher-only option distribution. Same throttle as counts, but it is NEVER
+// written onto counts:updated and NEVER emitted to the room code.
+function scheduleDistribution(roomId, questionId) {
+  const id = String(roomId)
+  const fire = () => {
+    const st = roomLive.get(id)
+    const qid = st?.pendingDistributionQuestion
+    if (st) st.distTimer = null
+    if (qid) pollSession.emitDistribution(id, qid).catch((err) => console.error('[poll] distribution failed:', err.message))
+  }
+  const arm = () => {
+    const s = getRoomState(id)
+    s.pendingDistributionQuestion = String(questionId)
+    if (s.distTimer) return
+    s.distTimer = setTimeout(fire, LIVE_THROTTLE_MS)
+  }
+  if (isRedisReady()) {
+    redis.client.set(`live:dist:sched:${id}`, INSTANCE_ID, { NX: true, PX: LIVE_THROTTLE_MS })
+      .then((won) => { if (won === 'OK') arm() })
+      .catch(() => arm())
+    return
+  }
+  arm()
 }
 
 // (2) Ranked leaderboard — name resolution + rank cache + emit. `incremental` selects the shared
@@ -307,6 +345,7 @@ async function getCachedStudentRank(roomId, studentId) {
 
 app.set('liveUpdates', {
   scheduleCounts: scheduleCountsBroadcast,
+  scheduleDistribution,
   scheduleSegmentFold, // triggered by the REST POST /responses/leaderboard/:roomId/segment-done
   refreshLeaderboardNow,
   getRank: getCachedStudentRank
@@ -485,33 +524,13 @@ async function verifyRoomOwner(socket, roomCode) {
 const videoProgress = new Map() // roomCode -> { time }
 const videoPaused = new Map() // roomCode -> true while the teacher's question popup is open (students hold their video paused)
 
-// Mark which question is CURRENTLY LIVE for a room. Set on every launch and NEVER cleared: the read
-// endpoints withhold the correct answer of `currentQuestion` from students while it is live, and it
-// stays the current one until the NEXT launch overwrites it (or the room ends). This is the only
-// desync-safe "poll is live" signal — a per-student/teacher timer can't be, since each student runs
-// their own answering window. Fire-and-forget.
-async function setLiveQuestion(roomId, questionId) {
-  try {
-    const Room = (await import('./models/Room.js')).default
-    const Question = (await import('./models/Question.js')).default
-    const GRACE = Number(process.env.POLL_RESPONSE_GRACE_MS) || 10000
-    // Close the OUTGOING poll (the one leaving the live slot) to new responses, GRACE ms from now.
-    // The grace covers in-flight/late submits; once it passes, POST /responses refuses that poll, so
-    // a bot can no longer back-fill answers to polls that have already moved on. (The last poll of a
-    // session is never superseded, so it stays open until the room ends — see the POST guard.)
-    const room = await Room.findById(roomId).select('currentQuestion')
-    const outgoing = room?.currentQuestion
-    if (outgoing && String(outgoing) !== String(questionId)) {
-      await Question.updateOne({ _id: outgoing }, { $set: { closeAt: new Date(Date.now() + GRACE) } })
-    }
-    // The incoming poll is now live — clear any stale closeAt (e.g. if it is being re-launched).
-    await Question.updateOne({ _id: questionId }, { $set: { closeAt: null } })
-    await Room.updateOne({ _id: roomId }, { currentQuestion: questionId })
-    // Refresh the shared room-live cache so POST /responses can check the live poll without a Mongo
-    // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
-    const { setRoomLive } = await import('./services/roomLiveCache.js')
-    await setRoomLive(roomId, questionId)
-  } catch { /* non-fatal */ }
+// Mark which question is CURRENTLY LIVE and arm its server deadline.
+// currentQuestion still controls answer-key reveal: it stays until the next launch
+// or the room ends. endsAt controls whether a submit is accepted. A timeToAnswer
+// of 0 leaves endsAt null (no automatic close). The last timed question closes
+// when its own deadline passes — it does not wait for the room to end.
+async function setLiveQuestion(room, questionId) {
+  return pollSession.openLiveQuestion(room, questionId)
 }
 
 // Remove answer-revealing fields (which option is correct, and the explanation) from a question
@@ -521,14 +540,17 @@ async function setLiveQuestion(roomId, questionId) {
 // the submitted option index, and the answer is revealed afterwards through the results path. Option
 // order/count are preserved (students submit answers by index).
 function sanitizeQuestionForStudents(q) {
-  if (!q || typeof q !== 'object') return q
-  const { explanation, ...rest } = q
-  if (Array.isArray(rest.options)) {
-    rest.options = rest.options.map(o =>
-      (o && typeof o === 'object') ? (({ isCorrect, ...opt }) => opt)(o) : o
-    )
-  }
-  return rest
+  return stripAnswerKey(q)
+}
+
+function withServerClock(question, timing) {
+  const safe = sanitizeQuestionForStudents(question)
+  const serverNow = new Date().toISOString()
+  safe.startedAt = timing.startedAt.toISOString()
+  safe.endsAt = timing.endsAt ? timing.endsAt.toISOString() : null
+  safe.serverNow = serverNow
+  safe.timeToAnswer = timing.timeToAnswer
+  return { safe, serverNow }
 }
 
 // Authenticate at connection time from the handshake token (client already sends auth:{token}),
@@ -610,9 +632,16 @@ io.on('connection', (socket) => {
       // Private per-user channel: the leaderboard fold pushes each student ONLY their own row here
       // (privacy — a student never receives the full board, just the public top 10 + their own rank).
       socket.join('user:' + userId)
+      // Owning teacher only. Students never join this channel, so they cannot receive
+      // poll:distribution by listening for the event name.
+      const teacherOnly = teacherChannelForJoin({ role, userId, room })
+      if (teacherOnly) socket.join(teacherOnly)
       const participantCount = await RoomMember.countDocuments({ roomId: room._id })
 
       io.to(roomCode).emit('room:joined', { roomCode, participants: participantCount })
+      // Current question + server deadline for this socket (reconnect / late join).
+      // Distribution, if any, goes out on the teacher channel inside sendState.
+      await pollSession.sendState(socket, room)
 
       // Seed the joining socket with the teacher's last known video position (video mode) so a
       // reload/late-join can immediately seek forward up to where the class is.
@@ -664,24 +693,42 @@ io.on('connection', (socket) => {
   socket.on('question:start', async (data) => {
     const room = await verifyRoomOwner(socket, data?.roomCode)
     if (!room) return
-    if (data.questionId) setLiveQuestion(room._id, data.questionId)
+    let question = data.question ? sanitizeQuestionForStudents(data.question) : null
+    let timer = data.timer
+    if (data.questionId) {
+      try {
+        const timing = await setLiveQuestion(room, data.questionId)
+        const clocked = withServerClock(data.question || { _id: data.questionId }, timing)
+        question = clocked.safe
+        timer = timing.timeToAnswer
+      } catch (err) {
+        console.error('[poll] question:start failed:', err.message)
+        return
+      }
+    }
     io.to(data.roomCode).emit('question:started', {
       questionId: data.questionId,
-      question: sanitizeQuestionForStudents(data.question),
-      timer: data.timer,
+      question,
+      timer,
       startTime: Date.now()
     })
   })
 
+  // Teacher-requested close. Same endQuestion the timer uses — idempotent, no
+  // client-supplied results (those used to be rebroadcast and could carry a key).
   socket.on('question:end', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
-    io.to(data.roomCode).emit('question:ended', {
-      questionId: data.questionId,
-      results: data.results
-    })
+    const room = await verifyRoomOwner(socket, data?.roomCode)
+    if (!room) return
+    const qId = data?.questionId || room.currentQuestion
+    if (!qId) return
+    try {
+      await pollSession.endQuestion(qId, { roomCode: room.code, roomId: room._id })
+    } catch (err) {
+      console.error('[poll] question:end failed:', err.message)
+    }
   })
 
-  // New question pushed by the teacher (manually created)
+  // New question pushed by the teacher (the path the room page actually uses).
   socket.on('new_question', async (data) => {
     const room = await verifyRoomOwner(socket, data?.roomCode)
     if (!room) {
@@ -690,8 +737,24 @@ io.on('connection', (socket) => {
     }
     if (data.question) {
       const qId = data.question._id || data.question.id
-      if (qId) setLiveQuestion(room._id, qId)
-      io.to(data.roomCode).emit('new_question', sanitizeQuestionForStudents(data.question))
+      if (!qId) return
+      try {
+        const timing = await setLiveQuestion(room, qId)
+        const { safe, serverNow } = withServerClock(data.question, timing)
+        io.to(data.roomCode).emit('new_question', safe)
+        io.to(data.roomCode).emit('poll:state', {
+          roomId: String(room._id),
+          questionId: String(qId),
+          open: true,
+          startedAt: safe.startedAt,
+          endsAt: safe.endsAt,
+          serverNow,
+          timeToAnswer: timing.timeToAnswer,
+          question: safe
+        })
+      } catch (err) {
+        console.error('[poll] new_question failed:', err.message)
+      }
     }
   })
 
@@ -777,7 +840,9 @@ const PORT = process.env.PORT || 3001
 // Start server
 const startServer = async () => {
   await connectDB()
-  
+  pollSession.startSweep()
+  pollSession.reconcile().catch((err) => console.error('[poll] startup reconcile failed:', err.message))
+
   httpServer.listen(PORT, () => {
     console.log(`Spandan backend v0.5 running on port ${PORT}`)
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`)
