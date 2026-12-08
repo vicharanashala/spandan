@@ -147,6 +147,13 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
     if (req.body.isActive === false && updatedRoom.endedAt) {
       const io = req.app.get('io')
       io.to(room.code).emit('room:ended', { roomId: room._id, endedAt: updatedRoom.endedAt })
+      io.to('user:' + String(room.teacher._id ?? room.teacher)).emit('live_poll:misconception', {
+        roomId: String(room._id),
+        active: false,
+        supported: false,
+        hasMisconceptionSignal: false,
+        signalReason: 'room_ended'
+      })
       // Force a final leaderboard recompute+broadcast so the settled board is complete — the live
       // board is otherwise deferred to the quiet-debounce window and may not have fired yet.
       req.app.get('liveUpdates')?.refreshLeaderboardNow(room._id)
