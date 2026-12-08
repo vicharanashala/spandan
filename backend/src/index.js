@@ -16,6 +16,7 @@ import { canJoinRoom } from './services/roomJoinAuthz.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
 import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
+import { emitTeacherLivePollInsights } from './services/livePollInsights.js'
 
 // Import routes
 import authRoutes from './routes/auth.js'
@@ -133,17 +134,26 @@ async function resolveRoomCode(roomId) {
 }
 
 // (1) Live answer counts — cheap count-only aggregation, throttled/coalesced per window.
+// Also pushes teacher-only live poll misconception insights ONLY to the room owner's private
+// `user:<teacherId>` channel (never to the public `roomCode` channel).
 async function broadcastCounts(roomId) {
   try {
     const Response = (await import('./models/Response.js')).default
+    const Room = (await import('./models/Room.js')).default
+    const Question = (await import('./models/Question.js')).default
     const roomObjId = new mongoose.Types.ObjectId(roomId)
-    const countAgg = await Response.aggregate([
-      { $match: { roomId: roomObjId } },
-      { $group: { _id: '$questionId', count: { $sum: 1 } } }
+    const [countAgg, roomCode] = await Promise.all([
+      Response.aggregate([
+        { $match: { roomId: roomObjId } },
+        { $group: { _id: '$questionId', count: { $sum: 1 } } }
+      ]),
+      resolveRoomCode(roomId),
+      emitTeacherLivePollInsights({ io, Room, Question, Response, roomId }).catch((e) => {
+        console.error('emitTeacherLivePollInsights error:', e.message)
+      })
     ])
     const counts = {}
     countAgg.forEach(c => { counts[c._id.toString()] = c.count })
-    const roomCode = await resolveRoomCode(roomId)
     if (roomCode) io.to(roomCode).emit('counts:updated', { counts })
   } catch (err) {
     console.error('broadcastCounts error:', err.message)
@@ -511,6 +521,9 @@ async function setLiveQuestion(roomId, questionId) {
     // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
     const { setRoomLive } = await import('./services/roomLiveCache.js')
     await setRoomLive(roomId, questionId)
+    // Refresh/reset the teacher's private live poll misconception card for the newly active question.
+    const Response = (await import('./models/Response.js')).default
+    await emitTeacherLivePollInsights({ io, Room, Question, Response, roomId })
   } catch { /* non-fatal */ }
 }
 

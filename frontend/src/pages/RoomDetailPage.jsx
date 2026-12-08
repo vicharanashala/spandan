@@ -13,6 +13,7 @@ import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
+import LiveMisconceptionAlert from '../components/LiveMisconceptionAlert'
 import ErrorBoundary from '../components/ErrorBoundary'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
@@ -119,6 +120,7 @@ function RoomDetailPage() {
   })
   const [totalParticipants, setTotalParticipants] = useState(0)
   const [answerCounts, setAnswerCounts] = useState({}) // questionId -> count
+  const [liveMisconception, setLiveMisconception] = useState(null)
 
   useEffect(() => {
     if (token) {
@@ -145,6 +147,23 @@ function RoomDetailPage() {
     }
   }, [room?.code, user?._id])
 
+  const loadLiveInsights = useCallback(async (rid) => {
+    if (!rid || !token) return
+    try {
+      const res = await fetch(`${API_URL}/responses/live-insights/${rid}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (data?.success) {
+          setLiveMisconception(data.insight || null)
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load live poll insights:', err)
+    }
+  }, [token])
+
   // Listen for room:joined event
   useEffect(() => {
     if (!socket) return
@@ -153,6 +172,7 @@ function RoomDetailPage() {
       console.log('Teacher joined room successfully')
       setIsRoomJoined(true)
       if (data?.participants !== undefined) setTotalParticipants(data.participants)
+      loadLiveInsights(roomId)
     }
 
     const handleRoomLeft = (data) => {
@@ -166,7 +186,7 @@ function RoomDetailPage() {
       socket.off('room:joined', handleRoomJoined)
       socket.off('room:left', handleRoomLeft)
     }
-  }, [socket])
+  }, [socket, roomId, loadLiveInsights])
 
   // Answer counts arrive live (absolute, server-computed) on the throttled 'counts:updated'
   // event. This is now separate from the ranked leaderboard, which is deferred to a quiet-
@@ -179,6 +199,18 @@ function RoomDetailPage() {
     socket.on('counts:updated', handleCounts)
     return () => socket.off('counts:updated', handleCounts)
   }, [socket])
+
+  // Teacher-only live poll misconception signal delivered on the teacher's private user:<id> channel.
+  useEffect(() => {
+    if (!socket) return
+    const handleLiveMisconception = (payload) => {
+      if (!payload) return
+      if (payload.roomId && String(payload.roomId) !== String(roomId)) return
+      setLiveMisconception(payload)
+    }
+    socket.on('live_poll:misconception', handleLiveMisconception)
+    return () => socket.off('live_poll:misconception', handleLiveMisconception)
+  }, [socket, roomId])
 
   // Listen for question launch events to show timer to teacher
   useEffect(() => {
@@ -529,10 +561,13 @@ function RoomDetailPage() {
       getTranscripts(rid)
         .then((data) => markSegmentUsed(lastSegmentInData([], data?.transcripts)))
         .catch((err) => console.error('Failed to load transcripts for segment numbering:', err))
-      // Also load answer counts
-      const countsRes = await fetch(`${API_URL}/responses/counts/${rid}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
+      // Also load answer counts and recover any active poll misconception signal on reload
+      const [countsRes] = await Promise.all([
+        fetch(`${API_URL}/responses/counts/${rid}`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        }),
+        loadLiveInsights(rid)
+      ])
       if (countsRes.ok) {
         const countsData = await countsRes.json()
         if (countsData.counts) {
@@ -1108,6 +1143,7 @@ function RoomDetailPage() {
       if (response.ok) {
         const data = await response.json()
         setGeneratedQuestions(prev => [data.question, ...prev])
+        setLiveMisconception(null)
 
         // Emit to students via socket
         if (socket && isConnected) {
@@ -1152,6 +1188,7 @@ function RoomDetailPage() {
       if (response.ok) {
         const data = await response.json()
         setGeneratedQuestions(prev => [data.question, ...prev])
+        setLiveMisconception(null)
 
         if (socket && isConnected) {
           socket.emit('new_question', {
@@ -1197,6 +1234,7 @@ function RoomDetailPage() {
       if (response.ok) {
         const data = await response.json()
         setGeneratedQuestions(prev => [data.question, ...prev])
+        setLiveMisconception(null)
 
         // Emit to socket for students to receive (include roomCode)
         console.log('Emitting new_question event:', { roomCode: room.code, question: data.question })
@@ -1538,6 +1576,11 @@ function RoomDetailPage() {
               </button>
             )}
           </div>
+
+          {/* Teacher-only Live Poll Misconception Signal (shown only when detection conditions are met) */}
+          {!isEnded && (
+            <LiveMisconceptionAlert insight={liveMisconception} isMobile={isMobile} />
+          )}
 
           {/* Microphone and Transcription Row - 30/70 Split */}
           <div style={{ display: 'flex', gap: '20px', height: isMobile ? 'auto' : '470px', marginBottom: '20px', flexWrap: 'wrap', overflowX: 'hidden' }}>

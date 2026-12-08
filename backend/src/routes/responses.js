@@ -1,5 +1,5 @@
 import express from 'express'
-import { authenticate, authorize } from '../middleware/auth.js'
+import { authenticate, authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { isBatchEnabled, bufferResponse } from '../services/responseBuffer.js'
 import * as resultsSnapshot from '../services/resultsSnapshot.js'
 import { PICKS_EXPR, buildQuestionStats } from '../services/questionStats.js'
@@ -8,6 +8,7 @@ import { anonymizeBoard, buildStudentBoard } from '../services/anonymizeLeaderbo
 import { checkRoomOwnership } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
+import { getLivePollInsightsForRoom } from '../services/livePollInsights.js'
 import { debug } from '../utils/debug.js'
 const router = express.Router()
 
@@ -673,6 +674,35 @@ router.get('/counts/:roomId', async (req, res) => {
   } catch (error) {
     console.error('Error fetching answer counts:', error)
     res.status(500).json({ error: 'Failed to fetch counts' })
+  }
+})
+
+// GET /api/responses/live-insights/:roomId - Get live poll misconception signal for the active poll.
+// Authorization: room-owning approved teacher ONLY. Active question is resolved server-side from
+// Room.currentQuestion; client-supplied teacherId or questionId are ignored.
+router.get('/live-insights/:roomId', authorize('teacher'), requireApprovedTeacher, async (req, res) => {
+  try {
+    const mongoose = (await import('mongoose')).default
+    const Room = (await import('../models/Room.js')).default
+    const Question = (await import('../models/Question.js')).default
+    const Response = (await import('../models/Response.js')).default
+    const { roomId } = req.params
+
+    if (!mongoose.Types.ObjectId.isValid(roomId)) {
+      return res.status(400).json({ error: 'Invalid room id' })
+    }
+
+    const room = await Room.findById(roomId).select('teacher').lean()
+    const ownership = checkRoomOwnership(room, req.user._id)
+    if (!ownership.ok) {
+      return res.status(ownership.status).json({ error: ownership.error })
+    }
+
+    const result = await getLivePollInsightsForRoom({ Room, Question, Response, roomId })
+    return res.json({ success: true, insight: result.insight })
+  } catch (error) {
+    console.error('Error fetching live poll insights:', error)
+    return res.status(500).json({ success: false, error: 'Failed to fetch live poll insights' })
   }
 })
 
