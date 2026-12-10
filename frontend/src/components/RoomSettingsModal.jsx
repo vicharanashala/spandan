@@ -548,6 +548,105 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           )}
         </div>
 
+        {/* Focus & Attendance HUD */}
+        <div style={{ marginBottom: '24px' }}>
+          <label style={{
+            display: 'block',
+            marginBottom: '8px',
+            fontSize: '14px',
+            fontWeight: '500',
+            color: 'var(--text-primary)'
+          }}>
+            Student Focus &amp; Attendance HUD
+          </label>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            {[{ label: 'Off', value: false }, { label: 'On', value: true }].map(opt => {
+              const active = !!localSettings.focusHudEnabled === opt.value
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => setLocalSettings(prev => ({
+                    ...prev,
+                    focusHudEnabled: opt.value,
+                    classDurationMinutes: opt.value ? (prev.classDurationMinutes ?? 60) : prev.classDurationMinutes,
+                    attendanceQualifyPercent: opt.value ? (prev.attendanceQualifyPercent ?? 75) : prev.attendanceQualifyPercent
+                  }))}
+                  style={{
+                    flex: 1,
+                    padding: '10px 16px',
+                    borderRadius: '8px',
+                    border: active ? '2px solid var(--accent)' : '1px solid var(--border-color)',
+                    background: active ? '#dbeafe' : 'transparent',
+                    color: active ? 'var(--accent)' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    fontSize: '14px',
+                    fontWeight: active ? '600' : '400'
+                  }}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+          <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            Privacy-first: camera/tab presence runs locally in the student&apos;s browser; no video is sent to the server.
+          </p>
+
+          {localSettings.focusHudEnabled && (
+            <div style={{ display: 'flex', gap: '12px', marginTop: '12px' }}>
+              <div style={{ flex: 1 }}>
+                <label style={{ display: 'block', marginBottom: '4px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Class Duration (min)
+                </label>
+                <input
+                  type="number"
+                  min="5"
+                  max="180"
+                  value={localSettings.classDurationMinutes ?? 60}
+                  onChange={(e) => setLocalSettings(prev => ({
+                    ...prev,
+                    classDurationMinutes: Math.min(180, Math.max(5, parseInt(e.target.value, 10) || 60))
+                  }))}
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-primary)',
+                    color: 'var(--text-primary)',
+                    fontSize: '14px'
+                  }}
+                />
+              </div>
+              <div style={{ flex: 1 }}>
+                <label style={{ display: 'block', marginBottom: '4px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Qualify Threshold (%)
+                </label>
+                <input
+                  type="number"
+                  min="10"
+                  max="100"
+                  value={localSettings.attendanceQualifyPercent ?? 75}
+                  onChange={(e) => setLocalSettings(prev => ({
+                    ...prev,
+                    attendanceQualifyPercent: Math.min(100, Math.max(10, parseInt(e.target.value, 10) || 75))
+                  }))}
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-primary)',
+                    color: 'var(--text-primary)',
+                    fontSize: '14px'
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Save Button */}
         <button
           onClick={handleSave}

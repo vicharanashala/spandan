@@ -5,6 +5,7 @@ import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
 import { rebuildSnapshot } from '../services/resultsSnapshot.js'
 import { prewarmInsights } from '../services/insightsCache.js'
+import { getRoomAttendanceSummary } from '../services/attendanceService.js'
 
 const router = express.Router()
 
@@ -142,11 +143,16 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
     }
 
     const updatedRoom = await updateRoom(req.params.id, req.body)
-    
+    const io = req.app.get('io')
+
+    // Notify connected room participants when room settings change (e.g. toggling Focus HUD)
+    if (io && req.body.settings) {
+      io.to(room.code).emit('room:settings_updated', { settings: updatedRoom.settings })
+    }
+
     // If room is being ended, emit socket event to notify all participants
     if (req.body.isActive === false && updatedRoom.endedAt) {
-      const io = req.app.get('io')
-      io.to(room.code).emit('room:ended', { roomId: room._id, endedAt: updatedRoom.endedAt })
+      if (io) io.to(room.code).emit('room:ended', { roomId: room._id, endedAt: updatedRoom.endedAt })
       // Force a final leaderboard recompute+broadcast so the settled board is complete — the live
       // board is otherwise deferred to the quiet-debounce window and may not have fired yet.
       req.app.get('liveUpdates')?.refreshLeaderboardNow(room._id)
@@ -159,6 +165,27 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
     }
     
     res.json({ message: 'Room updated successfully', room: updatedRoom })
+  } catch (error) {
+    const status = error.message === 'Room not found' ? 404 : 500
+    res.status(status).json({ error: error.message })
+  }
+})
+
+// Teacher-only live attendance & focus summary for a room
+router.get('/:id/attendance', authenticate, authorize('teacher'), requireApprovedTeacher, async (req, res) => {
+  try {
+    const room = await getRoomById(req.params.id)
+    if (room.teacher._id.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ error: 'Only the room owner can view room attendance' })
+    }
+
+    const data = await getRoomAttendanceSummary(room._id)
+    res.json({
+      enabled: !!room.settings?.focusHudEnabled,
+      classDurationMinutes: room.settings?.classDurationMinutes ?? 60,
+      attendanceQualifyPercent: room.settings?.attendanceQualifyPercent ?? 75,
+      ...data
+    })
   } catch (error) {
     const status = error.message === 'Room not found' ? 404 : 500
     res.status(status).json({ error: error.message })
