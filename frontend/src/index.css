@@ -209,3 +209,13 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .roll-in { animation: none; }
   .roll-out { display: none; }
 }
+
+.poll-comparison h3 { margin: 0; font-size: 18px; }
+.poll-comparison p { margin: 8px 0 16px; color: var(--text-secondary); }
+.poll-comparison strong { color: var(--text-primary); }
+.poll-selectors { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin-bottom: 20px; }
+.poll-selectors label { display: grid; gap: 5px; min-width: 0; font-size: 14px; }
+.poll-selectors select { width: 100%; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); color: var(--text-primary); font: inherit; }
+.poll-comparison dl { margin: 0; }
+.poll-comparison dl div { display: flex; justify-content: space-between; border-top: 1px solid var(--border-color); padding: 7px 0; }
+.poll-comparison dd { font-weight: 600; font-variant-numeric: tabular-nums; }
