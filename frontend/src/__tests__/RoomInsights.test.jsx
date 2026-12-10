@@ -125,3 +125,31 @@ describe('RoomInsights segments', () => {
     expect(screen.getByText('Manual / pasted')).toBeInTheDocument()
   })
 })
+
+describe('paired poll results', () => {
+  const data = {
+    ...teacher,
+    questions: [...teacher.questions, q(3)],
+    heatmap: {
+      questionIds: ['q3', 'q1', 'q2'],
+      rows: ['-wc', '-cw', '-cc', '-ww', '-c-', '---'].map((cells, i) => ({
+        studentId: String(i), name: 'Anonymous', cells: [...cells], points: 0,
+      })),
+    },
+  }
+  it('matches by question ID, excludes missing answers and enforces poll order', () => {
+    render(<RoomInsights insights={data} isTeacher />)
+    const panel = within(screen.getByRole('region', { name: 'Compare two polls' }))
+    expect(panel.getByText('4 of 6')).toBeInTheDocument()
+    expect(panel.getAllByText('1')).toHaveLength(4)
+    fireEvent.change(panel.getByLabelText('Later poll'), { target: { value: 'q3' } })
+    expect(panel.getByText('0 of 6')).toBeInTheDocument()
+    fireEvent.change(panel.getByLabelText('Earlier poll'), { target: { value: 'q2' } })
+    expect(panel.getByLabelText('Later poll').options).toHaveLength(1)
+    expect(panel.getByLabelText('Later poll')).toHaveValue('q3')
+  })
+  it('does not render for students, even if given teacher data', () => {
+    render(<RoomInsights insights={data} isTeacher={false} />)
+    expect(screen.queryByRole('region', { name: 'Compare two polls' })).toBeNull()
+  })
+})

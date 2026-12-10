@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { BarList, Columns, StepLine, Scatter, OptionBar, Funnel, Heatmap, Legend, COLORS, rateBand, textTone } from './InsightCharts'
+import PollComparison from './PollComparison'
 import { questionsToCsv, questionsToPrintHtml, downloadText, openPrintWindow, safeFilename } from '../lib/questionsExport'
 import { RT_BUCKET_LABELS, scoreTicks, rtTicks, formatDuration } from '../lib/insightsFormat'
 import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, SectionNav, cardStyle, QPill, QuestionBox } from './InsightUI'
@@ -151,6 +152,10 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
           {scatterPts.length ? <Scatter points={scatterPts} xLabel="s" yLabel="correct" xMax={Math.max(10, ...scatterPts.map(p => p.x)) * 1.1} /> : <p style={hint}>No response times recorded.</p>}
         </div>
       </div>
+
+      {isTeacher && heatmap?.rows.length > 0 && questions.length > 1 && (
+        <PollComparison questions={questions} heatmap={heatmap} isMobile={isMobile} />
+      )}
 
       {/* ---- per segment ---- */}
       {segments.length > 0 && (
