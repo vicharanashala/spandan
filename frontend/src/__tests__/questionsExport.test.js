@@ -36,6 +36,15 @@ describe('questionsToPrintHtml', () => {
     expect(html).toMatch(/Explanation:<\/strong> By definition\./)
     expect(html).toMatch(/10 answered, 90% correct/)
   })
+  it.each([true, false])('preserves multiline code in printouts (answerKey=%s)', (answerKey) => {
+    const code = 'if x < 3:\n    print(x)'
+    const escaped = 'if x &lt; 3:\n    print(x)'
+    const question = { ...insights.questions[0], text: code, options: [{ text: code }], explanation: code }
+    const html = questionsToPrintHtml({ questions: [question] }, { answerKey })
+    expect(html).toContain('<div class="text">' + escaped + '</div>')
+    expect(html.split(escaped).length - 1).toBe(answerKey ? 3 : 2)
+    expect(html).toMatch(/\.text, \.opts li, \.expl\s*\{[^}]*white-space: pre-wrap/)
+  })
   it('student copy has no ticks, explanations or stats', () => {
     const html = questionsToPrintHtml(insights, { answerKey: false })
     expect(html).toMatch(/student copy/)
