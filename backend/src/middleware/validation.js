@@ -43,7 +43,10 @@ export const createRoomSchema = z.object({
     showResultsImmediately: z.boolean().optional(),
     requireCorrectAnswer: z.boolean().optional(),
     mode: z.enum(['normal', 'video']).optional(),
-    videoUrl: z.string().max(500).optional()
+    videoUrl: z.string().max(500).optional(),
+    focusHudEnabled: z.boolean().optional(),
+    classDurationMinutes: z.number().int().min(5).max(180).optional(),
+    attendanceQualifyPercent: z.number().int().min(10).max(100).optional()
   }).optional()
 })
 
@@ -70,7 +73,10 @@ export const roomSettingsSchema = z.object({
   }).optional(),
   anonymousLeaderboard: z.boolean().optional(),
   anonymityPercent: z.number().int().min(0).max(100).optional(),   // dialog 0-100
-  revealBottomToStudents: z.boolean().optional()
+  revealBottomToStudents: z.boolean().optional(),
+  focusHudEnabled: z.boolean().optional(),
+  classDurationMinutes: z.number().int().min(5).max(180).optional(),
+  attendanceQualifyPercent: z.number().int().min(10).max(100).optional()
 })
 
 // Body of PUT /rooms/:id. The same route saves settings ({ settings }), edits the video link

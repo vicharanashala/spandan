@@ -21,6 +21,8 @@ function CreateRoomPage() {
   const [roomName, setRoomName] = useState('')
   const [mode, setMode] = useState('normal')
   const [videoUrl, setVideoUrl] = useState('')
+  const [focusHudEnabled, setFocusHudEnabled] = useState(false)
+  const [classDurationMinutes, setClassDurationMinutes] = useState(60)
   const [isCreating, setIsCreating] = useState(false)
   const [error, setError] = useState('')
 
@@ -50,7 +52,11 @@ function CreateRoomPage() {
     setError('')
 
     try {
-      const settings = { mode }
+      const settings = {
+        mode,
+        focusHudEnabled,
+        ...(focusHudEnabled ? { classDurationMinutes: Math.min(180, Math.max(5, Number(classDurationMinutes) || 60)) } : {})
+      }
       if (mode === 'video') settings.videoUrl = videoUrl.trim()
       const room = await createRoom(roomName.trim(), settings)
       navigate(`/teacher/room/${room._id}`)
@@ -162,6 +168,42 @@ function CreateRoomPage() {
                   )}
                 </div>
               )}
+
+              {/* Focus & Attendance HUD (opt-in) */}
+              <div style={{ marginBottom: '22px', padding: '14px 16px', borderRadius: 14, border: '1px solid var(--border-color)', background: 'var(--input-bg)' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}>
+                  <span>
+                    <span style={{ display: 'block', fontSize: 14, fontWeight: 650, color: 'var(--text-primary)' }}>
+                      Focus &amp; Attendance HUD
+                    </span>
+                    <span style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                      Shows students a draggable self-view timer and pauses attendance if they step away. Camera checks run locally in the browser; no video is uploaded.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={focusHudEnabled}
+                    onChange={(e) => setFocusHudEnabled(e.target.checked)}
+                    style={{ width: 18, height: 18, accentColor: 'var(--accent)', flexShrink: 0, cursor: 'pointer' }}
+                  />
+                </label>
+                {focusHudEnabled && (
+                  <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <label htmlFor="class-duration" style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      Target class duration (minutes):
+                    </label>
+                    <input
+                      id="class-duration"
+                      type="number"
+                      min={5}
+                      max={180}
+                      value={classDurationMinutes}
+                      onChange={(e) => setClassDurationMinutes(Math.min(180, Math.max(5, parseInt(e.target.value, 10) || 60)))}
+                      style={inputStyle({ width: 90, padding: '6px 10px', textAlign: 'center', fontWeight: 600 })}
+                    />
+                  </div>
+                )}
+              </div>
 
               <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center', flexDirection: isMobile ? 'column-reverse' : 'row', paddingTop: 18, borderTop: '1px solid var(--border-color)' }}>
                 <button data-tour="create-button" onClick={handleCreateRoom} disabled={isDisabled} style={primaryButton(isDisabled, { width: isMobile ? '100%' : 'auto', padding: '13px 24px', fontSize: 15 })}>

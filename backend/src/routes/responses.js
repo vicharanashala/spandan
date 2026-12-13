@@ -853,6 +853,7 @@ router.get('/room/:roomId/export', async (req, res) => {
   try {
     const Room = (await import('../models/Room.js')).default
     const User = (await import('../models/User.js')).default
+    const RoomMember = (await import('../models/RoomMember.js')).default
     const { roomId } = req.params
     const currentUser = req.user
 
@@ -870,10 +871,20 @@ router.get('/room/:roomId/export', async (req, res) => {
     const qCols = anySid ? [...byStudent[anySid]].reverse() : []
     const statsByQid = new Map((stats.questionStats || []).map((q) => [q.questionId, q]))
 
-    // Emails for the participant set — one query.
+    const includeAttendance = !!room.settings?.focusHudEnabled
+
+    // Emails (and attendance records when Focus HUD is enabled) for the participant set.
     const sids = leaderboard.map((e) => String(e.studentId))
-    const users = await User.find({ _id: { $in: sids } }).select('email').lean()
+    const [users, members] = await Promise.all([
+      User.find({ _id: { $in: sids } }).select('email').lean(),
+      includeAttendance
+        ? RoomMember.find({ roomId: room._id, studentId: { $in: sids } })
+          .select('studentId attendanceScore activeAttentiveSeconds')
+          .lean()
+        : Promise.resolve([])
+    ])
     const emailById = new Map(users.map((u) => [u._id.toString(), u.email || '']))
+    const memberById = new Map(members.map((m) => [String(m.studentId), m]))
 
     const esc = (v) => {
       const s = v == null ? '' : String(v)
@@ -888,19 +899,29 @@ router.get('/room/:roomId/export', async (req, res) => {
     res.write('\uFEFF') // UTF-8 BOM so Excel renders names, emails and the check marks correctly
 
     const qHeaders = qCols.map((_, i) => `Q${i + 1}`)
-    res.write(row(['student', 'email', 'points', 'rank', 'correct', 'accuracy', ...qHeaders]))
+    const baseHeaders = includeAttendance
+      ? ['student', 'email', 'attendance', 'attentive_mins', 'points', 'rank', 'correct', 'accuracy']
+      : ['student', 'email', 'points', 'rank', 'correct', 'accuracy']
+    res.write(row([...baseHeaders, ...qHeaders]))
 
     for (const e of leaderboard) {
-      const byQid = new Map((byStudent[String(e.studentId)] || []).map((q) => [q._id, q]))
+      const sidStr = String(e.studentId)
+      const byQid = new Map((byStudent[sidStr] || []).map((q) => [q._id, q]))
       const acc = e.totalAnswered ? (e.correctCount / e.totalAnswered).toFixed(2) : ''
       const cells = qCols.map((qc) => {
         const q = byQid.get(qc._id)
         return !q || !q.answered ? '' : (q.isCorrect ? '✓' : '✗')
       })
-      res.write(row([
-        e.studentName || '', emailById.get(String(e.studentId)) || '',
-        e.totalPoints, e.rank, `${e.correctCount}/${e.totalAnswered}`, acc, ...cells
-      ]))
+      const baseCols = [e.studentName || '', emailById.get(sidStr) || '']
+      if (includeAttendance) {
+        const mem = memberById.get(sidStr)
+        baseCols.push(
+          mem?.attendanceScore != null ? `${mem.attendanceScore}%` : '',
+          mem?.activeAttentiveSeconds != null ? Math.round(mem.activeAttentiveSeconds / 60) : ''
+        )
+      }
+      baseCols.push(e.totalPoints, e.rank, `${e.correctCount}/${e.totalAnswered}`, acc)
+      res.write(row([...baseCols, ...cells]))
     }
 
     // Question legend so Q1..Qn are identifiable.

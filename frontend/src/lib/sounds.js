@@ -104,6 +104,12 @@ export const CUE_DURATION_SECONDS = 5.5
 export const playTeacherReady = () => playPattern(TEACHER_READY_NOTES)
 export const playStudentQuestion = () => playPattern(STUDENT_QUESTION_NOTES)
 export const playPreview = () => playPattern([[880, 0, 0.15]], 0.14, 'sine')
+export const playAttentionAlert = () => playPattern([
+  [880, 0, 0.18],
+  [587, 0.22, 0.24],
+  [880, 0.5, 0.18],
+  [587, 0.72, 0.28]
+], 0.28, 'triangle')
 
 // Test hook: forget the cached context so a fresh AudioContext mock is picked up.
 export function _resetForTests() { ctx = null; unlockInstalled = false }
