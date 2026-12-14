@@ -29,14 +29,12 @@ jest.mock('../lib/api', () => ({
   }
 }))
 
-import HelpModal from '../components/HelpModal'
-import HelpButton from '../components/HelpButton'
+import NotificationBell from '../components/NotificationBell'
 
 const mount = (path = '/student') =>
   render(
     <MemoryRouter initialEntries={[path]}>
-      <HelpButton />
-      <HelpModal />
+      <NotificationBell />
     </MemoryRouter>
   )
 
@@ -51,8 +49,8 @@ beforeEach(() => {
   notificationApi.decline.mockReset()
 })
 
-describe('Help → Class invitations live UI & unread status', () => {
-  it('renders subtle unread dot on HelpButton when student has pending invitations, hides dot when 0', async () => {
+describe('Header Bell → Class invitations live UI & unread status', () => {
+  it('renders unread badge on NotificationBell when student has pending invitations, hides badge when 0', async () => {
     notificationApi.getAll.mockResolvedValueOnce({
       notifications: [
         {
@@ -67,7 +65,7 @@ describe('Help → Class invitations live UI & unread status', () => {
     const { rerender } = mount('/student')
 
     await waitFor(() => {
-      expect(screen.getByTestId('help-unread-dot')).toBeInTheDocument()
+      expect(screen.getByTestId('notifications-bell-badge')).toBeInTheDocument()
     })
 
     // Now when count is 0
@@ -77,11 +75,11 @@ describe('Help → Class invitations live UI & unread status', () => {
     })
 
     await waitFor(() => {
-      expect(screen.queryByTestId('help-unread-dot')).toBeNull()
+      expect(screen.queryByTestId('notifications-bell-badge')).toBeNull()
     })
   })
 
-  it('never renders unread dot on HelpButton for teachers', async () => {
+  it('never renders NotificationBell for teachers', async () => {
     mockUser = { _id: 't1', role: 'teacher', name: 'Teacher One' }
     notificationApi.getAll.mockResolvedValueOnce({
       notifications: [{ _id: 'n1' }]
@@ -90,7 +88,7 @@ describe('Help → Class invitations live UI & unread status', () => {
     mount('/teacher')
 
     await waitFor(() => {
-      expect(screen.queryByTestId('help-unread-dot')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Notifications' })).toBeNull()
     })
   })
 
@@ -109,12 +107,12 @@ describe('Help → Class invitations live UI & unread status', () => {
     mount('/student')
 
     // Click ⓘ to open Help
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }))
-    expect(screen.getByRole('dialog', { name: 'Help' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    expect(screen.getByRole('dialog', { name: 'Notifications' })).toBeInTheDocument()
 
     // Nav list should show unread badge
     await waitFor(() => {
-      expect(screen.getByTestId('help-invite-badge')).toHaveTextContent('1')
+      expect(screen.getByTestId('bell-panel-badge')).toHaveTextContent('1')
     })
 
     // Click "Class invitations (Notifications)" in the sidebar
@@ -138,7 +136,7 @@ describe('Help → Class invitations live UI & unread status', () => {
 
     mount('/student')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
     fireEvent.click(screen.getByRole('button', { name: /Class invitations/ }))
 
     await waitFor(() => {
@@ -163,7 +161,7 @@ describe('Help → Class invitations live UI & unread status', () => {
 
     mount('/student')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
     fireEvent.click(screen.getByRole('button', { name: /Class invitations/ }))
 
     await waitFor(() => {
@@ -198,7 +196,7 @@ describe('Help → Class invitations live UI & unread status', () => {
 
     mount('/student')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
     fireEvent.click(screen.getByRole('button', { name: /Class invitations/ }))
 
     await waitFor(() => {

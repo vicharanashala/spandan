@@ -295,14 +295,41 @@ export default function TeacherClassDetailPage() {
     socket.on('class:session-started', handleSessionStarted)
     socket.on('class:updated', handleClassUpdated)
     socket.on('class:member-updated', handleMemberUpdated)
+    socket.on('notification:updated', handleClassUpdated)
 
     return () => {
       socket.emit('class:leave', { classId })
       socket.off('class:session-started', handleSessionStarted)
       socket.off('class:updated', handleClassUpdated)
       socket.off('class:member-updated', handleMemberUpdated)
+      socket.off('notification:updated', handleClassUpdated)
     }
   }, [socket, classId])
+
+  // Light auto-refresh on People tab so "Not signed up yet" -> "Waiting to accept" updates without manual reload
+  useEffect(() => {
+    if (!token || !classId || activeTab !== 'people') return
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchClassDetails()
+      }
+    }
+
+    window.addEventListener('focus', handleFocusOrVisible)
+    document.addEventListener('visibilitychange', handleFocusOrVisible)
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchClassDetails()
+      }
+    }, 5000)
+
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible)
+      document.removeEventListener('visibilitychange', handleFocusOrVisible)
+      clearInterval(interval)
+    }
+  }, [token, classId, activeTab])
 
   // Handle escape key and lock body scroll while student performance modal is open
   useEffect(() => {
@@ -620,17 +647,7 @@ export default function TeacherClassDetailPage() {
           }
           title={cls.name || 'Class'}
           subtitle={`${sessions.length} total sessions · ${activeMembers.length} enrolled students`}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              onClick={() => navigate('/teacher/classes')}
-              style={ghostButton({ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 })}
-            >
-              <ArrowLeft size={14} /> Classes
-            </button>
-          </div>
-        </PageHeader>
+        />
 
         <div style={{
           flex: 1,
@@ -639,6 +656,15 @@ export default function TeacherClassDetailPage() {
           boxSizing: 'border-box',
           background: pageWash
         }}>
+          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 16 }}>
+            <button
+              type="button"
+              onClick={() => navigate('/teacher/classes')}
+              style={ghostButton({ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, padding: '6px 12px' })}
+            >
+              <ArrowLeft size={14} /> Back to classes
+            </button>
+          </div>
           {successMsg && (
             <div style={{
               padding: '12px 16px',
@@ -2628,16 +2654,23 @@ export default function TeacherClassDetailPage() {
                 type="button"
                 onClick={handleArchiveClass}
                 disabled={isArchiving}
+                onMouseEnter={(e) => {
+                  if (!isArchiving) e.currentTarget.style.background = '#be123c'
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = '#e11d48'
+                }}
                 style={{
                   padding: '10px 18px',
                   borderRadius: 12,
                   fontSize: 13.5,
                   fontWeight: 650,
                   cursor: isArchiving ? 'not-allowed' : 'pointer',
-                  border: '1px solid #475569',
-                  background: '#475569',
-                  color: '#fff',
-                  boxShadow: '0 4px 14px rgba(71,85,105,0.25)'
+                  border: 'none',
+                  background: '#e11d48',
+                  color: '#ffffff',
+                  opacity: isArchiving ? 0.6 : 1,
+                  boxShadow: '0 4px 14px rgba(225,29,72,0.28)'
                 }}
               >
                 {isArchiving ? 'Archiving...' : 'Archive class'}

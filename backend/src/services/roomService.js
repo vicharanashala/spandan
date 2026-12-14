@@ -51,7 +51,10 @@ export const getRoomByCode = async (code) => {
 
 export const getRoomsByTeacher = async (teacherId, options = {}) => {
   const { skip = 0, limit = 100 } = options
-  const rooms = await Room.find({ teacher: teacherId })
+  const rooms = await Room.find({
+    teacher: teacherId,
+    $or: [{ classId: null }, { classId: { $exists: false } }]
+  })
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)

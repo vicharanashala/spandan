@@ -130,16 +130,7 @@ export default function TeacherClassesPage() {
           eyebrow="Recurring Class Series"
           title="Classes"
           subtitle="Manage recurring classes, student rosters, and session series"
-        >
-          <button
-            type="button"
-            data-tour="create-class"
-            onClick={() => setShowCreateModal(true)}
-            style={primaryButton(false, { display: 'inline-flex', alignItems: 'center', gap: 8 })}
-          >
-            <Plus size={16} /> New Class
-          </button>
-        </PageHeader>
+        />
 
         <div style={{
           flex: 1,
@@ -228,7 +219,17 @@ export default function TeacherClassesPage() {
             />
           </TileGrid>
 
-          <SectionLabel>Your Classes</SectionLabel>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
+            <SectionLabel style={{ margin: 0 }}>Your Classes</SectionLabel>
+            <button
+              type="button"
+              data-tour="create-class"
+              onClick={() => setShowCreateModal(true)}
+              style={primaryButton(false, { display: 'inline-flex', alignItems: 'center', gap: 8 })}
+            >
+              <Plus size={16} /> New Class
+            </button>
+          </div>
 
           <div data-tour="classes-list">
           {isLoading ? (
