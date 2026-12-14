@@ -1,6 +1,6 @@
 import express from 'express'
 import { register, login, getUserById, checkEmailExists, updateProfile, resetOwnPassword } from '../services/authService.js'
-import { generateResetToken, verifyResetToken, resetPassword } from '../services/passwordService.js'
+import { generateResetToken, verifyResetToken, resetPassword, isValidResetToken } from '../services/passwordService.js'
 import { sendResetPasswordEmail } from '../services/emailService.js'
 import { generateToken } from '../middleware/auth.js'
 import { validate, sendOtpSchema, verifyRegistrationSchema, loginSchema } from '../middleware/validation.js'
@@ -214,17 +214,29 @@ router.post('/forgot-password', async (req, res) => {
 // Reset password with token
 router.post('/reset-password', async (req, res) => {
   try {
-    const { token, password } = req.body
+    // Guard against missing req.body instead of throwing a destructuring TypeError.
+    const { token, password } = req.body || {}
     
     if (!token || !password) {
       return res.status(400).json({ error: 'Token and new password are required' })
+    }
+
+    // Require strict string types: blocks MongoDB query-operator objects on `token` (NoSQLi)
+    // and blocks non-string `password` values (e.g. arrays) that RegExp.prototype.test coerces.
+    if (typeof token !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Token and new password must be strings' })
+    }
+
+    // Reject malformed tokens upfront using the shared token-format helper before regex/DB work.
+    if (!isValidResetToken(token)) {
+      return res.status(400).json({ error: 'Invalid or expired token' })
     }
     
     if (!passwordRegex.test(password)) {
       return res.status(400).json({ error: 'Password must contain: 1 uppercase, 1 lowercase, 1 digit, 1 special character (min 8 chars)' })
     }
     
-    // Verify token and reset password
+    // Atomically verify + claim the token and save the updated password in passwordService.
     await resetPassword(token, password)
     
     res.json({ message: 'Password has been reset successfully. You can now login with your new password.' })
