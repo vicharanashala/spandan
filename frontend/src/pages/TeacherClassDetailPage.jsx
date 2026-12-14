@@ -1244,17 +1244,30 @@ export default function TeacherClassDetailPage() {
                   onClick={() => setShowArchiveModal(true)}
                   disabled={hasActiveSession || isArchiving}
                   title={hasActiveSession ? 'End active session before archiving' : 'Archive this class series'}
-                  style={ghostButton({
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 13,
-                    padding: '7px 14px',
-                    color: '#f87171',
-                    borderColor: 'color-mix(in srgb, #ef4444 30%, var(--border-color))'
-                  })}
+                  onMouseEnter={(e) => {
+                    if (!hasActiveSession && !isArchiving) {
+                      e.currentTarget.style.background = '#be123c'
+                    }
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = '#e11d48'
+                  }}
+                  style={{
+                    ...ghostButton({
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 13,
+                      padding: '7px 14px'
+                    }),
+                    background: '#e11d48',
+                    color: '#ffffff',
+                    border: 'none',
+                    opacity: (hasActiveSession || isArchiving) ? 0.6 : 1,
+                    cursor: (hasActiveSession || isArchiving) ? 'not-allowed' : 'pointer'
+                  }}
                 >
-                  <Archive size={14} /> Archive class
+                  <Archive size={14} color="#ffffff" /> Archive class
                 </button>
               )}
             </div>
