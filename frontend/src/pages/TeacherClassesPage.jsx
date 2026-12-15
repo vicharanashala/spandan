@@ -259,13 +259,10 @@ export default function TeacherClassesPage() {
                 <Plus size={16} /> Create Your First Class
               </button>
             </EmptyState>
-          ) : (
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(320px, 1fr))',
-              gap: 16
-            }}>
-              {classes.map((cls) => {
+          ) : (() => {
+            const activeClasses = classes.filter(c => c.isActive !== false)
+            const archivedClasses = classes.filter(c => c.isActive === false)
+            const renderClassCard = (cls) => {
                 const isArchived = cls.isActive === false
                 const hasLive = !isArchived && !!cls.activeSession
                 return (
@@ -387,9 +384,44 @@ export default function TeacherClassesPage() {
                     </div>
                   </div>
                 )
-              })}
-            </div>
-          )}
+            }
+
+            return (
+              <>
+                {activeClasses.length === 0 ? (
+                  <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                    No active classes
+                  </p>
+                ) : (
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(320px, 1fr))',
+                    gap: 16
+                  }}>
+                    {activeClasses.map(renderClassCard)}
+                  </div>
+                )}
+
+                {archivedClasses.length > 0 && (
+                  <div style={{ marginTop: 32 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
+                      <SectionLabel style={{ margin: 0 }}>Archived Classes</SectionLabel>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        {archivedClasses.length} archived
+                      </span>
+                    </div>
+                    <div style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(320px, 1fr))',
+                      gap: 16
+                    }}>
+                      {archivedClasses.map(renderClassCard)}
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          })()}
           </div>
         </div>
       </div>

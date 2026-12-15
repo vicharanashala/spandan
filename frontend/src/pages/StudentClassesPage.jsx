@@ -240,13 +240,10 @@ export default function StudentClassesPage() {
               title="Not enrolled in any class yet"
               description="Ask your teacher for their 6-character class code to join your first class."
             />
-          ) : (
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(320px, 1fr))',
-              gap: 16
-            }}>
-              {activeClasses.map((cls) => {
+          ) : (() => {
+            const enrolledActiveClasses = activeClasses.filter(c => c.isActive !== false)
+            const archivedClasses = activeClasses.filter(c => c.isActive === false)
+            const renderStudentClassCard = (cls) => {
                 const isArchived = cls.isActive === false
                 const liveSession = !isArchived && cls.activeSession
                 return (
@@ -385,9 +382,22 @@ export default function StudentClassesPage() {
                     </div>
                   </div>
                 )
-              })}
+            }
 
-              {/* Pending Approvals */}
+            return (
+              <>
+                {enrolledActiveClasses.length === 0 && pendingClasses.length === 0 ? (
+                  <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                    No active classes
+                  </p>
+                ) : (
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(320px, 1fr))',
+                    gap: 16
+                  }}>
+                    {enrolledActiveClasses.map(renderStudentClassCard)}
+                    {/* Pending Approvals */}
               {pendingClasses.map((cls) => (
                 <div
                   key={cls._id}
@@ -436,8 +446,29 @@ export default function StudentClassesPage() {
                   </div>
                 </div>
               ))}
-            </div>
-          )}
+                  </div>
+                )}
+
+                {archivedClasses.length > 0 && (
+                  <div style={{ marginTop: 32 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
+                      <SectionLabel style={{ margin: 0 }}>Archived Classes</SectionLabel>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        {archivedClasses.length} archived
+                      </span>
+                    </div>
+                    <div style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(320px, 1fr))',
+                      gap: 16
+                    }}>
+                      {archivedClasses.map(renderStudentClassCard)}
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          })()}
           </div>
         </div>
       </div>
