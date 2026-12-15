@@ -1553,7 +1553,7 @@ function RoomDetailPage() {
                 fontWeight: '600',
                 cursor: 'pointer'
               }}>
-                End Room
+                {isClassSession ? 'End Session' : 'End Room'}
               </button>
             )}
           </div>

@@ -7,6 +7,7 @@ import Question from '../models/Question.js'
 import Response from '../models/Response.js'
 import User from '../models/User.js'
 import Notification from '../models/Notification.js'
+import Transcript from '../models/Transcript.js'
 import { createRoom } from './roomService.js'
 
 export const createClass = async ({ name, teacherId, settings = {} }) => {
@@ -1404,5 +1405,44 @@ export const getClassPeopleDashboard = async (classId, teacherId) => {
     totalClassSessions: membersData.totalClassSessions,
     avgAttendance: membersData.avgAttendance
   }
+}
+
+export const deleteClassSession = async (classId, roomId, teacherId) => {
+  const cls = await Class.findById(classId)
+  if (!cls) {
+    const err = new Error('Class not found')
+    err.status = 404
+    throw err
+  }
+
+  if (String(cls.teacher) !== String(teacherId)) {
+    const err = new Error('Only the class teacher can delete sessions')
+    err.status = 403
+    throw err
+  }
+
+  const room = await Room.findOne({ _id: roomId, classId })
+  if (!room) {
+    const err = new Error('Session not found in this class')
+    err.status = 404
+    throw err
+  }
+
+  if (room.isActive && !room.endedAt) {
+    const err = new Error('End the live session before deleting it')
+    err.status = 400
+    throw err
+  }
+
+  await Promise.all([
+    Response.deleteMany({ roomId: room._id }),
+    Question.deleteMany({ roomId: room._id }),
+    RoomMember.deleteMany({ roomId: room._id }),
+    Transcript.deleteMany({ roomId: room._id })
+  ])
+
+  await Room.deleteOne({ _id: room._id })
+
+  return { success: true, deletedRoomId: room._id }
 }
 

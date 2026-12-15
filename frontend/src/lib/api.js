@@ -79,7 +79,7 @@ export const api = {
       try {
         const errJson = await response.json()
         errMsg = errJson.error || errMsg
-      } catch (e) {}
+      } catch (e) { }
       throw new Error(errMsg)
     }
 
@@ -155,6 +155,7 @@ export const classApi = {
   join: (code) => api.post('/classes/join', { code }),
   getSessions: (id) => api.get(`/classes/${id}/sessions`),
   createSession: (id, data) => api.post(`/classes/${id}/sessions`, data),
+  deleteSession: (id, roomId) => api.delete(`/classes/${id}/sessions/${roomId}`),
   getStats: (id) => api.get(`/classes/${id}/stats`),
   getMembers: (id) => api.get(`/classes/${id}/members`),
   getMemberPerformance: (id, studentId) => api.get(`/classes/${id}/members/${studentId}/performance`),
@@ -175,4 +176,4 @@ export const notificationApi = {
   markRead: (id) => api.patch(`/notifications/${id}/read`)
 }
 
-export default api
+export default api

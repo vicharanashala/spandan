@@ -94,6 +94,10 @@ export default function TeacherClassDetailPage() {
   const [showArchiveModal, setShowArchiveModal] = useState(false)
   const [isArchiving, setIsArchiving] = useState(false)
 
+  // Delete session modal & loading
+  const [sessionToDelete, setSessionToDelete] = useState(null)
+  const [isDeletingSession, setIsDeletingSession] = useState(false)
+
   // People / Invite state
   const [manualName, setManualName] = useState('')
   const [manualEmail, setManualEmail] = useState('')
@@ -472,6 +476,22 @@ export default function TeacherClassDetailPage() {
       downloadText(`Spandan_Class_${safeFilename(clsName)}_${code}_Roster.csv`, text, 'text/csv')
     } catch (err) {
       setError(err.message || 'Export failed')
+    }
+  }
+
+  const handleConfirmDeleteSession = async () => {
+    if (!sessionToDelete || isDeletingSession) return
+    setIsDeletingSession(true)
+    setError(null)
+    try {
+      await classApi.deleteSession(classId, sessionToDelete._id)
+      setSessionToDelete(null)
+      setSuccessMsg(`Deleted session "${sessionToDelete.name}"`)
+      await fetchClassDetails()
+    } catch (err) {
+      setError(err.message || 'Failed to delete session')
+    } finally {
+      setIsDeletingSession(false)
     }
   }
 
@@ -1186,6 +1206,19 @@ export default function TeacherClassDetailPage() {
                                     })}
                                   >
                                     <Download size={13} /> CSV
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Delete completed session"
+                                    onClick={() => setSessionToDelete(sess)}
+                                    style={ghostButton({
+                                      padding: '6px 10px',
+                                      fontSize: 12.5,
+                                      color: '#e11d48',
+                                      borderColor: 'color-mix(in srgb, #e11d48 30%, var(--border-color))'
+                                    })}
+                                  >
+                                    Delete
                                   </button>
                                 </>
                               )}
@@ -2691,6 +2724,75 @@ export default function TeacherClassDetailPage() {
                 }}
               >
                 {isArchiving ? 'Archiving...' : 'Archive class'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Session Confirmation Modal */}
+      {sessionToDelete && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(2, 6, 23, 0.65)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: 16
+          }}
+        >
+          <div
+            style={{
+              ...cardStyle(isMobile),
+              width: '100%',
+              maxWidth: 440,
+              padding: '24px',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.35)'
+            }}
+          >
+            <h3 style={{ margin: '0 0 10px', fontSize: 16.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+              Delete session?
+            </h3>
+            <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5, margin: '0 0 20px' }}>
+              This permanently removes “{sessionToDelete.name}” and its questions, responses, and attendance for this session. The class series and other sessions stay. This cannot be undone.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => setSessionToDelete(null)}
+                style={ghostButton()}
+                disabled={isDeletingSession}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteSession}
+                disabled={isDeletingSession}
+                onMouseEnter={(e) => {
+                  if (!isDeletingSession) e.currentTarget.style.background = '#be123c'
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = '#e11d48'
+                }}
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: 12,
+                  fontSize: 13.5,
+                  fontWeight: 650,
+                  cursor: isDeletingSession ? 'not-allowed' : 'pointer',
+                  border: 'none',
+                  background: '#e11d48',
+                  color: '#ffffff',
+                  opacity: isDeletingSession ? 0.6 : 1,
+                  boxShadow: '0 4px 14px rgba(225,29,72,0.28)'
+                }}
+              >
+                {isDeletingSession ? 'Deleting...' : 'Delete session'}
               </button>
             </div>
           </div>

@@ -17,7 +17,8 @@ import {
   inviteStudentToClass,
   inviteStudentsFromCsv,
   cancelClassInvite,
-  getClassPeopleDashboard
+  getClassPeopleDashboard,
+  deleteClassSession
 } from '../services/classService.js'
 import { authenticate, authorize, requireApprovedTeacher } from '../middleware/auth.js'
 
@@ -205,6 +206,22 @@ router.post('/:id/sessions', authenticate, authorize('teacher'), requireApproved
       code: error.code,
       activeRoomId: error.activeRoomId
     })
+  }
+})
+
+// Delete a completed session under a class (teacher only)
+router.delete('/:id/sessions/:roomId', authenticate, authorize('teacher'), requireApprovedTeacher, async (req, res) => {
+  try {
+    const result = await deleteClassSession(req.params.id, req.params.roomId, req.user._id)
+
+    const io = req.app.get('io')
+    if (io) {
+      io.emit('class:updated', { classId: req.params.id })
+    }
+
+    res.json(result)
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
   }
 })
 
