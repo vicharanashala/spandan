@@ -31,7 +31,7 @@ export default function TeacherClassesPage() {
   const [error, setError] = useState(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [newClassName, setNewClassName] = useState('')
-  const [newClassMode, setNewClassMode] = useState('normal')
+  const [createError, setCreateError] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const fetchClasses = async () => {
@@ -80,17 +80,17 @@ export default function TeacherClassesPage() {
 
     setIsSubmitting(true)
     setError(null)
+    setCreateError(null)
     try {
-      const res = await classApi.create(newClassName.trim(), { mode: newClassMode })
+      const res = await classApi.create(newClassName.trim())
       setNewClassName('')
-      setNewClassMode('normal')
       setShowCreateModal(false)
       await fetchClasses()
       if (res?.class?._id) {
         navigate(`/teacher/classes/${res.class._id}`)
       }
     } catch (err) {
-      setError(err.message || 'Failed to create class')
+      setCreateError(err.message || 'Failed to create class')
     } finally {
       setIsSubmitting(false)
     }
@@ -294,7 +294,7 @@ export default function TeacherClassesPage() {
                         inset: '0 0 auto 0',
                         height: 3,
                         background: isArchived
-                          ? 'var(--badge-archived-border, #cbd5e1)'
+                          ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
                           : hasLive
                             ? 'linear-gradient(90deg, #10b981, #34d399)'
                             : 'linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 35%, transparent))'
@@ -469,31 +469,17 @@ export default function TeacherClassesPage() {
                   required
                   placeholder="e.g. Distributed Systems 2026, Physics 101"
                   value={newClassName}
-                  onChange={(e) => setNewClassName(e.target.value)}
+                  onChange={(e) => {
+                    setNewClassName(e.target.value)
+                    if (createError) setCreateError(null)
+                  }}
                   style={inputStyle()}
                 />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 650, color: 'var(--text-primary)', marginBottom: 6 }}>
-                  Default Teaching Mode
-                </label>
-                <div style={{ display: 'flex', gap: 10, flexDirection: isMobile ? 'column' : 'row' }}>
-                  <ChoiceCard
-                    icon={Mic}
-                    title="Live Audio"
-                    description="Live mic transcript"
-                    active={newClassMode === 'normal'}
-                    onClick={() => setNewClassMode('normal')}
-                  />
-                  <ChoiceCard
-                    icon={Clapperboard}
-                    title="Video Mode"
-                    description="YouTube lecture link"
-                    active={newClassMode === 'video'}
-                    onClick={() => setNewClassMode('video')}
-                  />
-                </div>
+                {createError && (
+                  <p style={{ margin: '6px 0 0', fontSize: 12.5, color: '#e11d48', fontWeight: 550 }}>
+                    {createError}
+                  </p>
+                )}
               </div>
 
               <div style={{

@@ -1253,13 +1253,12 @@ export default function TeacherClassDetailPage() {
                   data-tour="restore-class"
                   onClick={handleRestoreClass}
                   disabled={isArchiving}
-                  style={ghostButton({
+                  style={primaryButton(isArchiving, {
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 6,
                     fontSize: 13,
-                    padding: '7px 14px',
-                    color: 'var(--accent)'
+                    padding: '7px 14px'
                   })}
                 >
                   <ArchiveRestore size={14} /> {isArchiving ? 'Restoring...' : 'Restore class'}
@@ -1605,11 +1604,11 @@ export default function TeacherClassDetailPage() {
                 <div style={{ overflowX: 'auto' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13.5 }}>
                     <thead>
-                      <tr style={{ background: 'color-mix(in srgb, var(--text-secondary) 5%, var(--bg-card))', borderBottom: '1px solid var(--border-color)' }}>
-                        <th style={{ padding: '14px 18px', fontWeight: 700, color: 'var(--text-secondary)', fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Student / Email</th>
-                        <th style={{ padding: '14px 18px', fontWeight: 700, color: 'var(--text-secondary)', fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</th>
-                        <th style={{ padding: '14px 18px', fontWeight: 700, color: 'var(--text-secondary)', fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Invited Date</th>
-                        <th style={{ padding: '14px 18px', fontWeight: 700, color: 'var(--text-secondary)', fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Actions</th>
+                      <tr style={{ background: 'var(--bg-secondary, #f8fafc)', borderBottom: '1px solid var(--border-color)' }}>
+                        <th style={{ padding: '12px 18px', fontWeight: 600, color: '#64748b', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Student / Email</th>
+                        <th style={{ padding: '12px 18px', fontWeight: 600, color: '#64748b', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Status</th>
+                        <th style={{ padding: '12px 18px', fontWeight: 600, color: '#64748b', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Invited Date</th>
+                        <th style={{ padding: '12px 18px', fontWeight: 600, color: '#64748b', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.04em', textAlign: 'right' }}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1646,19 +1645,12 @@ export default function TeacherClassDetailPage() {
                                     width: 32,
                                     height: 32,
                                     borderRadius: '50%',
-                                    background: person.rosterType === 'active'
-                                      ? 'var(--accent-gradient)'
-                                      : person.rosterType === 'pending'
-                                        ? 'color-mix(in srgb, #f59e0b 20%, var(--bg-card))'
-                                        : person.rosterType === 'waiting'
-                                          ? 'color-mix(in srgb, var(--accent) 15%, var(--bg-card))'
-                                          : 'color-mix(in srgb, var(--text-secondary) 15%, var(--bg-card))',
-                                    color: person.rosterType === 'active' ? '#fff' : (person.statusTone || 'var(--text-primary)'),
-                                    border: person.rosterType === 'active' ? 'none' : '1px solid var(--border-color)',
+                                    background: '#e0e7ff',
+                                    color: '#3730a3',
                                     display: 'flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    fontWeight: 700,
+                                    fontWeight: 600,
                                     fontSize: 13,
                                     flexShrink: 0
                                   }}>
@@ -1680,7 +1672,32 @@ export default function TeacherClassDetailPage() {
                               </td>
 
                               <td style={{ padding: '12px 18px' }}>
-                                <Pill tone={person.statusTone}>{person.statusLabel}</Pill>
+                                {(() => {
+                                  const pillStyles = {
+                                    active: { bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' },
+                                    waiting: { bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' },
+                                    not_signed_up: { bg: '#f8fafc', color: '#64748b', border: '#e2e8f0' },
+                                    pending: { bg: '#fffbeb', color: '#b45309', border: '#fde68a' },
+                                    removed: { bg: '#fff1f2', color: '#be123c', border: '#fecdd3' }
+                                  }[person.rosterType] || { bg: '#f8fafc', color: '#64748b', border: '#e2e8f0' }
+                                  return (
+                                    <span style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                      padding: '4px 10px',
+                                      borderRadius: 999,
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      background: pillStyles.bg,
+                                      color: pillStyles.color,
+                                      border: `1px solid ${pillStyles.border}`,
+                                      whiteSpace: 'nowrap'
+                                    }}>
+                                      {person.statusLabel}
+                                    </span>
+                                  )
+                                })()}
                               </td>
 
                               <td style={{ padding: '12px 18px', color: 'var(--text-secondary)', fontSize: 13 }}>

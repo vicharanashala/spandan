@@ -275,7 +275,7 @@ export default function StudentClassesPage() {
                         inset: '0 0 auto 0',
                         height: 3,
                         background: isArchived
-                          ? 'var(--badge-archived-border, #cbd5e1)'
+                          ? 'linear-gradient(90deg, #94a3b8, #cbd5e1)'
                           : liveSession
                             ? 'linear-gradient(90deg, #10b981, #34d399)'
                             : 'linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 35%, transparent))'

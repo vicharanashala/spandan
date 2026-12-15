@@ -11,11 +11,26 @@ import { createRoom } from './roomService.js'
 
 export const createClass = async ({ name, teacherId, settings = {} }) => {
   if (!name || !name.trim()) {
-    throw new Error('Class name is required')
+    const err = new Error('Class name is required')
+    err.status = 400
+    throw err
+  }
+
+  const trimmedName = name.trim()
+  const escaped = trimmedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const existing = await Class.findOne({
+    teacher: teacherId,
+    name: { $regex: new RegExp(`^${escaped}$`, 'i') }
+  }).lean()
+
+  if (existing) {
+    const err = new Error(`You already have a class named "${trimmedName}"`)
+    err.status = 400
+    throw err
   }
 
   const newClass = new Class({
-    name: name.trim(),
+    name: trimmedName,
     teacher: teacherId,
     settings
   })
