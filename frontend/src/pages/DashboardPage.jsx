@@ -186,7 +186,7 @@ function DashboardPage() {
           </TileGrid>
 
           {/* Create Room Section */}
-          <SectionLabel>Start a session</SectionLabel>
+          <SectionLabel>Start a room</SectionLabel>
           <div data-tour="create-room" className="insight-card" style={cardStyle(isMobile)}>
             <SectionHeader icon={Plus} title="Create New Room" hint="Give it a name and pick how you will teach. Students join with the room code." />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>

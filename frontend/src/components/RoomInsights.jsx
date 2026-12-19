@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { BarList, Columns, StepLine, Scatter, OptionBar, Funnel, Heatmap, Legend, COLORS, rateBand, textTone } from './InsightCharts'
 import { questionsToCsv, questionsToPrintHtml, downloadText, openPrintWindow, safeFilename } from '../lib/questionsExport'
 import { RT_BUCKET_LABELS, scoreTicks, rtTicks, formatDuration } from '../lib/insightsFormat'
 import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, SectionNav, cardStyle, QPill, QuestionBox } from './InsightUI'
-import { ChartColumn, Check, CircleCheck, Clock as ClockIcon, Download, FileText, Funnel as FunnelIcon, Hand, Hourglass, MessageSquare, Mic, Mountain, PartyPopper, Puzzle, Search, Target, Timer, Users, Zap } from 'lucide-react'
+import { ChartColumn, Check, CircleCheck, Clock as ClockIcon, Download, FileText, Funnel as FunnelIcon, Hand, Hourglass, MessageSquare, Mic, Mountain, PartyPopper, Puzzle, Search, Target, Timer, UserSearch, Users, Zap } from 'lucide-react'
 import { Ico } from './icons'
 import { showAlert } from '../lib/appDialog'
 
@@ -11,6 +11,7 @@ const card = cardStyle
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 const hint = { margin: '0 0 16px', fontSize: '13px', color: 'var(--text-secondary)' }
 const LETTERS = 'ABCDEFGHIJ'
+const CHECK_ON = 5 // how many lowest scorers the 'Students to check on' card lists
 const FLAG_TEXT = { 'too-easy': 'Too easy (≥90% correct)', hard: 'Hard (<30% correct)', 'low-discrimination': 'Low discrimination', 'dead-distractor': 'Dead distractor (an option nobody picked)' }
 
 // Teacher results-page insights. `insights` = payload of GET /responses/insights/:roomId (owner).
@@ -26,22 +27,31 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
 
   const rateItems = useMemo(() => questions.map(q => ({ key: q.id, label: `Q${q.n}`, value: q.correctRate, extra: `${q.responses} answered` })).sort((a, b) => (b.value ?? -1) - (a.value ?? -1)), [questions])
   const scatterPts = useMemo(() => questions.filter(q => q.medianResponseTime !== null && q.correctRate !== null).map(q => ({ x: q.medianResponseTime, y: q.correctRate, label: q.n, lines: [`Q${q.n}: ${q.text.slice(0, 60)}${q.text.length > 60 ? '…' : ''}`, `${q.correctRate}% correct · median ${q.medianResponseTime}s · ${q.responses} answered`] })), [questions])
-  // Hero highlights: the hardest question (among those enough students answered), the strongest
-  // segment, and how many stayed to the end.
+  // Open a question's row in the question table and scroll to it (from the hardest-question card).
+  const showQuestion = useCallback((q) => {
+    if (questions.indexOf(q) >= 10) setShowAll(true)
+    setOpen(q.id)
+    setTimeout(() => document.getElementById(`res-q-${q.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50)
+  }, [questions])
+  // Hero highlights: the hardest question (among those enough students answered) with its details
+  // on hover / tap, the students to check on (teacher only), and how many stayed to the end.
   const highlights = useMemo(() => {
     const out = []
     const minN = Math.max(3, Math.ceil((totals.responders || 0) * 0.2))
     const rated = questions.filter(q => q.correctRate !== null && q.responses >= Math.min(minN, Math.max(1, totals.responders)))
     const hardest = rated.length ? rated.reduce((a, q) => (q.correctRate < a.correctRate ? q : a)) : null
-    if (hardest) out.push({ icon: Mountain, label: 'Hardest question', value: `Q${hardest.n} · ${hardest.correctRate}% correct` })
-    const segs = segments.filter(x => x.segmentIndex >= 1 && x.correctRate !== null && x.responses > 0)
-    if (segs.length > 1) {
-      const best = segs.reduce((a, x) => (x.correctRate > a.correctRate ? x : a))
-      out.push({ icon: Target, label: 'Strongest segment', value: `Segment ${best.segmentIndex} · ${best.correctRate}%` })
+    if (hardest) out.push({ icon: Mountain, label: 'Hardest question', value: `Q${hardest.n} · ${hardest.correctRate}% correct`, details: ({ close }) => <HardestQuestionCard q={hardest} onShow={(q) => { close(); showQuestion(q) }} /> })
+    // The lowest scorers, in the Students × questions order (points, highest first), among students who
+    // answered at least one poll; those who never answered are only counted. Anonymous room: the names
+    // are whatever the server sends the teacher (real for the lowest anonymity %, 'Anonymous #n' above).
+    const rows = isTeacher && heatmap ? heatmap.rows : []
+    const answered = rows.filter(r => r.answered > 0)
+    if (answered.length > CHECK_ON) {
+      out.push({ icon: UserSearch, label: 'Students to check on', value: `${CHECK_ON} lowest scores`, details: <CheckOnCard students={answered.slice(-CHECK_ON).reverse()} silent={rows.length - answered.length} polls={totals.questions} /> })
     }
     if (totals.questions) out.push({ icon: PartyPopper, label: 'Answered every poll', value: `${totals.answeredAll} of ${plural(totals.joined, 'student')}` })
     return out
-  }, [questions, segments, totals])
+  }, [questions, totals, heatmap, isTeacher, showQuestion])
   const correctTotal = useMemo(() => questions.reduce((a, q) => a + (q.correct || 0), 0), [questions])
   const sessionEnd = Math.max(totals.durationMin || 0, ...timeline.map(t => t.minute || 0), ...joinCurve.map(j => j.minute)) || 1
 
@@ -54,7 +64,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
 
   return (
     <div>
-      <HeroSummary isMobile={isMobile} title="Session summary"
+      <HeroSummary isMobile={isMobile} title="Room summary"
         meta={[room.createdAt ? new Date(room.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null, formatDuration(totals.durationMin), plural(totals.questions, 'poll'), plural(totals.joined, 'student')].filter(m => m && m !== '—')}
         ring={{ value: totals.overallCorrectRate, label: 'correct', color: rateBand(totals.overallCorrectRate).color }}
         highlights={highlights} />
@@ -73,10 +83,10 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
           { icon: FileText, label: 'Questions', value: `${totals.questions}`, sub: `${totals.maxPossible} points possible`, tint: '#8b5cf6' },
           { icon: MessageSquare, label: 'Responses', value: `${totals.responses}`, sub: totals.responders ? `${Math.round(totals.responses / totals.responders * 10) / 10} per answering student` : 'no answers', tint: '#0ea5e9' },
           { icon: Hand, label: 'Participation', value: totals.participationRate !== null ? `${totals.participationRate}%` : '—', sub: `${totals.responders} of ${totals.joined} students answered`, tint: '#14b8a6', progress: totals.participationRate },
-          { icon: CircleCheck, label: 'Class correct rate', value: totals.overallCorrectRate !== null ? `${totals.overallCorrectRate}%` : '—', sub: `${correctTotal} of ${totals.responses} answers correct`, tint: COLORS.good, tone: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined, progress: totals.overallCorrectRate, progressColor: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined },
+          { icon: CircleCheck, label: 'Correct rate', value: totals.overallCorrectRate !== null ? `${totals.overallCorrectRate}%` : '—', sub: `${correctTotal} of ${totals.responses} answers correct`, tint: COLORS.good, tone: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined, progress: totals.overallCorrectRate, progressColor: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined },
           { icon: Timer, label: 'Median response time', value: totals.medianResponseTime !== null ? `${totals.medianResponseTime}s` : '—', sub: 'across every answer', tint: '#f59e0b' },
           { icon: ChartColumn, label: 'Score spread', value: totals.medianScore !== null ? `${totals.medianScore} / ${totals.meanScore}` : '—', sub: `median / mean of ${totals.maxPossible} possible`, tint: '#ec4899', progress: totals.maxPossible && totals.medianScore !== null ? (totals.medianScore / totals.maxPossible) * 100 : undefined },
-          { icon: Hourglass, label: 'Session length', value: formatDuration(totals.durationMin), sub: `${totals.questions} poll${totals.questions === 1 ? '' : 's'} launched`, tint: '#64748b' },
+          { icon: Hourglass, label: 'Room length', value: formatDuration(totals.durationMin), sub: `${totals.questions} poll${totals.questions === 1 ? '' : 's'} launched`, tint: '#64748b' },
         ].map(t => <StatTile key={t.label} {...t} isMobile={isMobile} />)}
       </TileGrid>
 
@@ -105,7 +115,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
       <SectionLabel id="res-engagement">Engagement</SectionLabel>
       {/* ---- timeline + joins ---- */}
       <div data-tour="results-timeline" className="insight-card" style={card(isMobile)}>
-        <SectionHeader icon={ClockIcon} tint="var(--accent)" title="Session timeline" hint={<>Each column is a poll; polls launched together sit side by side at the minute they went out. Height = how many students answered. Colour = correct-rate band.</>} />
+        <SectionHeader icon={ClockIcon} tint="var(--accent)" title="Room timeline" hint={<>Each column is a poll; polls launched together sit side by side at the minute they went out. Height = how many students answered. Colour = correct-rate band.</>} />
         {timeline.length ? (
           <>
             <Columns points={timeline.map(t => ({ x: t.minute ?? 0, y: t.responders, n: t.n, label: `Q${t.n}`, rate: t.correctRate }))} xMax={sessionEnd} xLabel="min" yLabel="answered"
@@ -144,7 +154,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
       {/* ---- difficulty: correct rate bars + speed vs accuracy ---- */}
       <div style={grid}>
         <div className="insight-card" style={card(isMobile)}>
-          <SectionHeader icon={Target} tint={COLORS.good} title="Correct rate per question" hint={<>Sorted, easiest first. A wide spread means the session had cliffs; a flat line means uniform difficulty.</>} />
+          <SectionHeader icon={Target} tint={COLORS.good} title="Correct rate per question" hint={<>Sorted, easiest first. A wide spread means the room had cliffs; a flat line means uniform difficulty.</>} />
           {rateItems.length ? <BarList items={rateItems} colorFor={(it) => rateBand(it.value).color} /> : <p style={hint}>No answers yet.</p>}
         </div>
         <div className="insight-card" style={card(isMobile)}>
@@ -187,7 +197,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
                   const band = rateBand(q.correctRate)
                   return (
                     <React.Fragment key={q.id}>
-                      <tr onClick={() => setOpen(isOpen ? null : q.id)} aria-expanded={isOpen} style={{ cursor: 'pointer', background: isOpen ? 'var(--nav-hover)' : 'transparent' }}>
+                      <tr id={`res-q-${q.id}`} onClick={() => setOpen(isOpen ? null : q.id)} aria-expanded={isOpen} style={{ cursor: 'pointer', background: isOpen ? 'var(--nav-hover)' : 'transparent' }}>
                         <td style={isMobile ? tdM : td}><QPill n={q.n} open={isOpen} compact={isMobile} /></td>
                         {!isMobile && <td style={td}>{q.type}</td>}
                         <td style={isMobile ? tdM : td}>{q.responses}{isTeacher && q.noAnswer ? <span style={sm}> (+{q.noAnswer}{isMobile ? '' : ' silent'})</span> : null}</td>
@@ -240,7 +250,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
         <div data-tour="results-heatmap" className="insight-card" style={card(isMobile)}>
           <SectionHeader icon={Puzzle} tint="var(--accent)" title="Students × questions" hint={<>Each cell is one student's result on one question. Sorted by total points. The CSV export has the full table.</>} />
           {insights.anonymity && (
-            <p style={{ ...hint, marginTop: '-8px' }}>This session's leaderboard is anonymous, so names are hidden here too{insights.anonymity.percent > 0 ? `, except the lowest-scoring ${insights.anonymity.percent}% (as on your leaderboard)` : ''}.</p>
+            <p style={{ ...hint, marginTop: '-8px' }}>This room's leaderboard is anonymous, so names are hidden here too{insights.anonymity.percent > 0 ? `, except the lowest-scoring ${insights.anonymity.percent}% (as on your leaderboard)` : ''}.</p>
           )}
           <Legend items={[{ color: COLORS.good, label: 'correct' }, { color: COLORS.critical, label: 'wrong' }, { color: COLORS.grid, label: 'no answer' }]} />
           <div style={{ marginTop: '10px' }}><Heatmap rows={heatmap.rows} questionCount={heatmap.questionIds.length} compact={isMobile} /></div>
@@ -248,6 +258,60 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
       )}
 
       <p style={{ ...sm, marginTop: '-8px' }}>Response times are reported by each student's browser and bounded by the server; treat them as indicative.</p>
+    </div>
+  )
+}
+
+// Details card for the hardest question: the question, each option with how many picked it (the
+// most-picked wrong option marked), the timing and the explanation, and a link to its table row.
+function HardestQuestionCard({ q, onShow }) {
+  const wrong = q.options.filter(o => !o.isCorrect && o.count > 0)
+  const topWrong = wrong.length ? wrong.reduce((a, o) => (o.count > a.count ? o : a)) : null
+  return (
+    <div style={{ fontSize: '13px' }}>
+      <div style={{ ...sm, fontWeight: 600 }}>Q{q.n} · {q.type}</div>
+      <div style={{ margin: '4px 0 10px', fontSize: '14px', fontWeight: 600, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{q.text}</div>
+      <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '8px' }}>
+        {q.options.map((o, i) => {
+          const tone = o.isCorrect ? COLORS.good : o === topWrong ? COLORS.critical : 'var(--text-secondary)'
+          return (
+            <li key={i}>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'baseline' }}>
+                <span style={{ fontWeight: 700, color: tone }}>{LETTERS[i]}.</span>
+                <span style={{ flex: 1, minWidth: 0, fontWeight: o.isCorrect ? 700 : 400, overflowWrap: 'anywhere' }}>
+                  {o.text}{o.isCorrect && <> <Ico as={Check} aria-label="correct" style={{ color: COLORS.good }} /></>}
+                  {o === topWrong && <span style={{ ...chip, marginLeft: '6px', color: textTone(COLORS.critical) }}>most picked wrong</span>}
+                </span>
+                <span style={{ ...sm, whiteSpace: 'nowrap' }}>{o.share}%</span>
+              </div>
+              <div aria-hidden="true" style={{ height: '5px', borderRadius: '3px', background: 'var(--nav-hover)', marginTop: '3px' }}>
+                <div style={{ width: `${o.share || 0}%`, height: '100%', borderRadius: '3px', background: tone }} />
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+      <div style={{ ...sm, marginTop: '10px' }}>{q.responses} answered{q.medianResponseTime !== null ? ` · median ${q.medianResponseTime}s` : ''}</div>
+      {q.explanation && <div style={{ marginTop: '8px', lineHeight: 1.5, overflowWrap: 'anywhere' }}><strong>Explanation:</strong> {q.explanation}</div>}
+      <button type="button" onClick={() => onShow(q)} style={{ ...btn(), marginTop: '12px', padding: '7px 12px' }}>See in Questions ↓</button>
+    </div>
+  )
+}
+
+// Details card for the students to check on: the lowest scorers first, then the never-answered count.
+function CheckOnCard({ students, silent, polls }) {
+  return (
+    <div style={{ fontSize: '13px' }}>
+      <div style={{ ...sm, fontWeight: 600, marginBottom: '8px' }}>Lowest scores among students who answered</div>
+      <ol style={{ margin: 0, paddingLeft: '20px', display: 'grid', gap: '6px' }}>
+        {students.map(r => (
+          <li key={r.studentId}>
+            <span style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{r.name}</span>
+            <span style={sm}> · {r.correct} of {r.answered} correct{polls > r.answered ? ` · missed ${polls - r.answered}` : ''} · {r.points} pts</span>
+          </li>
+        ))}
+      </ol>
+      {silent > 0 && <div style={{ ...sm, marginTop: '10px' }}>+ {plural(silent, 'student')} joined but answered no polls</div>}
     </div>
   )
 }

@@ -138,8 +138,8 @@ function AuthCallback() {
             </p>
             <div role="radiogroup" aria-label="How will you use Spandan?" style={{ display: 'grid', gap: '10px', marginBottom: '20px' }}>
               {[
-                { value: 'student', label: "I'm joining a session", hint: 'Answer questions during a talk or class.' },
-                { value: 'teacher', label: "I'm running a session", hint: 'Host a session and launch questions. Needs approval from the Spandan team.' }
+                { value: 'student', label: "I'm joining a room", hint: 'Answer questions during a talk or class.' },
+                { value: 'teacher', label: "I'm running a room", hint: 'Host a room and launch questions. Needs approval from the Spandan team.' }
               ].map(({ value, label, hint }) => (
                 <button
                   key={value}
@@ -170,7 +170,7 @@ function AuthCallback() {
             </div>
             {chosenRole === 'teacher' && (
               <p style={{ fontSize: '15px', color: 'var(--text-secondary)', marginBottom: '20px', lineHeight: 1.5 }}>
-                Accounts that run sessions need approval from the Spandan team before you can sign in.
+                Accounts that run rooms need approval from the Spandan team before you can sign in.
               </p>
             )}
             <div style={{ marginBottom: '20px' }}>

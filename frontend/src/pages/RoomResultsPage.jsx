@@ -232,7 +232,7 @@ function RoomResultsPage() {
         maxWidth: '100%',
         boxSizing: 'border-box'
       }}>
-        <PageHeader isMobile={isMobile} icon={ChartColumn} eyebrow="Session results" title={room?.name || 'Room'}
+        <PageHeader isMobile={isMobile} icon={ChartColumn} eyebrow="Room results" title={room?.name || 'Room'}
           subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room?.code}</strong> · Completed{room?.endedAt ? ` · ${new Date(room.endedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</>} />
 
         {/* Content (faint accent wash behind the results) */}
@@ -511,7 +511,7 @@ function RoomResultsPage() {
                                 marginBottom: '6px',
                                 fontWeight: 600
                               }}>
-                                <span>Class correct rate</span>
+                                <span>Correct rate</span>
                                 <span>{correctRate !== null ? `${correctRate}%` : '0%'}</span>
                               </div>
                               <div style={{

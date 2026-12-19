@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronDown, ChevronRight, Info } from 'lucide-react'
 import { renderIcon } from './icons'
 
 // Shared building blocks for the results page (RoomInsights / StudentInsights): stat tiles with a
@@ -108,20 +109,112 @@ function Highlights({ items, isMobile }) {
   if (!items.length) return null
   return (
     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : `repeat(${Math.min(3, items.length)}, minmax(0, 1fr))`, gap: 10, marginTop: 14 }}>
-      {items.map((h, i) => (
-        <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 14, background: 'color-mix(in srgb, var(--bg-card) 72%, transparent)', border: '1px solid var(--border-color)', minWidth: 0 }}>
-          <span aria-hidden="true" style={{ fontSize: 18, display: 'inline-flex', flexShrink: 0, color: 'var(--accent)' }}>{renderIcon(h.icon, 18)}</span>
-          <span style={{ minWidth: 0 }}>
-            <span style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>{h.label}</span>
-            <span style={{ display: 'block', fontSize: 14, fontWeight: 700, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.value}</span>
-          </span>
-        </div>
+      {items.map((h, i) => h.details ? <HighlightWithDetails key={i} h={h} isMobile={isMobile} /> : (
+        <div key={i} style={highlightBox}><HighlightBody h={h} /></div>
       ))}
     </div>
   )
 }
 
-// title, meta = short facts ("12 Oct 2026", "58 min"), ring = { value, label, color }, highlights = [{ icon, label, value }]
+const highlightBox = { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 14, background: 'color-mix(in srgb, var(--bg-card) 72%, transparent)', border: '1px solid var(--border-color)', minWidth: 0 }
+
+function HighlightBody({ h, more }) {
+  return (
+    <>
+      <span aria-hidden="true" style={{ fontSize: 18, display: 'inline-flex', flexShrink: 0, color: 'var(--accent)' }}>{renderIcon(h.icon, 18)}</span>
+      <span style={{ minWidth: 0, flex: 1 }}>
+        <span style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>{h.label}</span>
+        <span style={{ display: 'block', fontSize: 14, fontWeight: 700, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.value}</span>
+      </span>
+      {more}
+    </>
+  )
+}
+
+// A highlight with a details card (h.details): hover or keyboard focus opens it beside the box on a
+// wide screen; a tap opens it below the box (phones, or any touch screen). Escape, a click outside or
+// moving the mouse away closes it. The card is drawn in a portal: the hero box clips its overflow.
+// h.details is a node, or a function ({ close }) => node for cards with an action that should close them.
+function HighlightWithDetails({ h, isMobile }) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState(null)
+  const anchorRef = useRef(null)
+  const cardRef = useRef(null)
+  const closeTimer = useRef(null)
+  const touched = useRef(false) // a touch screen fires mouse events too; there, only a tap toggles
+  const refocusing = useRef(false) // Escape hands focus back to the box without reopening the card
+  const cardId = useId()
+  const floating = !isMobile
+
+  const cancelClose = () => clearTimeout(closeTimer.current)
+  const show = () => { cancelClose(); setOpen(true) }
+  const hideSoon = () => { cancelClose(); closeTimer.current = setTimeout(() => setOpen(false), 250) }
+  useEffect(() => () => clearTimeout(closeTimer.current), [])
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e) => { if (e.key === 'Escape') { setOpen(false); refocusing.current = true; anchorRef.current?.querySelector('button')?.focus(); refocusing.current = false } }
+    const onDown = (e) => { if (!anchorRef.current?.contains(e.target) && !cardRef.current?.contains(e.target)) setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('touchstart', onDown)
+    return () => { window.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDown); document.removeEventListener('touchstart', onDown) }
+  }, [open])
+
+  // Place the floating card under the box, or above it when there is no room below; keep it on screen.
+  useLayoutEffect(() => {
+    if (!open || !floating) return
+    const place = () => {
+      const r = anchorRef.current?.getBoundingClientRect()
+      if (!r) return
+      const width = Math.min(380, window.innerWidth - 32)
+      const left = Math.max(16, Math.min(r.left, window.innerWidth - width - 16))
+      const below = window.innerHeight - r.bottom - 16
+      setPos(below >= 260 || below >= r.top - 16
+        ? { left, width, top: r.bottom + 8, maxHeight: Math.max(160, below - 8) }
+        : { left, width, bottom: window.innerHeight - r.top + 8, maxHeight: Math.max(160, r.top - 24) })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
+  }, [open, floating])
+
+  const onBlur = (e) => {
+    const to = e.relatedTarget
+    if (to && (anchorRef.current?.contains(to) || cardRef.current?.contains(to))) return
+    if (to) setOpen(false)
+  }
+  const card = open && (
+    <div ref={cardRef} id={cardId} role="dialog" aria-label={h.label}
+      onMouseEnter={floating ? cancelClose : undefined} onMouseLeave={floating && !touched.current ? hideSoon : undefined} onBlur={onBlur}
+      className="thin-scroll" style={{
+        ...(floating ? { position: 'fixed', zIndex: 900, ...pos, visibility: pos ? 'visible' : 'hidden' } : { marginTop: 8 }),
+        overflowY: 'auto', boxSizing: 'border-box', padding: '14px 16px', borderRadius: 14, textAlign: 'left',
+        background: 'var(--bg-card)', color: 'var(--text-primary)', border: '1px solid var(--border-color)',
+        boxShadow: floating ? '0 16px 40px rgba(16,24,40,0.18)' : 'none'
+      }}>
+      {typeof h.details === 'function' ? h.details({ close: () => setOpen(false) }) : h.details}
+    </div>
+  )
+
+  return (
+    <div ref={anchorRef} style={{ minWidth: 0 }}
+      onTouchStart={() => { touched.current = true }}
+      onMouseEnter={() => { if (!touched.current) show() }}
+      onMouseLeave={() => { if (!touched.current && floating) hideSoon() }}>
+      <button type="button" aria-expanded={open} aria-controls={open ? cardId : undefined}
+        onFocus={() => { if (!touched.current && !refocusing.current) show() }} onBlur={onBlur}
+        onClick={() => (touched.current ? setOpen((o) => !o) : show())}
+        style={{ ...highlightBox, width: '100%', font: 'inherit', textAlign: 'left', cursor: 'pointer', borderColor: open ? 'var(--accent)' : 'var(--border-color)' }}>
+        <HighlightBody h={h} more={<span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0, color: 'var(--text-secondary)' }}><Info size={15} /></span>} />
+      </button>
+      {card && (floating ? createPortal(card, document.body) : card)}
+    </div>
+  )
+}
+
+// title, meta = short facts ("12 Oct 2026", "58 min"), ring = { value, label, color }, highlights = [{ icon, label, value, details? }]
 export function HeroSummary({ title, meta = [], ring, highlights = [], isMobile }) {
   return (
     <section aria-label={title} style={{

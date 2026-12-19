@@ -11,6 +11,7 @@ import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
+import { settingsSummary, settingsDetails } from '../lib/settingsSummary'
 import EndRoomDialog from '../components/EndRoomDialog'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
@@ -1758,12 +1759,12 @@ function RoomDetailPage() {
                         cursor: isEnded ? 'not-allowed' : 'pointer'
                       }}
                     >
-                      Start Session (share this tab's audio)
+                      Share this tab's audio
                     </button>
                   )}
                   <p style={{ margin: '10px 0 0', fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'center' }}>
                     {videoSessionActive
-                      ? (isTranscribing ? 'Listening to tab audio...' : 'Session ready - press play to capture.')
+                      ? (isTranscribing ? 'Listening to tab audio...' : 'Ready, press play to capture.')
                       : 'Share this tab’s audio, then play the video to capture the lecture.'}
                     {'  '}{modelStatus}
                   </p>
@@ -1930,39 +1931,25 @@ function RoomDetailPage() {
               </>
               )}
 
-              {/* Settings Labels Below Mic */}
-              <div style={{
+              {/* Settings summary below the mic: one plain line, Change opens Settings */}
+              <div data-testid="settings-summary" style={{
                 width: '100%',
                 background: 'var(--bg-primary)',
                 borderRadius: '10px',
-                padding: '10px',
-                fontSize: '11px'
+                padding: '10px 12px',
+                fontSize: '13px',
+                lineHeight: 1.45,
+                textAlign: 'center'
               }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Provider:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.questionProvider || 'minimax'}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Time/Answer:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.timeToAnswer}s</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Points:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.points}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Segment Time:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.segmentTime} min</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Questions/Segment:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.questionsPerSegment}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Difficulty:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600', textTransform: 'capitalize' }}>{roomSettings.difficulty}</span>
-                  </div>
+                <div style={{ color: 'var(--text-primary)', fontWeight: '600' }}>
+                  {settingsSummary(roomSettings)}{' · '}
+                  <button type="button" onClick={() => setShowSettings(true)} style={{
+                    background: 'none', border: 'none', padding: 0, font: 'inherit', fontWeight: '700',
+                    color: 'var(--accent)', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px'
+                  }}>Change</button>
+                </div>
+                <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  {settingsDetails(roomSettings)}
                 </div>
               </div>
             </div>
@@ -2068,7 +2055,7 @@ function RoomDetailPage() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
               <span style={{ fontSize: '20px', display: 'inline-flex', color: 'var(--accent)' }}><FileText size={20} aria-hidden="true" /></span>
               <span style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                Session Questions
+                Questions in this room
               </span>
               {generatedQuestions.length > 0 && (
                 <span style={{

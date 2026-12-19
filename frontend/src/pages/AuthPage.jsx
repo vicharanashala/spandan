@@ -491,7 +491,7 @@ function AuthPage() {
                   ? `Enter the 6-digit code sent to ${formData.email}`
                   : isLogin
                     ? 'Sign in to continue to your dashboard'
-                    : 'Create an account to join sessions or run your own'}
+                    : 'Create an account to join rooms or run your own'}
             </p>
           </div>
 
@@ -724,8 +724,8 @@ function AuthPage() {
                   </label>
                   <div role="radiogroup" aria-label="How will you use Spandan?" style={{ display: 'grid', gap: '10px' }}>
                     {[
-                      { value: 'student', icon: GraduationCap, title: "I'm joining a session", hint: 'Answer questions during a talk or class.' },
-                      { value: 'teacher', icon: Presentation, title: "I'm running a session", hint: 'Host a session and launch questions. Needs approval from the Spandan team.' }
+                      { value: 'student', icon: GraduationCap, title: "I'm joining a room", hint: 'Answer questions during a talk or class.' },
+                      { value: 'teacher', icon: Presentation, title: "I'm running a room", hint: 'Host a room and launch questions. Needs approval from the Spandan team.' }
                     ].map(({ value, icon, title, hint }) => {
                       const selected = formData.role === value
                       return (

@@ -406,7 +406,7 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
         <div style={{ display: 'flex', gap: '16px', marginBottom: '20px' }}>
           <div style={{ flex: 1 }}>
             <label style={{ fontSize: '13px', fontWeight: '500', color: 'var(--text-primary)', display: 'block', marginBottom: '8px' }}>
-              Time to Answer (TTA)
+              Time to answer
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <button

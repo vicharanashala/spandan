@@ -46,8 +46,8 @@ describe('End Room asks first', () => {
   it('names how many students are affected and that it cannot be undone', () => {
     setup()
     expect(screen.getByRole('alertdialog')).toBeInTheDocument()
-    expect(screen.getByText('End this class for all 45 students?')).toBeInTheDocument()
-    expect(screen.getByText(/can't reopen the class/)).toBeInTheDocument()
+    expect(screen.getByText('End this room for all 45 students?')).toBeInTheDocument()
+    expect(screen.getByText(/can't reopen the room/)).toBeInTheDocument()
   })
 
   it('"Keep teaching" is the focused default; it, Escape and a click outside all cancel', () => {
@@ -60,15 +60,15 @@ describe('End Room asks first', () => {
     expect(cbs.onConfirm).not.toHaveBeenCalled()
   })
 
-  it('only "End class" ends it', () => {
+  it('only "End room" ends it', () => {
     const cbs = setup()
-    fireEvent.click(screen.getByText('End class'))
+    fireEvent.click(screen.getByText('End room'))
     expect(cbs.onConfirm).toHaveBeenCalledTimes(1)
   })
 
   it('shows "Ending…" and disables both buttons while ending; renders nothing when closed', () => {
     const { rerender } = render(<EndRoomDialog open ending participants={1} onCancel={() => {}} onConfirm={() => {}} />)
-    expect(screen.getByText('End this class for the 1 student?')).toBeInTheDocument()
+    expect(screen.getByText('End this room for the 1 student?')).toBeInTheDocument()
     expect(screen.getByText('Ending…')).toBeDisabled()
     expect(screen.getByText('Keep teaching')).toBeDisabled()
     rerender(<EndRoomDialog open={false} onCancel={() => {}} onConfirm={() => {}} />)

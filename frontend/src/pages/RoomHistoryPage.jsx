@@ -67,7 +67,7 @@ function RoomHistoryPage() {
       <Sidebar user={user} />
 
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', maxWidth: '100%', boxSizing: 'border-box' }}>
-        <PageHeader isMobile={isMobile} icon={HistoryIcon} title="Room History" subtitle="View past classroom sessions" />
+        <PageHeader isMobile={isMobile} icon={HistoryIcon} title="Room History" subtitle="View your past rooms" />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '28px 32px 32px', maxWidth: '100%', boxSizing: 'border-box', background: pageWash }}>

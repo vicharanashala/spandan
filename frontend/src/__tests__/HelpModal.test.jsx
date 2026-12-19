@@ -23,9 +23,9 @@ describe('HelpButton + HelpModal (centered popup)', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Help' }))
     expect(screen.getByRole('dialog', { name: 'Help' })).toBeInTheDocument()
-    expect(nav(/The live session console/)).toHaveAttribute('aria-current', 'true')
+    expect(nav(/The live room console/)).toHaveAttribute('aria-current', 'true')
     expect(nav(/Room settings/)).not.toHaveAttribute('aria-current')
-    expect(screen.getByText(/This is your control room/)).toBeInTheDocument()
+    expect(screen.getByText(/This is your control panel while a room is live/)).toBeInTheDocument()
   })
 
   it('clicking another section swaps the content pane', () => {
@@ -33,7 +33,7 @@ describe('HelpButton + HelpModal (centered popup)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Help' }))
     fireEvent.click(nav(/Room settings/))
     expect(nav(/Room settings/)).toHaveAttribute('aria-current', 'true')
-    expect(screen.getByText(/Segment Time — how long/)).toBeInTheDocument()
+    expect(screen.getByText(/Make questions every — how often/)).toBeInTheDocument()
     expect(screen.queryByText(/After signing in you land on the dashboard/)).toBeNull()
   })
 

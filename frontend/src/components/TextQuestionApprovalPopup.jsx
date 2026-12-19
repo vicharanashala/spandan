@@ -456,7 +456,7 @@ function TextQuestionApprovalPopup({
                 gap: '8px'
               }}
             >
-              <Ico as={Play} /> Launch to Class
+              <Ico as={Play} /> Launch to students
             </button>
           </div>
         )}

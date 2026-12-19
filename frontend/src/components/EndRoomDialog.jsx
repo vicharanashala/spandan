@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 
-// "End this class?" check before End Room. Ending can't be undone (students get their results and can't
+// "End this room?" check before End Room. Ending can't be undone (students get their results and can't
 // answer any more, and the room can't be reopened), so a stray click must not end a live class.
 // "Keep teaching" is the default (focused) choice; Escape or a click outside also keeps teaching.
 function EndRoomDialog({ open, participants = 0, ending = false, onCancel, onConfirm }) {
@@ -39,17 +39,17 @@ function EndRoomDialog({ open, participants = 0, ending = false, onCancel, onCon
         width: '100%', maxWidth: '440px', padding: '22px 24px', boxShadow: 'var(--shadow-lg)'
       }}>
         <h2 id="end-room-title" style={{ margin: 0, fontSize: '19px', fontWeight: 700, color: 'var(--text-primary)' }}>
-          End this class for {who}?
+          End this room for {who}?
         </h2>
         <p id="end-room-desc" style={{ margin: '10px 0 20px', fontSize: '14px', lineHeight: 1.55, color: 'var(--text-secondary)' }}>
-          Students will see their results and can't answer any more. You can't reopen the class.
+          Students will see their results and can't answer any more. You can't reopen the room.
         </p>
         <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
           <button ref={keepRef} type="button" onClick={onCancel} disabled={ending} style={button(false)}>
             Keep teaching
           </button>
           <button type="button" onClick={onConfirm} disabled={ending} style={button(true)}>
-            {ending ? 'Ending…' : 'End class'}
+            {ending ? 'Ending…' : 'End room'}
           </button>
         </div>
       </div>

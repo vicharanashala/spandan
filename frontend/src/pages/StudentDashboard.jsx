@@ -107,7 +107,7 @@ function StudentDashboard() {
           <SectionLabel>Your progress</SectionLabel>
           <TileGrid isMobile={isMobile} cols={4} tour="stats">
             {[
-              { icon: Library, label: 'Rooms joined', value: stats.totalRooms, sub: 'sessions attended', tint: 'var(--accent)' },
+              { icon: Library, label: 'Rooms joined', value: stats.totalRooms, sub: 'rooms attended', tint: 'var(--accent)' },
               { icon: CircleCheck, label: 'Polls taken', value: stats.pollsTaken, sub: totalPolls ? `of ${totalPolls} polls` : 'answered so far', tint: '#10b981', progress: totalPolls ? (stats.pollsTaken / totalPolls) * 100 : undefined },
               { icon: SkipForward, label: 'Polls missed', value: stats.pollsMissed, sub: stats.pollsMissed ? 'not answered in time' : 'none missed', tint: '#ef4444' },
               { icon: TrendingUp, label: 'Earned points', value: `${stats.average}%`, sub: 'of the points available', tint: '#8b5cf6', progress: stats.average },
@@ -115,13 +115,13 @@ function StudentDashboard() {
           </TileGrid>
 
           {/* Quick Join */}
-          <SectionLabel>Join a session</SectionLabel>
+          <SectionLabel>Join a room</SectionLabel>
           <div data-tour="quick-join" className="insight-card" style={{
             ...cardStyle(isMobile),
             background: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--bg-card)) 0%, color-mix(in srgb, #8b5cf6 7%, var(--bg-card)) 100%)',
             border: '1px solid color-mix(in srgb, var(--accent) 22%, var(--border-color))'
           }}>
-            <SectionHeader icon={LinkIcon} title="Quick Join" hint="Enter the room code your teacher shared to join the live session." />
+            <SectionHeader icon={LinkIcon} title="Quick Join" hint="Enter the room code your teacher shared to join the live room." />
             <div style={{ display: 'flex', gap: '12px', flexDirection: isMobile ? 'column' : 'row' }}>
               <input
                 type="text"
@@ -164,7 +164,7 @@ function StudentDashboard() {
               ))}
             </div>
           ) : (
-            <EmptyState icon={Telescope} title="No active rooms right now" description="When your teacher starts a session, enter its code above. Rooms you join stay here while they are live." />
+            <EmptyState icon={Telescope} title="No active rooms right now" description="When your teacher starts a room, enter its code above. Rooms you join stay here while they are live." />
           )}
         </div>
       </div>

@@ -24,7 +24,7 @@ const popups = [
   },
   {
     name: 'Paste & Generate (TextQuestionApprovalPopup)',
-    launchLabel: /Launch to Class/,
+    launchLabel: /Launch to students/,
     popup: (questions, cbs) => (
       <TextQuestionApprovalPopup questions={questions} onApprove={cbs.onApprove} onReject={cbs.onReject}
         onSkip={cbs.onSkip} onClose={cbs.onClose} onNext={cbs.onFinish} isLast />

@@ -212,7 +212,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '14px', display: 'inline-flex', color: 'var(--text-secondary)' }}><Timer size={15} aria-hidden="true" /></span>
-              <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>TTA:</span>
+              <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Time to answer:</span>
               <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
                 {roomSettings.timeToAnswer || 30}s
               </span>

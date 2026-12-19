@@ -389,7 +389,7 @@ function StudentRoomPage() {
               animation: 'spin 1s linear infinite',
               margin: '0 auto 16px'
             }} />
-            <p style={{ color: 'var(--text-secondary)' }}>Joining classroom session...</p>
+            <p style={{ color: 'var(--text-secondary)' }}>Joining room...</p>
           </div>
         </div>
       </div>
@@ -413,7 +413,7 @@ function StudentRoomPage() {
             border: '1px solid var(--border-color)',
             textAlign: 'center'
           }}>
-            <h2 style={{ color: 'var(--text-primary)' }}>{error || 'Failed to join session'}</h2>
+            <h2 style={{ color: 'var(--text-primary)' }}>{error || 'Failed to join room'}</h2>
             <button
               onClick={() => navigate('/student')}
               style={{
@@ -454,7 +454,7 @@ function StudentRoomPage() {
               animation: 'spin 1s linear infinite',
               margin: '0 auto 16px'
             }} />
-            <p style={{ color: 'var(--text-secondary)' }}>Session ended — loading your results...</p>
+            <p style={{ color: 'var(--text-secondary)' }}>Room ended — loading your results...</p>
           </div>
         </div>
       </div>
@@ -474,7 +474,7 @@ function StudentRoomPage() {
       <Sidebar user={user} />
       
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
-        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)} eyebrow="Live session" title={room.name} subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room.code}</strong></>} />
+        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)} eyebrow="Live room" title={room.name} subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room.code}</strong></>} />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
@@ -540,7 +540,7 @@ function StudentRoomPage() {
             <button
               onClick={leaveSession}
               disabled={hasAnsweredPoll}
-              title={hasAnsweredPoll ? 'You cannot leave after answering a question' : 'Leave the session'}
+              title={hasAnsweredPoll ? 'You cannot leave after answering a question' : 'Leave the room'}
               style={{
                 padding: '8px 16px',
                 background: hasAnsweredPoll ? 'var(--border-color)' : '#ef4444',

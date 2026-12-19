@@ -129,7 +129,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Segment Time (t)
+            Make questions every
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
@@ -163,7 +163,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             </span>
           </div>
           <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            Whole minutes only. After this time, a new segment starts and questions are auto-generated
+            Whole minutes only. Spandan makes new questions from what you said every this many minutes.
           </p>
         </div>
 
@@ -176,7 +176,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Questions / Segment
+            Questions each time
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <button
@@ -228,7 +228,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             </button>
           </div>
           <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            Number of questions to generate per segment
+            How many questions to make each time
           </p>
         </div>
 
@@ -355,7 +355,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           </p>
         </div>
 
-        {/* Time to Answer (TTA) */}
+        {/* Time to answer */}
         <div style={{ marginBottom: '20px' }}>
           <label style={{
             display: 'block',
@@ -364,18 +364,18 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Time to Answer (TTA)
+            Time to answer
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
               onWheel={(e) => e.currentTarget.blur()}
-              min="0"
+              min="1"
               max="300"
               value={localSettings.timeToAnswer || 30}
               onChange={(e) => setLocalSettings(prev => ({ 
                 ...prev, 
-                timeToAnswer: Math.min(300, Math.max(0, parseInt(e.target.value) || 30))
+                timeToAnswer: Math.min(300, Math.max(1, parseInt(e.target.value) || 30))
               }))}
               style={{
                 width: '100px',
@@ -393,7 +393,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               fontSize: '16px',
               color: 'var(--text-secondary)'
             }}>
-              seconds (0-300)
+              seconds (1-300)
             </span>
           </div>
         </div>
