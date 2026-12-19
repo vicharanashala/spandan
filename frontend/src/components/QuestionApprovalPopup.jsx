@@ -41,6 +41,15 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
   // Leave edit mode whenever we move to a different question.
   useEffect(() => { setIsEditing(false) }, [currentIndex])
 
+  // Escape leaves edit mode first, so an edit in progress is never thrown away by one key; otherwise it closes.
+  const escRef = useRef(null)
+  escRef.current = () => (isEditing ? setIsEditing(false) : handleClose())
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') escRef.current() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   // Persist an edited question back into local state so Approve & Launch sends the edited version.
   const updateCurrent = (updated) =>
     setPendingQuestions(prev => prev.map((q, i) => (i === currentIndex ? updated : q)))
@@ -190,6 +199,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
                 color: 'var(--text-secondary)'
               }}
               aria-label="Close"
+              title="Close (Esc)"
             >
               <Ico as={X} />
             </button>

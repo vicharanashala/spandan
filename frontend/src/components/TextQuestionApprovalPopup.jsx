@@ -42,8 +42,23 @@ function TextQuestionApprovalPopup({
     if (skipped.length && onSkip) onSkip(skipped)
   }
 
+  // Closing reports any undecided questions as skipped, the same as the live-lecture review pop-up.
+  const handleClose = () => {
+    reportSkipped()
+    onClose()
+  }
+
   // Leave edit mode whenever we move to a different question.
   useEffect(() => { setIsEditing(false) }, [currentIndex])
+
+  // Escape leaves edit mode first, so an edit in progress is never thrown away by one key; otherwise it closes.
+  const escRef = useRef(null)
+  escRef.current = () => (isEditing ? setIsEditing(false) : handleClose())
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') escRef.current() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // Persist an edited question back into local state so Approve/Launch sends the edited version.
   const updateCurrent = (updated) =>
@@ -222,6 +237,20 @@ function TextQuestionApprovalPopup({
             }}>
               {currentIndex + 1} / {pendingQuestions.length}
             </span>
+            <button
+              onClick={handleClose}
+              title="Close (Esc)"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                fontSize: '20px',
+                cursor: 'pointer',
+                color: 'var(--text-secondary)'
+              }}
+              aria-label="Close"
+            >
+              <Ico as={X} />
+            </button>
           </div>
         </div>
 
