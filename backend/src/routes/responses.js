@@ -1,4 +1,5 @@
 import express from 'express'
+import mongoose from 'mongoose'
 import { authenticate, authorize } from '../middleware/auth.js'
 import { isBatchEnabled, bufferResponse } from '../services/responseBuffer.js'
 import * as resultsSnapshot from '../services/resultsSnapshot.js'
@@ -98,6 +99,10 @@ async function getRoomQuestionsCached(Question, roomObjectId) {
 }
 // ----------------------------------------------------------------------------------------------
 
+// Guard against non-strings and non-24-hex ObjectId values before querying Mongoose so invalid
+// IDs return clean 400 errors instead of CastError 500s.
+const isValidObjectId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id) && mongoose.Types.ObjectId.isValid(id)
+
 // POST /api/responses - Save a student's answer
 // Authorization: student only, and studentId must match authenticated user
 router.post('/', authorize('student'), async (req, res) => {
@@ -106,8 +111,23 @@ router.post('/', authorize('student'), async (req, res) => {
     const Question = (await import('../models/Question.js')).default
     const RoomMember = (await import('../models/RoomMember.js')).default
     
-    const { roomId, questionId, selectedOptions, responseTime } = req.body
+    const { roomId, questionId, selectedOptions, responseTime } = req.body || {}
     const studentId = req.user._id // Must be authenticated user
+
+    // Validate request fields and ObjectId/option types BEFORE any DB lookup so empty arrays
+    // (selectedOptions: []), malformed IDs, or non-integer choices return 400 cleanly instead of
+    // hitting CastError/ValidationError 500s (or breaking a whole batch when RESPONSE_BATCH=on).
+    if (!roomId || !questionId || !Array.isArray(selectedOptions) || selectedOptions.length === 0) {
+      return res.status(400).json({ error: 'Missing required fields: roomId, questionId, and selectedOptions (non-empty array)' })
+    }
+
+    if (!isValidObjectId(roomId) || !isValidObjectId(questionId)) {
+      return res.status(400).json({ error: 'Invalid roomId or questionId' })
+    }
+
+    if (!selectedOptions.every((idx) => Number.isInteger(idx) && idx >= 0)) {
+      return res.status(400).json({ error: 'selectedOptions must contain valid non-negative integer indices' })
+    }
 
     // Verify student is in the room (member of RoomMember) — cached (Fix 4), DB fallback on miss.
     const isMember = await isRoomMember(RoomMember, roomId, studentId)
@@ -115,14 +135,21 @@ router.post('/', authorize('student'), async (req, res) => {
       return res.status(403).json({ error: 'You have not joined this room' })
     }
 
-    if (!roomId || !questionId || !selectedOptions || !Array.isArray(selectedOptions)) {
-      return res.status(400).json({ error: 'Missing required fields: roomId, questionId, and selectedOptions (array)' })
-    }
-
     // Get the question to check correct answer and points — cached (Fix 3a); immutable while live.
     const question = await getQuestionCached(Question, questionId)
     if (!question) {
       return res.status(404).json({ error: 'Question not found' })
+    }
+
+    // Ensure the question actually belongs to this room: blocks cross-room submissions where a
+    // student enrolled in Room A submits a questionId from Room B to score Room B's points here.
+    if (String(question.roomId) !== String(roomId)) {
+      return res.status(400).json({ error: 'Question does not belong to this room' })
+    }
+
+    // Reject out-of-range option indices before grading or saving.
+    if (!Array.isArray(question.options) || selectedOptions.some((idx) => idx >= question.options.length)) {
+      return res.status(400).json({ error: 'Selected option index is out of range' })
     }
 
     // Phase 3 — response-window enforcement. A poll is answerable only while it is the room's LIVE
