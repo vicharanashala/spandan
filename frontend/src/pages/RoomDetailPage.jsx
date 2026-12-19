@@ -11,6 +11,7 @@ import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
+import EndRoomDialog from '../components/EndRoomDialog'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
@@ -23,6 +24,7 @@ import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
 import { transcribeAudio, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
 import { startMeetingCapture } from '../lib/meetingAudio'
+import { showAlert } from '../lib/appDialog'
 import { API_URL } from '../config.js'
 import { ArrowLeft, Check, Clapperboard, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
@@ -363,8 +365,8 @@ function RoomDetailPage() {
 
     if (!textToUse || textToUse.length < 50) {
       console.log('[SEGMENT] Transcript too short (<50 chars), showing warning')
-      // Show warning toast - use window.alert for now since no toast library imported
-      window.alert('Transcription too short. Please speak more or trigger manually after starting next segment.')
+      // In-app notice (does not block): recording resumes for the next segment straight away.
+      showAlert('Not enough speech was heard in this segment to make questions. Listening continues for the next segment, or use Generate Q later.', { title: 'Transcript too short', tone: 'warning' })
 
       // Resume for next segment
       setIsPendingReview(false)
@@ -394,7 +396,7 @@ function RoomDetailPage() {
         generated = await generateQuestionsFromText(textToUse, currentSegment)
       } catch (retryError) {
         console.error('[SEGMENT] Retry also failed:', retryError)
-        window.alert('Failed to generate questions after retry. You can use the manual "Generate Q" button.')
+        showAlert('Questions could not be generated for this segment, even after a retry. You can try again with the Generate Q button.', { title: "Couldn't generate questions" })
         setGenerateQEnabled(true) // Enable fail-safe manual button
         return
       }
@@ -485,7 +487,7 @@ function RoomDetailPage() {
         // retry without re-pasting (the popup unmounts on close, so its own text is otherwise lost).
         setPastedText(text)
         setShowTextToQuestions(true)
-        window.alert(data.error || 'Failed to generate questions. Please try again.')
+        showAlert(data.error || 'Failed to generate questions. Please try again.', { title: "Couldn't generate questions" })
       }
     } catch (error) {
       setIsGeneratingFromText(false)
@@ -495,7 +497,7 @@ function RoomDetailPage() {
         // Same as above — preserve the pasted text and reopen the popup for a retry.
         setPastedText(text)
         setShowTextToQuestions(true)
-        window.alert('Failed to generate questions. Please try again.')
+        showAlert('Failed to generate questions. Please try again.', { title: "Couldn't generate questions" })
       }
     }
   }
@@ -549,9 +551,15 @@ function RoomDetailPage() {
     }
   }
 
-  const handleEndRoom = async () => {
-    if (room.endedAt) return
+  // End Room asks first (EndRoomDialog): ending can't be undone.
+  const [showEndConfirm, setShowEndConfirm] = useState(false)
+  const [isEndingRoom, setIsEndingRoom] = useState(false)
+  const closeEndConfirm = useCallback(() => { if (!isEndingRoom) setShowEndConfirm(false) }, [isEndingRoom])
 
+  const handleEndRoom = async () => {
+    if (room.endedAt || isEndingRoom) return
+
+    setIsEndingRoom(true)
     try {
       const updated = await updateRoom(room._id, {
         isActive: false,
@@ -561,6 +569,9 @@ function RoomDetailPage() {
       navigate(`/teacher/room/${room._id}/results`)
     } catch (err) {
       setError(err.message)
+      setShowEndConfirm(false)
+    } finally {
+      setIsEndingRoom(false)
     }
   }
 
@@ -1113,7 +1124,7 @@ function RoomDetailPage() {
   const handleManualGenerateQuestions = async () => {
     const textToUse = segmentTranscript.trim() || transcript
     if (!textToUse) {
-      alert('No transcript available to generate questions from.')
+      showAlert('There is no transcript yet to generate questions from. Start recording, or use Paste & Generate.', { title: 'No transcript yet', tone: 'warning' })
       return
     }
 
@@ -1138,7 +1149,7 @@ function RoomDetailPage() {
       }
     } catch (error) {
       console.error('Manual question generation failed:', error)
-      alert('Failed to generate questions: ' + error.message)
+      showAlert('Failed to generate questions: ' + error.message, { title: "Couldn't generate questions" })
       setGenerateQEnabled(true)
     }
     setIsGeneratingQuestions(false)
@@ -1284,11 +1295,11 @@ function RoomDetailPage() {
       } else {
         const errorData = await response.json()
         console.error('Failed to save question:', errorData)
-        alert('Failed to save question: ' + (errorData.error || 'Unknown error'))
+        showAlert('Failed to save question: ' + (errorData.error || 'Unknown error'), { title: "Couldn't save the question" })
       }
     } catch (error) {
       console.error('Failed to create question:', error)
-      alert('Failed to create question')
+      showAlert('Failed to create the question. Please try again.', { title: "Couldn't create the question" })
     }
   }
 
@@ -1595,7 +1606,7 @@ function RoomDetailPage() {
 
             {/* End Room Button */}
             {!isEnded && (
-              <button data-tour="end-room" onClick={handleEndRoom} style={{
+              <button data-tour="end-room" onClick={() => setShowEndConfirm(true)} style={{
                 padding: '8px 16px',
                 background: '#ef4444',
                 color: 'white',
@@ -1608,6 +1619,13 @@ function RoomDetailPage() {
                 End Room
               </button>
             )}
+            <EndRoomDialog
+              open={showEndConfirm && !isEnded}
+              participants={totalParticipants}
+              ending={isEndingRoom}
+              onCancel={closeEndConfirm}
+              onConfirm={handleEndRoom}
+            />
           </div>
 
           {/* Microphone and Transcription Row - 30/70 Split */}

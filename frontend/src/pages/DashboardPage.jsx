@@ -108,10 +108,9 @@ function DashboardPage() {
     try {
       const settings = { mode }
       if (mode === 'video') settings.videoUrl = videoUrl.trim()
-      await createRoom(roomName.trim(), settings)
-      setRoomName('')
-      setVideoUrl('')
-      setMode('normal')
+      // Open the new room's console, the same as creating it from the Create Room page.
+      const room = await createRoom(roomName.trim(), settings)
+      navigate(`/teacher/room/${room._id}`)
     } catch (err) {
       console.error('Failed to create room:', err)
     } finally {

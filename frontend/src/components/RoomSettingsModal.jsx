@@ -45,7 +45,19 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
     onClose()
   }
 
+  // Escape closes without saving, like the X.
+  useEffect(() => {
+    if (!isOpen) return
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isOpen, onClose])
+
   if (!isOpen) return null
+
+  // Only generators that can actually run are offered; the room's current one is always kept in the
+  // list so an older room set to a now-unavailable generator still shows its value.
+  const shownProviders = providers.filter(p => p.enabled || p.id === (localSettings.questionProvider || 'minimax'))
 
   return (
     <div 
@@ -67,22 +79,24 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         style={{
           background: 'var(--bg-card)',
           borderRadius: '16px',
-          padding: '24px',
           width: '480px',
+          maxWidth: '92vw',
           maxHeight: '80vh',
-          overflow: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
           boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
           border: '1px solid var(--border-color)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
+        {/* Header (fixed; only the form scrolls) */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px',
-          paddingBottom: '16px',
+          flexShrink: 0,
+          padding: '24px 24px 16px',
           borderBottom: '1px solid var(--border-color)'
         }}>
           <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--text-primary)' }}>
@@ -104,6 +118,8 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           </button>
         </div>
 
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
+
         {/* Segment Time */}
         <div style={{ marginBottom: '20px' }}>
           <label style={{
@@ -118,6 +134,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min={SEGMENT_MIN}
               max={SEGMENT_MAX}
               step="1"
@@ -280,9 +297,9 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             {loadingProviders ? (
               <option value="">Loading providers...</option>
             ) : (
-              providers.map(p => (
+              shownProviders.map(p => (
                 <option key={p.id} value={p.id} disabled={!p.enabled}>
-                  {p.icon} {p.name} {!p.enabled && '(No API Key)'}
+                  {p.icon} {p.name} {!p.enabled && '(not available)'}
                 </option>
               ))
             )}
@@ -308,6 +325,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
                 </p>
                 <input
                   type="number"
+                  onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
                   value={localSettings.questionTypeMix?.[type] ??
@@ -351,6 +369,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min="0"
               max="300"
               value={localSettings.timeToAnswer || 30}
@@ -393,6 +412,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min="1"
               max="500"
               value={localSettings.points || 10}
@@ -476,6 +496,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <input
                   type="number"
+                  onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
                   value={localSettings.anonymityPercent ?? 20}
@@ -548,7 +569,10 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           )}
         </div>
 
-        {/* Save Button */}
+        </div>
+
+        {/* Save Button (fixed at the bottom) */}
+        <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
         <button
           onClick={handleSave}
           style={{
@@ -565,6 +589,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         >
           Save Settings
         </button>
+        </div>
       </div>
     </div>
   )

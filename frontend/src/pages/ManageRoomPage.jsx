@@ -8,6 +8,7 @@ import { PageHeader, pageWash, primaryButton, RoomCard, Pill, EmptyState, iconBu
 import { SectionLabel } from '../components/InsightUI'
 import { Clapperboard, Inbox, Mic, MonitorSpeaker, Plus, Settings, Trash2 } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { showConfirm } from '../lib/appDialog'
 
 function ManageRoomPage() {
   const navigate = useNavigate()
@@ -23,7 +24,8 @@ function ManageRoomPage() {
   }, [token])
 
   const handleDeleteRoom = async (roomId) => {
-    if (window.confirm('Are you sure you want to delete this room?')) {
+    const ok = await showConfirm('The room, its questions and all student answers will be removed. This can\'t be undone.', { title: 'Delete this room?', confirmLabel: 'Delete room', danger: true })
+    if (ok) {
       try {
         await deleteRoom(roomId)
       } catch (err) {

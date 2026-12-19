@@ -24,6 +24,7 @@ import TermsPage from './pages/TermsPage'
 import TermsGate from './components/TermsGate'
 import ResearchNoticeGate from './components/ResearchNoticeGate'
 import ResearchOptOutDialog from './components/ResearchOptOutDialog'
+import AppDialog from './components/AppDialog'
 import { isTokenExpired } from './lib/jwt.js'
 
 function App() {
@@ -79,6 +80,7 @@ function App() {
       <ResearchNoticeGate />
       {/* Research opt-out dialog, opened from the sidebar button above the profile card. */}
       <ResearchOptOutDialog />
+      <AppDialog />
       <Routes>
         <Route path="/" element={<AuthPage />} />
         <Route path="/auth/callback" element={<AuthCallback />} />

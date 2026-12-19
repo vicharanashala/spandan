@@ -9,6 +9,7 @@ import { SectionLabel } from '../components/InsightUI'
 import { API_URL } from '../config.js'
 import { Clapperboard, Download, History as HistoryIcon, Mic, MonitorSpeaker, Search as SearchIcon } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { showAlert } from '../lib/appDialog'
 
 function RoomHistoryPage() {
   const navigate = useNavigate()
@@ -37,7 +38,7 @@ function RoomHistoryPage() {
       document.body.appendChild(a); a.click(); a.remove()
       URL.revokeObjectURL(url)
     } catch (e) {
-      alert('Could not download the results CSV. Please try again.')
+      showAlert('Could not download the results CSV. Please try again.', { title: 'Download failed' })
     } finally {
       setDownloadingId(null)
     }

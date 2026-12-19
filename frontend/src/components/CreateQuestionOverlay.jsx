@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { PenLine, Timer, X, Check, Rocket } from 'lucide-react'
 import { Ico } from './icons'
+import { showAlert } from '../lib/appDialog'
 
 function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' }) {
   const [questionType, setQuestionType] = useState(defaultType)
@@ -89,13 +90,13 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
 
   const handleLaunch = () => {
     if (!question.trim()) {
-      alert('Please enter a question')
+      showAlert('Type the question before launching it.', { title: 'Question is empty', tone: 'warning' })
       return
     }
 
     const filledOptions = options.filter(o => o.text.trim())
     if (filledOptions.length < 2) {
-      alert('Please enter at least 2 options')
+      showAlert('Add at least 2 answer options before launching.', { title: 'Not enough options', tone: 'warning' })
       return
     }
 

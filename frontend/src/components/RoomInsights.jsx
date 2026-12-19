@@ -5,6 +5,7 @@ import { RT_BUCKET_LABELS, scoreTicks, rtTicks, formatDuration } from '../lib/in
 import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, SectionNav, cardStyle, QPill, QuestionBox } from './InsightUI'
 import { ChartColumn, Check, CircleCheck, Clock as ClockIcon, Download, FileText, Funnel as FunnelIcon, Hand, Hourglass, MessageSquare, Mic, Mountain, PartyPopper, Puzzle, Search, Target, Timer, Users, Zap } from 'lucide-react'
 import { Ico } from './icons'
+import { showAlert } from '../lib/appDialog'
 
 const card = cardStyle
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -47,7 +48,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
   const exportNow = () => {
     const base = safeFilename(`${room.name}_${room.code}_questions${dlKey ? '' : '_student_copy'}`)
     if (dlFormat === 'csv') downloadText(base + '.csv', questionsToCsv(insights, { answerKey: dlKey }), 'text/csv')
-    else if (!openPrintWindow(questionsToPrintHtml(insights, { answerKey: dlKey }))) window.alert('Your browser blocked the print window. Allow pop-ups for this site and try again.')
+    else if (!openPrintWindow(questionsToPrintHtml(insights, { answerKey: dlKey }))) showAlert('Your browser blocked the print window. Allow pop-ups for this site and try again.', { title: 'Print window blocked', tone: 'warning' })
     setDl(false)
   }
 

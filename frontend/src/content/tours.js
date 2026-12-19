@@ -20,7 +20,7 @@ export const TOURS = {
     ],
   },
   'create-room': {
-    role: 'teacher', path: /^\/teacher\/create-room\/?$/,
+    role: 'teacher', path: /^\/teacher\/create-room\/?$/, autoStart: false, // from Help only
     steps: [
       { target: 'room-name', title: 'Name the room', body: 'Your lecture topic works well. Students see this name when they join.' },
       { target: 'room-mode', title: 'Pick the content source',
@@ -62,7 +62,7 @@ export const TOURS = {
     ],
   },
   results: {
-    role: 'teacher', path: /^\/teacher\/room\/[^/]+\/results\/?$/,
+    role: 'teacher', path: /^\/teacher\/room\/[^/]+\/results\/?$/, autoStart: false, // from Help only
     steps: [
       { target: 'results-stats', title: 'The session at a glance', body: 'Students, questions and responses, participation, the class correct rate, the median response time, the score spread and the session length.' },
       { target: 'results-download', title: 'Take the questions with you', body: 'Download every question with its options as a PDF or CSV — as an answer key with explanations, or as a student copy without answers. Responses CSV exports every answer.' },

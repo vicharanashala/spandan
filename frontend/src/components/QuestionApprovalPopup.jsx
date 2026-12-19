@@ -38,6 +38,15 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
     onClose()
   }
 
+  // Escape: while editing it only leaves edit mode (the edit is kept); otherwise it closes, like the X.
+  const escapeRef = useRef(null)
+  escapeRef.current = () => { if (isEditing) setIsEditing(false); else handleClose() }
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') escapeRef.current?.() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   // Leave edit mode whenever we move to a different question.
   useEffect(() => { setIsEditing(false) }, [currentIndex])
 
@@ -135,19 +144,23 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
       <div style={{
         background: 'var(--bg-card)',
         borderRadius: '20px',
-        padding: '24px',
         width: '680px',
+        maxWidth: '92vw',
         maxHeight: '85vh',
-        overflow: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         boxShadow: '0 25px 80px rgba(0,0,0,0.4)',
         border: '1px solid var(--border-color)'
       }}>
-        {/* Header */}
+        {/* Header (fixed; only the question scrolls) */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px'
+          flexShrink: 0,
+          padding: '24px 24px 16px',
+          borderBottom: '1px solid var(--border-color)'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
             <div>
@@ -196,6 +209,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
           </div>
         </div>
 
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
         {/* Question Navigation Pills */}
         <QuestionNavPills
           questions={pendingQuestions}
@@ -304,7 +318,10 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
         </div>
         )}
 
-        {/* Action Buttons */}
+        </div>
+
+        {/* Action Buttons + progress (fixed at the bottom so they never scroll out of view) */}
+        <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
         <div style={{ display: 'flex', gap: '12px' }}>
           {currentStatus ? (
             hasNext ? (
@@ -410,6 +427,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
             background: 'linear-gradient(90deg, var(--accent), #10b981)',
             transition: 'width 0.3s ease'
           }} />
+        </div>
         </div>
       </div>
     </div>
