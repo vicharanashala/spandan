@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { getAIProviders } from '../services/questionService'
 import { Settings, X } from 'lucide-react'
 import { Ico } from './icons'
+import { typeLabel } from '../content/questionTypes'
 
 const DIFFICULTY_LEVELS = ['easy', 'medium', 'hard']
 // Segment Time is a free whole-minute input, 1–15 min (was a fixed 1/2/3/5/10/15/20/30 button list).
@@ -321,7 +322,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             {['MCQ', 'TF', 'MSQ'].map(type => (
               <div key={type} style={{ flex: 1 }}>
                 <p style={{ margin: '0 0 4px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  {type}
+                  {typeLabel(type)}
                 </p>
                 <input
                   type="number"

@@ -165,7 +165,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
                 transition: 'all 0.2s ease'
               }}
             >
-              <Ico as={Check} /> True/False Only
+              <Ico as={Check} /> True or false only
             </button>
             <button
               onClick={() => setMode('MIXED')}
@@ -182,7 +182,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
                 transition: 'all 0.2s ease'
               }}
             >
-              <Ico as={ListChecks} /> Mixed (MCQ + TF + MSQ)
+              <Ico as={ListChecks} /> Mixed (all three types)
             </button>
           </div>
         </div>

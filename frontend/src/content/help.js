@@ -91,7 +91,7 @@ export const HELP_SECTIONS = [
       'Segment Time — how long each lecture/video segment runs before questions are generated from it (any whole number of minutes from 1 to 15; default 2). Shorter segments = more frequent polls.',
       'Questions / Segment — how many questions to generate each segment (1 to 10; default 2).',
       'Difficulty Level — easy, medium, or hard (default medium).',
-      'Question Type Mix — the percentage split across MCQ (one correct answer), True/False, and MSQ (multiple correct answers); applied when generating 4+ questions. The three must add up to 100% (default: 100% True/False).',
+      'Question Type Distribution — the percentage split across One correct answer, True or false, and More than one correct; applied when generating 4+ questions. The three must add up to 100% (default: 100% True or false).',
       'Time to Answer (TTA) — seconds students get per poll (0 to 300; default 30).',
       'Points per Question — maximum points for a correct answer (1 to 500; default 100). Faster correct answers earn more.',
       'Question Generator — the AI engine used to write questions (a default is preselected).',
@@ -134,7 +134,7 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Use Paste & Generate to create questions from text you already have — lecture notes, a textbook passage, an article — without lecturing live.',
-      'Paste the content (at least 50 characters) and choose a Question Mode: True/False Only, or Mixed (MCQ + TF + MSQ).',
+      'Paste the content (at least 50 characters) and choose a Question Mode: True or false only, or Mixed (all three types).',
       'Your room settings (difficulty, points, TTA, count) are applied automatically. Click Generate Questions.',
       'A chime rings when the batch is ready (students hear theirs too); review each question just like the live flow — Reject, or Launch to Class, then Next Question.',
     ],
@@ -144,7 +144,7 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Use Create Q when you want full control and no AI — you write the question yourself. (No chime for this one; it is your own typing.)',
-      'Pick a Question Type: Single Answer (MCQ), True/False, or Multi Answer (MSQ).',
+      'Pick a Question Type: One correct answer, True or false, or More than one correct.',
       'Type the question, add the options with + Add Option, mark the correct one(s), set Time to Answer and Points.',
       'Click Launch Question to send it straight to students with the answer timer.',
     ],
@@ -224,7 +224,7 @@ export const HELP_SECTIONS = [
     body: [
       'When the teacher\'s questions are ready, a five-second chime rings so you know it is question time (once per segment). If your browser blocked the sound, tap "Enable sound" once; the bell button next to Leave mutes it on this device.',
       'When the teacher launches a poll, the question takes over your screen with a large countdown (the teacher\'s Time to Answer).',
-      'Pick your answer: MCQ and True/False want one choice; MSQ (multiple-select) wants every correct option — select all that apply. It locks in and Answer Submitted appears.',
+      'Pick your answer: One answer and True/False questions want one choice; Several answers questions want every correct option — select all that apply. It locks in and Answer Submitted appears.',
       'Answer before the timer runs out — points reward both correctness and speed. Between questions you see Waiting for Next Question with your Past Questions and the Leaderboard.',
     ],
   },

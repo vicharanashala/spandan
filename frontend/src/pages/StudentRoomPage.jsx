@@ -14,6 +14,7 @@ import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
 import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, MonitorSpeaker, TriangleAlert, Trophy, X } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { typeShort } from '../content/questionTypes'
 
 // Spread the ~N students' navigation to the results page over this window (ms). When a big room
 // ends, all students receive room:ended at once; without a spread they'd all hit the results
@@ -828,7 +829,7 @@ function StudentRoomPage() {
                               fontSize: '12px',
                               fontWeight: '600'
                             }}>
-                              {q.type}
+                              {typeShort(q.type)}
                             </span>
                             <span style={{
                               padding: '2px 10px',

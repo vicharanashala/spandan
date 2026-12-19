@@ -6,6 +6,7 @@ import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, SectionNa
 import { ChartColumn, Check, CircleCheck, Clock as ClockIcon, Download, FileText, Funnel as FunnelIcon, Hand, Hourglass, MessageSquare, Mic, Mountain, PartyPopper, Puzzle, Search, Target, Timer, Users, Zap } from 'lucide-react'
 import { Ico } from './icons'
 import { showAlert } from '../lib/appDialog'
+import { typeShort } from '../content/questionTypes'
 
 const card = cardStyle
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -189,7 +190,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
                     <React.Fragment key={q.id}>
                       <tr onClick={() => setOpen(isOpen ? null : q.id)} aria-expanded={isOpen} style={{ cursor: 'pointer', background: isOpen ? 'var(--nav-hover)' : 'transparent' }}>
                         <td style={isMobile ? tdM : td}><QPill n={q.n} open={isOpen} compact={isMobile} /></td>
-                        {!isMobile && <td style={td}>{q.type}</td>}
+                        {!isMobile && <td style={td}>{typeShort(q.type)}</td>}
                         <td style={isMobile ? tdM : td}>{q.responses}{isTeacher && q.noAnswer ? <span style={sm}> (+{q.noAnswer}{isMobile ? '' : ' silent'})</span> : null}</td>
                         <td style={isMobile ? tdM : td}><span style={{ color: textTone(band.color), fontWeight: 700 }}>{q.correctRate ?? '—'}{q.correctRate !== null ? '%' : ''}</span>{!isMobile && <span style={sm}> {q.correctRate !== null ? band.label : ''}</span>}</td>
                         {!isMobile && <td style={td}>{q.difficulty ?? '—'}</td>}
@@ -200,7 +201,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
                       </tr>
                       {isOpen && (
                         <tr><td colSpan={isMobile ? 5 : 8} style={{ ...td, whiteSpace: 'normal', background: 'var(--bg-primary)' }}>
-                          <QuestionBox n={q.n} type={q.type} text={q.text}>
+                          <QuestionBox n={q.n} type={typeShort(q.type)} text={q.text}>
                             {isMobile && <div style={{ ...sm, marginTop: 6 }}>{q.correctRate !== null ? `${band.label} · ` : ''}difficulty {q.difficulty ?? '—'}{isTeacher && q.noAnswer ? ` · ${q.noAnswer} joined but did not answer` : ''}</div>}
                             {isMobile && q.flags.length > 0 && <div style={{ marginTop: 6 }}>{q.flags.map(f => <span key={f} title={FLAG_TEXT[f]} style={chip}>{FLAG_TEXT[f].split(' (')[0]}</span>)}</div>}
                           </QuestionBox>

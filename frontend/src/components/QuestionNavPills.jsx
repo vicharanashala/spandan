@@ -1,6 +1,7 @@
 import React from 'react'
 import { Check } from 'lucide-react'
 import { Ico } from './icons'
+import { typeShort } from '../content/questionTypes'
 
 // One pill per generated question, for switching between them in an approval pop-up.
 // Launched questions carry a tick; rejected ones are struck through.
@@ -28,7 +29,7 @@ function QuestionNavPills({ questions, currentIndex, status, onSelect }) {
               cursor: 'pointer'
             }}
           >
-            {st === 'launched' && <><Ico as={Check} />{' '}</>}Q{index + 1} ({q.type})
+            {st === 'launched' && <><Ico as={Check} />{' '}</>}Q{index + 1} ({typeShort(q.type)})
           </button>
         )
       })}

@@ -13,6 +13,7 @@ import { downloadText, safeFilename } from '../lib/questionsExport'
 import { ArrowLeft, Award, ChartColumn, Check, CircleCheck, FileText, Inbox, Target, Users, X } from 'lucide-react'
 import { Ico, renderIcon } from '../components/icons'
 import { showAlert } from '../lib/appDialog'
+import { typeShort } from '../content/questionTypes'
 
 function RoomResultsPage() {
   const { roomId } = useParams()
@@ -408,7 +409,7 @@ function RoomResultsPage() {
                               fontSize: '11px',
                               fontWeight: 600
                             }}>
-                              {q.type}
+                              {typeShort(q.type)}
                             </span>
                             <span style={{
                               padding: '3px 8px',

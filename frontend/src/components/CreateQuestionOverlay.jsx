@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { PenLine, Timer, X, Check, Rocket } from 'lucide-react'
 import { Ico } from './icons'
 import { showAlert } from '../lib/appDialog'
+import { typeLabel } from '../content/questionTypes'
 
 function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' }) {
   const [questionType, setQuestionType] = useState(defaultType)
@@ -255,9 +256,7 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
                   cursor: 'pointer'
                 }}
               >
-                {type === 'MCQ' && 'Single Answer'}
-                {type === 'TF' && 'True/False'}
-                {type === 'MSQ' && 'Multi Answer'}
+                {typeLabel(type)}
               </button>
             ))}
           </div>

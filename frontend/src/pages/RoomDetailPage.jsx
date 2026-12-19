@@ -28,6 +28,7 @@ import { showAlert } from '../lib/appDialog'
 import { API_URL } from '../config.js'
 import { ArrowLeft, Check, Clapperboard, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { typeShort } from '../content/questionTypes'
 
 function RoomDetailPage() {
   const { roomId } = useParams()
@@ -2122,7 +2123,7 @@ function RoomDetailPage() {
                           background: q.type === 'MCQ' ? 'color-mix(in srgb, var(--accent) 13%, transparent)' : q.type === 'TF' ? '#10b98120' : '#8b5cf620',
                           color: q.type === 'MCQ' ? 'var(--accent)' : q.type === 'TF' ? '#10b982' : '#8b5cf6'
                         }}>
-                          {q.type}
+                          {typeShort(q.type)}
                         </span>
                         <span style={{
                           padding: '2px 8px',

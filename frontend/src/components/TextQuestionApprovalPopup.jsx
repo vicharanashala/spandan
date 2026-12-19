@@ -6,6 +6,7 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import { typeShort } from '../content/questionTypes'
 
 function TextQuestionApprovalPopup({
   questions,
@@ -295,7 +296,7 @@ function TextQuestionApprovalPopup({
                   ? '#10b981'
                   : '#8b5cf6'
             }}>
-              {currentQuestion.type}
+              {typeShort(currentQuestion.type)}
             </span>
             <span style={{
               padding: '4px 10px',

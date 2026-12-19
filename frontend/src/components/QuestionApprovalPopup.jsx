@@ -6,6 +6,7 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import { typeLabel } from '../content/questionTypes'
 
 function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose, onComplete }) {
   const [currentIndex, setCurrentIndex] = useState(0)
@@ -110,14 +111,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
   const currentStatus = status[currentIndex]
   const hasNext = nextUnhandled(currentIndex, status) !== -1
 
-  const getTypeLabel = (type) => {
-    switch (type) {
-      case 'MCQ': return 'Multiple Choice (Single Answer)'
-      case 'TF': return 'True / False'
-      case 'MSQ': return 'Multiple Select'
-      default: return type
-    }
-  }
+  const getTypeLabel = typeLabel
 
   const getTypeColor = (type) => {
     switch (type) {
