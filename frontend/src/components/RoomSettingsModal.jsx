@@ -45,6 +45,14 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
     onClose()
   }
 
+  // Escape closes without saving, the same as the X button.
+  useEffect(() => {
+    if (!isOpen) return
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isOpen, onClose])
+
   if (!isOpen) return null
 
   return (
@@ -67,10 +75,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         style={{
           background: 'var(--bg-card)',
           borderRadius: '16px',
-          padding: '24px',
           width: '480px',
+          maxWidth: 'calc(100vw - 32px)',
           maxHeight: '80vh',
-          overflow: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
           boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
           border: '1px solid var(--border-color)'
         }}
@@ -81,9 +91,9 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px',
-          paddingBottom: '16px',
-          borderBottom: '1px solid var(--border-color)'
+          padding: '20px 24px 16px',
+          borderBottom: '1px solid var(--border-color)',
+          flexShrink: 0
         }}>
           <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--text-primary)' }}>
             <Ico as={Settings} style={{ color: 'var(--accent)' }} /> Room Settings
@@ -104,6 +114,8 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           </button>
         </div>
 
+        {/* Scrolling body: the header (with X) and the Save button stay in view */}
+        <div style={{ overflowY: 'auto', padding: '20px 24px 4px', flex: 1, minHeight: 0 }}>
         {/* Segment Time */}
         <div style={{ marginBottom: '20px' }}>
           <label style={{
@@ -118,6 +130,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min={SEGMENT_MIN}
               max={SEGMENT_MAX}
               step="1"
@@ -308,6 +321,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
                 </p>
                 <input
                   type="number"
+              onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
                   value={localSettings.questionTypeMix?.[type] ??
@@ -351,6 +365,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min="0"
               max="300"
               value={localSettings.timeToAnswer || 30}
@@ -393,6 +408,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min="1"
               max="500"
               value={localSettings.points || 10}
@@ -476,6 +492,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <input
                   type="number"
+              onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
                   value={localSettings.anonymityPercent ?? 20}
@@ -548,7 +565,10 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           )}
         </div>
 
+        </div>
+
         {/* Save Button */}
+        <div style={{ padding: '16px 24px 20px', borderTop: '1px solid var(--border-color)', flexShrink: 0 }}>
         <button
           onClick={handleSave}
           style={{
@@ -565,6 +585,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         >
           Save Settings
         </button>
+        </div>
       </div>
     </div>
   )
