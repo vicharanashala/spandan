@@ -64,11 +64,12 @@ export const TOURS = {
   results: {
     role: 'teacher', path: /^\/teacher\/room\/[^/]+\/results\/?$/, autoStart: false, // from Help only
     steps: [
-      { target: 'results-stats', title: 'The session at a glance', body: 'Students, questions and responses, participation, the class correct rate, the median response time, the score spread and the session length.' },
+      { target: 'results-goover', title: 'Go over next class', body: 'The questions the class found hardest, each with the correct answer and the wrong answer most students picked.' },
+      { target: 'results-stats', title: 'The session at a glance', body: 'Students, questions and responses, participation and the class correct rate.' },
       { target: 'results-download', title: 'Take the questions with you', body: 'Download every question with its options as a PDF or CSV — as an answer key with explanations, or as a student copy without answers. Responses CSV exports every answer.' },
-      { target: 'results-timeline', title: 'How the session unfolded', body: 'One column per poll at the minute it was launched; height is how many answered, colour is the correct-rate band. Below it, the join curve shows late joiners.' },
-      { target: 'item-analysis', title: 'Question by question', body: 'Difficulty, discrimination, median time and flags for each question. Click a row for the answer distribution, the explanation and who got it wrong.' },
-      { target: 'results-heatmap', title: 'Every student, every question', body: 'One cell per student per question — correct, wrong or no answer — sorted by points. The quickest way to see who needs a word.' },
+      { target: 'item-analysis', title: 'Every question, in lecture order', body: '% correct and the most picked wrong answer for each question. Click a row for the answer distribution, the explanation and who got it wrong.' },
+      { target: 'results-heatmap', title: 'Students who may need a word', body: 'Students who got fewer than half right, and those who joined but answered nothing. Open the full grid to see every student, question by question.' },
+      { target: 'results-more', title: 'More detail', body: 'The session summary, timeline, charts and question statistics are folded here. Open them when you want the full picture.' },
     ],
   },
   admin: {

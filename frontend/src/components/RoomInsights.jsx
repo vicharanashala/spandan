@@ -2,8 +2,8 @@ import React, { useMemo, useState } from 'react'
 import { BarList, Columns, StepLine, Scatter, OptionBar, Funnel, Heatmap, Legend, COLORS, rateBand, textTone } from './InsightCharts'
 import { questionsToCsv, questionsToPrintHtml, downloadText, openPrintWindow, safeFilename } from '../lib/questionsExport'
 import { RT_BUCKET_LABELS, scoreTicks, rtTicks, formatDuration } from '../lib/insightsFormat'
-import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, SectionNav, cardStyle, QPill, QuestionBox } from './InsightUI'
-import { ChartColumn, Check, CircleCheck, Clock as ClockIcon, Download, FileText, Funnel as FunnelIcon, Hand, Hourglass, MessageSquare, Mic, Mountain, PartyPopper, Puzzle, Search, Target, Timer, Users, Zap } from 'lucide-react'
+import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, cardStyle, QPill, QuestionBox } from './InsightUI'
+import { ChartColumn, Check, ChevronDown, ChevronRight, CircleCheck, Clock as ClockIcon, Download, FileText, Funnel as FunnelIcon, Hand, Hourglass, MessageSquare, Mic, Mountain, PartyPopper, Search, Target, Timer, Users, Zap } from 'lucide-react'
 import { Ico } from './icons'
 import { showAlert } from '../lib/appDialog'
 
@@ -11,6 +11,25 @@ const card = cardStyle
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 const hint = { margin: '0 0 16px', fontSize: '13px', color: 'var(--text-secondary)' }
 const LETTERS = 'ABCDEFGHIJ'
+const GOOD_RATE = 70 // matches the green band in InsightCharts.rateBand: below this, a question is worth going over
+
+// The wrong option most students picked, or null if nobody picked a wrong option.
+export function topWrongOption(q) {
+  let best = null
+  q.options.forEach((o, i) => { if (!o.isCorrect && o.count > 0 && (!best || o.count > best.count)) best = { ...o, letter: LETTERS[i] } })
+  return best
+}
+
+// Up to two questions to go over next class: the lowest correct rates below GOOD_RATE, among questions
+// enough students answered for the rate to mean something.
+export function questionsToGoOver(questions, responders) {
+  const minN = Math.min(Math.max(3, Math.ceil((responders || 0) * 0.2)), Math.max(1, responders || 0))
+  return questions
+    .filter(q => q.correctRate !== null && q.responses >= minN && q.correctRate < GOOD_RATE)
+    .sort((a, b) => a.correctRate - b.correctRate || a.n - b.n)
+    .slice(0, 2)
+}
+
 const FLAG_TEXT = { 'too-easy': 'Too easy (≥90% correct)', hard: 'Hard (<30% correct)', 'low-discrimination': 'Low discrimination', 'dead-distractor': 'Dead distractor (an option nobody picked)' }
 
 // Teacher results-page insights. `insights` = payload of GET /responses/insights/:roomId (owner).
@@ -21,6 +40,8 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
   const [dl, setDl] = useState(false)             // download dialog
   const [dlFormat, setDlFormat] = useState('pdf')
   const [dlKey, setDlKey] = useState(true)
+  const [showGrid, setShowGrid] = useState(false) // students x questions grid, behind a button
+  const [showMore, setShowMore] = useState(false) // "More detail": summary tiles, charts and question-quality statistics
   const { totals, timeline, joinCurve, questions, scores, segments, heatmap, room } = insights
   const grid = { display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '24px', alignItems: 'start' } // start: a tall card must not stretch its neighbour
 
@@ -42,6 +63,10 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
     if (totals.questions) out.push({ icon: PartyPopper, label: 'Answered every poll', value: `${totals.answeredAll} of ${plural(totals.joined, 'student')}` })
     return out
   }, [questions, segments, totals])
+  // Students who may need a word: answered something but got fewer than half of all questions right.
+  const struggling = useMemo(() => (heatmap?.rows || []).filter(r => r.answered > 0 && r.correct < (totals.questions || 0) / 2), [heatmap, totals.questions])
+  const silent = Math.max(0, (totals.joined || 0) - (totals.responders || 0))
+  const goOver = useMemo(() => questionsToGoOver(questions, totals.responders), [questions, totals.responders])
   const correctTotal = useMemo(() => questions.reduce((a, q) => a + (q.correct || 0), 0), [questions])
   const sessionEnd = Math.max(totals.durationMin || 0, ...timeline.map(t => t.minute || 0), ...joinCurve.map(j => j.minute)) || 1
 
@@ -54,31 +79,78 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
 
   return (
     <div>
-      <HeroSummary isMobile={isMobile} title="Session summary"
-        meta={[room.createdAt ? new Date(room.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null, formatDuration(totals.durationMin), plural(totals.questions, 'poll'), plural(totals.joined, 'student')].filter(m => m && m !== '—')}
-        ring={{ value: totals.overallCorrectRate, label: 'correct', color: rateBand(totals.overallCorrectRate).color }}
-        highlights={highlights} />
-      <SectionNav isMobile={isMobile} sections={[{ id: 'res-overview', label: 'Overview' }, { id: 'res-engagement', label: 'Engagement' }, { id: 'res-questions', label: 'Questions' }, ...(heatmap && heatmap.rows.length ? [{ id: 'res-students', label: 'Students' }] : [])]} />
-
-      {/* ---- overview: the download actions + the page's ONE tile row (students = everyone who joined or answered) ---- */}
-      <SectionLabel actions={isTeacher && (
-        <div data-tour="results-download" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', width: isMobile ? '100%' : 'auto' }}>
-          <button onClick={() => setDl(true)} style={{ ...btn(), flex: isMobile ? 1 : undefined }}><Ico as={Download} /> {isMobile ? 'Questions' : 'Download questions'}</button>
-          {onExportResponses && <button onClick={onExportResponses} style={{ ...btn(), flex: isMobile ? 1 : undefined }}><Ico as={Download} /> Responses CSV</button>}
+      {/* ---- the answer first: one plain sentence, then what to go over ---- */}
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap', marginBottom: '24px' }}>
+        <div style={{ minWidth: 0 }}>
+          <p style={{ margin: 0, fontSize: isMobile ? '22px' : '26px', fontWeight: 700, lineHeight: 1.25, color: 'var(--text-primary)', letterSpacing: '-0.01em' }}>
+            {totals.responses ? `The class got ${totals.overallCorrectRate}% of answers right.` : 'No one answered a question in this class.'}
+          </p>
+          <p style={{ margin: '6px 0 0', fontSize: '15px', color: 'var(--text-secondary)' }}>
+            {[plural(totals.joined, 'student'), plural(totals.questions, 'question'), formatDuration(totals.durationMin)].filter(m => m && m !== '—').join(' · ')}
+            {totals.responses ? ` · ${goOver.length ? `${plural(goOver.length, 'question')} to go over` : 'nothing to go over'}` : ''}
+          </p>
         </div>
-      )} id="res-overview">Overview</SectionLabel>
-      <TileGrid isMobile={isMobile} cols={4}>
-        {[
-          { icon: Users, label: 'Students', value: `${totals.joined}`, sub: `${totals.responders} answered at least one`, tint: 'var(--accent)' },
-          { icon: FileText, label: 'Questions', value: `${totals.questions}`, sub: `${totals.maxPossible} points possible`, tint: '#8b5cf6' },
-          { icon: MessageSquare, label: 'Responses', value: `${totals.responses}`, sub: totals.responders ? `${Math.round(totals.responses / totals.responders * 10) / 10} per answering student` : 'no answers', tint: '#0ea5e9' },
-          { icon: Hand, label: 'Participation', value: totals.participationRate !== null ? `${totals.participationRate}%` : '—', sub: `${totals.responders} of ${totals.joined} students answered`, tint: '#14b8a6', progress: totals.participationRate },
-          { icon: CircleCheck, label: 'Class correct rate', value: totals.overallCorrectRate !== null ? `${totals.overallCorrectRate}%` : '—', sub: `${correctTotal} of ${totals.responses} answers correct`, tint: COLORS.good, tone: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined, progress: totals.overallCorrectRate, progressColor: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined },
-          { icon: Timer, label: 'Median response time', value: totals.medianResponseTime !== null ? `${totals.medianResponseTime}s` : '—', sub: 'across every answer', tint: '#f59e0b' },
-          { icon: ChartColumn, label: 'Score spread', value: totals.medianScore !== null ? `${totals.medianScore} / ${totals.meanScore}` : '—', sub: `median / mean of ${totals.maxPossible} possible`, tint: '#ec4899', progress: totals.maxPossible && totals.medianScore !== null ? (totals.medianScore / totals.maxPossible) * 100 : undefined },
-          { icon: Hourglass, label: 'Session length', value: formatDuration(totals.durationMin), sub: `${totals.questions} poll${totals.questions === 1 ? '' : 's'} launched`, tint: '#64748b' },
-        ].map(t => <StatTile key={t.label} {...t} isMobile={isMobile} />)}
-      </TileGrid>
+        {isTeacher && (
+          <div data-tour="results-download" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button onClick={() => setDl(true)} style={btn()}><Ico as={Download} /> Download questions</button>
+            {onExportResponses && <button onClick={onExportResponses} style={btn()}><Ico as={Download} /> Responses CSV</button>}
+          </div>
+        )}
+      </div>
+
+      {totals.responses > 0 && questions.length > 0 && (
+        <section data-tour="results-goover" aria-labelledby="res-goover">
+          <h2 id="res-goover" style={h2}>Go over next class</h2>
+          {goOver.length === 0 ? (
+            <div className="insight-card" style={{ ...card(isMobile), fontSize: '16px', color: 'var(--text-primary)' }}>
+              <Ico as={CircleCheck} style={{ color: CORRECT }} /> Nothing stands out: every question had {GOOD_RATE}% or more correct.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile || goOver.length === 1 ? '1fr' : '1fr 1fr', gap: '20px', marginBottom: '8px' }}>
+              {goOver.map(q => {
+                const wrong = topWrongOption(q)
+                return (
+                  <article key={q.id} className="insight-card" style={{ ...card(isMobile), marginBottom: 0, padding: isMobile ? '18px' : '24px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '6px' }}>Question {q.n} · {q.responses} answered</div>
+                        <p style={{ margin: 0, fontSize: '17px', fontWeight: 600, lineHeight: 1.45, color: 'var(--text-primary)' }}>{q.text}</p>
+                      </div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div style={{ fontSize: '32px', fontWeight: 700, lineHeight: 1, color: 'var(--text-primary)' }}>{q.correctRate}%</div>
+                        <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>correct</div>
+                      </div>
+                    </div>
+                    <ul style={{ listStyle: 'none', margin: '18px 0 0', padding: 0, display: 'grid', gap: '10px' }}>
+                      {q.options.map((o, i) => {
+                        const isWrongTop = wrong && wrong.letter === LETTERS[i]
+                        const fill = o.isCorrect ? CORRECT : isWrongTop ? 'var(--accent)' : 'var(--border-color)'
+                        return (
+                          <li key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 96px 84px', alignItems: 'center', gap: '12px', fontSize: '15px' }}>
+                            <span style={{ minWidth: 0, color: o.isCorrect ? CORRECT : 'var(--text-primary)', fontWeight: o.isCorrect || isWrongTop ? 600 : 400 }}>
+                              {LETTERS[i]}. {o.text}{o.isCorrect && <> <Ico as={Check} aria-label="correct answer" /></>}
+                              {isWrongTop && <span style={tag}>Most picked wrong</span>}
+                            </span>
+                            <span aria-hidden="true" style={{ height: '8px', borderRadius: '4px', background: 'var(--nav-hover)', overflow: 'hidden' }}>
+                              <span style={{ display: 'block', height: '100%', width: `${o.share}%`, background: fill }} />
+                            </span>
+                            <span style={{ fontSize: '14px', color: 'var(--text-secondary)', textAlign: 'right' }}>{o.count} ({o.share}%)</span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    {q.explanation && (
+                      <p style={{ margin: '18px 0 0', paddingTop: '14px', borderTop: '1px solid var(--border-color)', fontSize: '14px', lineHeight: 1.55, color: 'var(--text-secondary)' }}>
+                        <strong style={{ color: 'var(--text-primary)' }}>Explanation:</strong> {q.explanation}
+                      </p>
+                    )}
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {dl && (
         <div role="dialog" aria-modal="true" aria-label="Download questions" style={{ position: 'fixed', inset: 0, zIndex: 8000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -102,7 +174,121 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
         </div>
       )}
 
-      <SectionLabel id="res-engagement">Engagement</SectionLabel>
+      {/* ---- every question in lecture order (collapsible per question) ---- */}
+      <h2 id="res-questions" style={h2}>Every question, in lecture order</h2>
+      <div data-tour="item-analysis" className="insight-card" style={card(isMobile)}>
+        <p style={{ ...hint, marginTop: 0 }}>Click a question for the full answer breakdown{isTeacher ? ', the explanation and who got it wrong' : ' and the explanation'}.</p>
+        {questions.length === 0 ? <p style={hint}>No questions were asked in this room.</p> : (
+          <div className="thin-scroll" style={{ overflowX: 'auto' }}>
+            <table style={tbl}>
+              {/* The question text lives inside each question's expanded row (click Qn); the rows stay one
+                  line of numbers. Phones: fewer columns — type, difficulty and flags move into the expanded row. */}
+              <thead><tr>{(isMobile ? ['#', 'Correct', 'Most picked wrong'] : ['#', 'Question', 'Answered', 'Correct', 'Most picked wrong answer']).map(h => <th key={h} style={isMobile ? thM : th}>{h}</th>)}</tr></thead>
+              <tbody>
+                {(showAll ? questions : questions.slice(0, 10)).map(q => {
+                  const isOpen = open === q.id
+                  const wrong = topWrongOption(q)
+                  return (
+                    <React.Fragment key={q.id}>
+                      <tr onClick={() => setOpen(isOpen ? null : q.id)} aria-expanded={isOpen} style={{ cursor: 'pointer', background: isOpen ? 'var(--nav-hover)' : 'transparent' }}>
+                        <td style={isMobile ? tdM : td}><QPill n={q.n} open={isOpen} compact={isMobile} /></td>
+                        {!isMobile && <td style={{ ...td, whiteSpace: 'normal', minWidth: 220, maxWidth: 420 }}>{q.text.length > 90 ? q.text.slice(0, 90) + '…' : q.text}</td>}
+                        {!isMobile && <td style={td}>{q.responses}</td>}
+                        <td style={isMobile ? tdM : td}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ fontWeight: 700, minWidth: '38px' }}>{q.correctRate ?? '—'}{q.correctRate !== null ? '%' : ''}</span>
+                            {!isMobile && <span aria-hidden="true" style={{ width: '72px', height: '6px', borderRadius: '3px', background: 'var(--nav-hover)', overflow: 'hidden' }}><span style={{ display: 'block', height: '100%', width: `${q.correctRate ?? 0}%`, background: 'var(--accent)' }} /></span>}
+                          </span>
+                        </td>
+                        <td style={{ ...(isMobile ? tdM : td), whiteSpace: 'normal' }}>{wrong ? <>{wrong.letter}. {wrong.text.length > 40 ? wrong.text.slice(0, 40) + '…' : wrong.text} <span style={sm}>({wrong.share}%)</span></> : <span style={sm}>—</span>}</td>
+                      </tr>
+                      {isOpen && (
+                        <tr><td colSpan={isMobile ? 3 : 5} style={{ ...td, whiteSpace: 'normal', background: 'var(--bg-primary)' }}>
+                          <QuestionBox n={q.n} type={q.type} text={q.text}>
+                            <div style={{ ...sm, marginTop: 6 }}>Question quality: difficulty {q.difficulty ?? '—'} · discrimination {q.discrimination ?? '—'} · median time {q.medianResponseTime !== null ? `${q.medianResponseTime}s` : '—'}{isTeacher && q.noAnswer ? ` · ${q.noAnswer} joined but did not answer` : ''}</div>
+                            {q.flags.length > 0 && <div style={{ marginTop: 6 }}>{q.flags.map(f => <span key={f} title={FLAG_TEXT[f]} style={chip}>{FLAG_TEXT[f].split(' (')[0]}</span>)}</div>}
+                          </QuestionBox>
+                          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '2fr 1fr', gap: '18px' }}>
+                            <div>
+                              <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Answer distribution</div>
+                              <OptionBar options={q.options} total={q.responses} />
+                              <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
+                                {q.options.map((o, i) => <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400 }}>{LETTERS[i]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''} <span style={sm}>— {o.count} ({o.share}%){!o.isCorrect && o.distractorShare !== null ? `, ${o.distractorShare}% of wrong picks` : ''}</span></li>)}
+                              </ol>
+                              {q.explanation && <div style={{ marginTop: '10px', fontSize: '13px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '8px 10px' }}><strong>Explanation:</strong> {q.explanation}</div>}
+                            </div>
+                            <div>
+                              <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Response time</div>
+                              <Columns points={q.rtBuckets.map((c, i) => ({ x: i + 0.5, y: c, label: RT_BUCKET_LABELS[i] }))} xMax={q.rtBuckets.length} xTicks={rtTicks()} barWidth={34} height={120} tipFor={(p) => [p.label, `${p.y} student${p.y === 1 ? '' : 's'}`]} />
+                              <div style={sm}>seconds to answer</div>
+                              {isTeacher && q.wrongStudents && q.wrongStudents.length > 0 && (
+                                <div style={{ marginTop: '10px', fontSize: '13px' }}><strong>Got it wrong ({q.wrongStudents.length}):</strong> {q.wrongStudents.map(w => w.name).join(', ')}</div>
+                              )}
+                            </div>
+                          </div>
+                        </td></tr>
+                      )}
+                    </React.Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+            {questions.length > 10 && <button onClick={() => setShowAll(v => !v)} style={{ ...btn(), marginTop: '10px' }}>{showAll ? 'Show first 10' : `Show all ${questions.length} questions`}</button>}
+          </div>
+        )}
+      </div>
+
+      {/* ---- students who may need a word (teacher); the full grid behind a button ---- */}
+      {isTeacher && heatmap && heatmap.rows.length > 0 && (
+        <>
+          <h2 id="res-students" style={h2}>Students who may need a word</h2>
+          <div data-tour="results-heatmap" className="insight-card" style={card(isMobile)}>
+            {insights.anonymity && (
+              <p style={{ ...hint, marginTop: 0 }}>This session's leaderboard is anonymous, so names are hidden here too{insights.anonymity.percent > 0 ? `, except the lowest-scoring ${insights.anonymity.percent}% (as on your leaderboard)` : ''}.</p>
+            )}
+            <p style={{ margin: 0, fontSize: '15px', lineHeight: 1.6, color: 'var(--text-primary)' }}>
+              {struggling.length
+                ? <><strong>{plural(struggling.length, 'student')} got fewer than half right:</strong> {struggling.map(r => r.name).join(', ')}.</>
+                : 'Every student who answered got at least half right.'}
+            </p>
+            {silent > 0 && <p style={{ margin: '6px 0 0', fontSize: '15px', color: 'var(--text-primary)' }}>{plural(silent, 'student')} joined but answered nothing.</p>}
+            <button onClick={() => setShowGrid(v => !v)} aria-expanded={showGrid} style={{ ...btn(), marginTop: '16px' }}>
+              <Ico as={showGrid ? ChevronDown : ChevronRight} /> {showGrid ? 'Hide' : 'Show'} every student, question by question
+            </button>
+            {showGrid && (
+              <div style={{ marginTop: '16px' }}>
+                <Legend items={[{ color: COLORS.good, label: 'correct' }, { color: COLORS.critical, label: 'wrong' }, { color: COLORS.grid, label: 'no answer' }]} />
+                <div style={{ marginTop: '10px' }}><Heatmap rows={heatmap.rows} questionCount={heatmap.questionIds.length} compact={isMobile} /></div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* ---- more detail: the session summary, tiles, charts and question-quality statistics, folded by default ---- */}
+      <h2 id="res-more" style={h2}>More detail</h2>
+      <button data-tour="results-more" onClick={() => setShowMore(v => !v)} aria-expanded={showMore} style={{ ...btn(), marginBottom: '20px' }}>
+        <Ico as={showMore ? ChevronDown : ChevronRight} /> {showMore ? 'Hide the detail' : 'Show the session summary, timeline, charts and question statistics'}
+      </button>
+      {showMore && (
+        <div>
+          <HeroSummary isMobile={isMobile} title="Session summary"
+            meta={[room.createdAt ? new Date(room.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null, formatDuration(totals.durationMin), plural(totals.questions, 'poll'), plural(totals.joined, 'student')].filter(m => m && m !== '—')}
+            ring={{ value: totals.overallCorrectRate, label: 'correct', color: rateBand(totals.overallCorrectRate).color }}
+            highlights={highlights} />
+          <TileGrid isMobile={isMobile} cols={4}>
+        {[
+          { icon: Users, label: 'Students', value: `${totals.joined}`, sub: `${totals.responders} answered at least one`, tint: 'var(--accent)' },
+          { icon: FileText, label: 'Questions', value: `${totals.questions}`, sub: `${totals.maxPossible} points possible`, tint: '#8b5cf6' },
+          { icon: MessageSquare, label: 'Responses', value: `${totals.responses}`, sub: totals.responders ? `${Math.round(totals.responses / totals.responders * 10) / 10} per answering student` : 'no answers', tint: '#0ea5e9' },
+          { icon: Hand, label: 'Participation', value: totals.participationRate !== null ? `${totals.participationRate}%` : '—', sub: `${totals.responders} of ${totals.joined} students answered`, tint: '#14b8a6', progress: totals.participationRate },
+          { icon: CircleCheck, label: 'Class correct rate', value: totals.overallCorrectRate !== null ? `${totals.overallCorrectRate}%` : '—', sub: `${correctTotal} of ${totals.responses} answers correct`, tint: COLORS.good, tone: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined, progress: totals.overallCorrectRate, progressColor: totals.overallCorrectRate !== null ? rateBand(totals.overallCorrectRate).color : undefined },
+          { icon: Timer, label: 'Median response time', value: totals.medianResponseTime !== null ? `${totals.medianResponseTime}s` : '—', sub: 'across every answer', tint: '#f59e0b' },
+          { icon: ChartColumn, label: 'Score spread', value: totals.medianScore !== null ? `${totals.medianScore} / ${totals.meanScore}` : '—', sub: `median / mean of ${totals.maxPossible} possible`, tint: '#ec4899', progress: totals.maxPossible && totals.medianScore !== null ? (totals.medianScore / totals.maxPossible) * 100 : undefined },
+          { icon: Hourglass, label: 'Session length', value: formatDuration(totals.durationMin), sub: `${totals.questions} poll${totals.questions === 1 ? '' : 's'} launched`, tint: '#64748b' },
+        ].map(t => <StatTile key={t.label} {...t} isMobile={isMobile} />)}
+          </TileGrid>
+      <SectionLabel>Engagement</SectionLabel>
       {/* ---- timeline + joins ---- */}
       <div data-tour="results-timeline" className="insight-card" style={card(isMobile)}>
         <SectionHeader icon={ClockIcon} tint="var(--accent)" title="Session timeline" hint={<>Each column is a poll; polls launched together sit side by side at the minute they went out. Height = how many students answered. Colour = correct-rate band.</>} />
@@ -140,7 +326,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
         </div>
       </div>
 
-      <SectionLabel id="res-questions">Questions</SectionLabel>
+      <SectionLabel>Questions</SectionLabel>
       {/* ---- difficulty: correct rate bars + speed vs accuracy ---- */}
       <div style={grid}>
         <div className="insight-card" style={card(isMobile)}>
@@ -172,78 +358,20 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
         </div>
       )}
 
-      {/* ---- item analysis (collapsible per question) ---- */}
-      <div data-tour="item-analysis" className="insight-card" style={card(isMobile)}>
-        <SectionHeader icon={Search} tint="#0ea5e9" title="Question-wise analysis" hint={<>Difficulty = share correct. Discrimination = did students who got it right score higher overall (point-biserial; above 0.3 is good, below 0.2 is weak). Click a question number to see the question, the answer distribution{isTeacher ? ', the explanation and who got it wrong' : ' and the explanation'}.</>} />
-        {questions.length === 0 ? <p style={hint}>No questions were asked in this room.</p> : (
-          <div className="thin-scroll" style={{ overflowX: 'auto' }}>
-            <table style={tbl}>
-              {/* The question text lives inside each question's expanded row (click Qn); the rows stay one
-                  line of numbers. Phones: fewer columns — type, difficulty and flags move into the expanded row. */}
-              <thead><tr>{(isMobile ? ['#', 'Answered', 'Correct', 'Time', 'Discrim.'] : ['#', 'Type', 'Answered', 'Correct', 'Difficulty', 'Discrim.', 'Median time', 'Flags']).map(h => <th key={h} style={isMobile ? thM : th}>{h}</th>)}</tr></thead>
-              <tbody>
-                {(showAll ? questions : questions.slice(0, 10)).map(q => {
-                  const isOpen = open === q.id
-                  const band = rateBand(q.correctRate)
-                  return (
-                    <React.Fragment key={q.id}>
-                      <tr onClick={() => setOpen(isOpen ? null : q.id)} aria-expanded={isOpen} style={{ cursor: 'pointer', background: isOpen ? 'var(--nav-hover)' : 'transparent' }}>
-                        <td style={isMobile ? tdM : td}><QPill n={q.n} open={isOpen} compact={isMobile} /></td>
-                        {!isMobile && <td style={td}>{q.type}</td>}
-                        <td style={isMobile ? tdM : td}>{q.responses}{isTeacher && q.noAnswer ? <span style={sm}> (+{q.noAnswer}{isMobile ? '' : ' silent'})</span> : null}</td>
-                        <td style={isMobile ? tdM : td}><span style={{ color: textTone(band.color), fontWeight: 700 }}>{q.correctRate ?? '—'}{q.correctRate !== null ? '%' : ''}</span>{!isMobile && <span style={sm}> {q.correctRate !== null ? band.label : ''}</span>}</td>
-                        {!isMobile && <td style={td}>{q.difficulty ?? '—'}</td>}
-                        {isMobile ? <td style={tdM}>{q.medianResponseTime !== null ? `${q.medianResponseTime}s` : '—'}</td> : null}
-                        <td style={isMobile ? tdM : td}>{q.discrimination ?? '—'}</td>
-                        {!isMobile && <td style={td}>{q.medianResponseTime !== null ? `${q.medianResponseTime}s` : '—'}</td>}
-                        {!isMobile && <td style={td}>{q.flags.map(f => <span key={f} title={FLAG_TEXT[f]} style={chip}>{FLAG_TEXT[f].split(' (')[0]}</span>)}</td>}
-                      </tr>
-                      {isOpen && (
-                        <tr><td colSpan={isMobile ? 5 : 8} style={{ ...td, whiteSpace: 'normal', background: 'var(--bg-primary)' }}>
-                          <QuestionBox n={q.n} type={q.type} text={q.text}>
-                            {isMobile && <div style={{ ...sm, marginTop: 6 }}>{q.correctRate !== null ? `${band.label} · ` : ''}difficulty {q.difficulty ?? '—'}{isTeacher && q.noAnswer ? ` · ${q.noAnswer} joined but did not answer` : ''}</div>}
-                            {isMobile && q.flags.length > 0 && <div style={{ marginTop: 6 }}>{q.flags.map(f => <span key={f} title={FLAG_TEXT[f]} style={chip}>{FLAG_TEXT[f].split(' (')[0]}</span>)}</div>}
-                          </QuestionBox>
-                          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '2fr 1fr', gap: '18px' }}>
-                            <div>
-                              <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Answer distribution</div>
-                              <OptionBar options={q.options} total={q.responses} />
-                              <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
-                                {q.options.map((o, i) => <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400 }}>{LETTERS[i]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''} <span style={sm}>— {o.count} ({o.share}%){!o.isCorrect && o.distractorShare !== null ? `, ${o.distractorShare}% of wrong picks` : ''}</span></li>)}
-                              </ol>
-                              {q.explanation && <div style={{ marginTop: '10px', fontSize: '13px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '8px 10px' }}><strong>Explanation:</strong> {q.explanation}</div>}
-                            </div>
-                            <div>
-                              <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Response time</div>
-                              <Columns points={q.rtBuckets.map((c, i) => ({ x: i + 0.5, y: c, label: RT_BUCKET_LABELS[i] }))} xMax={q.rtBuckets.length} xTicks={rtTicks()} barWidth={34} height={120} tipFor={(p) => [p.label, `${p.y} student${p.y === 1 ? '' : 's'}`]} />
-                              <div style={sm}>seconds to answer</div>
-                              {isTeacher && q.wrongStudents && q.wrongStudents.length > 0 && (
-                                <div style={{ marginTop: '10px', fontSize: '13px' }}><strong>Got it wrong ({q.wrongStudents.length}):</strong> {q.wrongStudents.map(w => w.name).join(', ')}</div>
-                              )}
-                            </div>
-                          </div>
-                        </td></tr>
-                      )}
-                    </React.Fragment>
-                  )
-                })}
-              </tbody>
-            </table>
-            {questions.length > 10 && <button onClick={() => setShowAll(v => !v)} style={{ ...btn(), marginTop: '10px' }}>{showAll ? 'Show first 10' : `Show all ${questions.length} questions`}</button>}
+          <div className="insight-card" style={card(isMobile)}>
+            <SectionHeader icon={Search} tint="#0ea5e9" title="Question statistics" hint={<>Difficulty = share correct. Discrimination = did students who got it right score higher overall (point-biserial; above 0.3 is good, below 0.2 is weak). Flags mark questions worth a second look.</>} />
+            <div className="thin-scroll" style={{ overflowX: 'auto' }}>
+              <table style={tbl}>
+                <thead><tr>{['#', 'Type', 'Difficulty', 'Discrim.', 'Median time', 'Flags'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+                <tbody>{questions.map(q => (
+                  <tr key={q.id}>
+                    <td style={td}>Q{q.n}</td><td style={td}>{q.type}</td><td style={td}>{q.difficulty ?? '—'}</td><td style={td}>{q.discrimination ?? '—'}</td>
+                    <td style={td}>{q.medianResponseTime !== null ? `${q.medianResponseTime}s` : '—'}</td>
+                    <td style={td}>{q.flags.map(f => <span key={f} title={FLAG_TEXT[f]} style={chip}>{FLAG_TEXT[f].split(' (')[0]}</span>)}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
           </div>
-        )}
-      </div>
-
-      {/* ---- heatmap (teacher) ---- */}
-      {isTeacher && heatmap && heatmap.rows.length > 0 && <SectionLabel id="res-students">Students</SectionLabel>}
-      {isTeacher && heatmap && heatmap.rows.length > 0 && (
-        <div data-tour="results-heatmap" className="insight-card" style={card(isMobile)}>
-          <SectionHeader icon={Puzzle} tint="var(--accent)" title="Students × questions" hint={<>Each cell is one student's result on one question. Sorted by total points. The CSV export has the full table.</>} />
-          {insights.anonymity && (
-            <p style={{ ...hint, marginTop: '-8px' }}>This session's leaderboard is anonymous, so names are hidden here too{insights.anonymity.percent > 0 ? `, except the lowest-scoring ${insights.anonymity.percent}% (as on your leaderboard)` : ''}.</p>
-          )}
-          <Legend items={[{ color: COLORS.good, label: 'correct' }, { color: COLORS.critical, label: 'wrong' }, { color: COLORS.grid, label: 'no answer' }]} />
-          <div style={{ marginTop: '10px' }}><Heatmap rows={heatmap.rows} questionCount={heatmap.questionIds.length} compact={isMobile} /></div>
         </div>
       )}
 
@@ -252,6 +380,9 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
   )
 }
 
+const CORRECT = '#15803d' // green carries one meaning on this page: the correct answer
+const h2 = { margin: '36px 0 14px', fontSize: '19px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.005em' }
+const tag = { display: 'inline-block', marginLeft: '8px', padding: '1px 8px', borderRadius: '999px', fontSize: '12px', fontWeight: 600, color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 10%, transparent)', verticalAlign: '1px', whiteSpace: 'nowrap' }
 const btn = (primary) => ({ padding: '9px 14px', borderRadius: '8px', border: '1px solid var(--border-color)', background: primary ? 'var(--accent-solid)' : 'var(--nav-hover)', color: primary ? '#fff' : 'var(--text-primary)', fontSize: '13px', fontWeight: 600, cursor: 'pointer' })
 const tbl = { width: '100%', borderCollapse: 'collapse', fontSize: '13px', color: 'var(--text-primary)' }
 const th = { textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--border-color)', fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600, whiteSpace: 'nowrap' }

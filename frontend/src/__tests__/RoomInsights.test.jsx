@@ -30,9 +30,51 @@ const student = { ...teacher, role: 'student', heatmap: undefined, questions: te
 beforeEach(() => jest.clearAllMocks())
 
 describe('RoomInsights (teacher)', () => {
-  it('renders every section, tiles and the download buttons', () => {
+  it('opens with what to go over: the weak question, its correct answer and the most picked wrong answer', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    const card = document.querySelector('[data-tour="results-goover"]')
+    expect(within(card).getByText('30%')).toBeInTheDocument()            // Q2 is below 70%
+    expect(within(card).getByText('Question 2')).toBeInTheDocument()
+    expect(within(card).getByText(/B\. B/)).toBeInTheDocument()            // correct answer
+    expect(within(card).getByText(/A\. A/)).toBeInTheDocument()            // most picked wrong (4 of 10)
+    expect(within(card).queryByText('Question 1')).toBeNull()            // Q1 is at 70%: not listed
+  })
+
+  it('opens with one plain sentence about the class', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    expect(screen.getByText('The class got 70% of answers right.')).toBeInTheDocument()
+    expect(screen.getByText(/1 question to go over/)).toBeInTheDocument()
+  })
+
+  it('names the students who got fewer than half right; the full grid is behind a button', () => {
+    const rows = [teacher.heatmap.rows[0], { ...teacher.heatmap.rows[1], correct: 0, cells: ['w', 'w'] }]
+    render(<RoomInsights insights={{ ...teacher, heatmap: { ...teacher.heatmap, rows } }} isTeacher isMobile={false} />)
+    expect(screen.getByText(/1 student got fewer than half right:/)).toBeInTheDocument()
+    expect(screen.getByText(/Student 9/)).toBeInTheDocument()
+    expect(screen.getByText('1 student joined but answered nothing.')).toBeInTheDocument()
+    expect(screen.queryByText('190 pts')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Show every student/ }))
+    expect(screen.getByText('190 pts')).toBeInTheDocument()
+  })
+
+  it('says so when every question went well', () => {
+    const allGood = { ...teacher, questions: [teacher.questions[0]] }
+    render(<RoomInsights insights={allGood} isTeacher isMobile={false} />)
+    expect(screen.getByText(/Nothing stands out/)).toBeInTheDocument()
+  })
+
+  it('folds the summary, charts and statistics under More detail', () => {
     render(<RoomInsights insights={teacher} isTeacher isMobile={false} onExportResponses={() => {}} />)
-    for (const t of ['Session timeline', 'Participation funnel', 'Score distribution', 'Correct rate per question', 'Speed vs accuracy', 'By lecture segment', 'Question-wise analysis', 'Students × questions']) {
+    expect(screen.queryByRole('heading', { name: 'Session timeline' })).toBeNull()
+    expect(document.querySelector('[data-tour="results-stats"]')).toBeNull()
+    expect(screen.getByText('Download questions')).toBeInTheDocument()   // downloads stay in view
+    expect(screen.getByText('Responses CSV')).toBeInTheDocument()
+  })
+
+  it('renders every section, tiles and the download buttons once More detail is open', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} onExportResponses={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /Show the session summary/ }))
+    for (const t of ['Session timeline', 'Participation funnel', 'Score distribution', 'Correct rate per question', 'Speed vs accuracy', 'By lecture segment', 'Question statistics']) {
       expect(screen.getByRole('heading', { name: t })).toBeInTheDocument()
     }
     expect(screen.getByText('91%')).toBeInTheDocument()            // participation tile
@@ -55,18 +97,20 @@ describe('RoomInsights (teacher)', () => {
   it('item rows are collapsible: expanding shows the distribution, explanation and who got it wrong', () => {
     render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
     const card = document.querySelector('[data-tour="item-analysis"]')
-    expect(within(card).queryByText('Question 2')).toBeNull()       // the text is not a column any more
+    expect(within(card).getByText('Question 2')).toBeInTheDocument() // the question is a column on desktop
     const row = within(card).getByText('Q2').closest('tr')
+    expect(within(row).getByText(/A\. A/)).toBeInTheDocument()          // most picked wrong answer
     expect(row).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText(/Because 2/)).toBeNull()
+    expect(within(card).queryByText(/Because 2/)).toBeNull()
     fireEvent.click(row)
     expect(row).toHaveAttribute('aria-expanded', 'true')
-    expect(within(card).getByText('Question 2')).toBeInTheDocument() // shown inside the expanded row
-    expect(screen.getByText(/Because 2/)).toBeInTheDocument()
+    expect(within(card).getAllByText('Question 2')).toHaveLength(2)  // also shown inside the expanded row
+    expect(within(card).getByText(/discrimination 0.1/)).toBeInTheDocument()
+    expect(within(card).getByText(/Because 2/)).toBeInTheDocument()
     expect(screen.getByText(/Got it wrong \(1\):/)).toBeInTheDocument()
     expect(screen.getByText(/57% of wrong picks/)).toBeInTheDocument()
     fireEvent.click(row)
-    expect(screen.queryByText(/Because 2/)).toBeNull()
+    expect(within(card).queryByText(/Because 2/)).toBeNull()
   })
 
   it('download dialog: CSV answer key, then PDF student copy', () => {
@@ -104,10 +148,10 @@ describe('RoomInsights, anonymous session', () => {
 })
 
 describe('RoomInsights on a phone', () => {
-  it('rows are Qn + 4 numbers; the question, difficulty and flags appear when expanded', () => {
+  it('rows are Qn + 3 columns; the question, difficulty and flags appear when expanded', () => {
     const { container } = render(<RoomInsights insights={teacher} isTeacher isMobile />)
     const card = container.querySelector('[data-tour="item-analysis"]')
-    expect([...card.querySelectorAll('thead th')].map((t) => t.textContent)).toEqual(['#', 'Answered', 'Correct', 'Time', 'Discrim.'])
+    expect([...card.querySelectorAll('thead th')].map((t) => t.textContent)).toEqual(['#', 'Correct', 'Most picked wrong'])
     expect(within(card).queryByText('Question 1')).toBeNull()
     fireEvent.click(within(card).getByText('Q1').closest('tr'))
     expect(within(card).getByText('Question 1')).toBeInTheDocument()
@@ -120,6 +164,7 @@ describe('RoomInsights segments', () => {
   it('shows live segments as stored (1 = Segment 1) and groups 0 as "Manual / pasted"', () => {
     const segs = [{ segmentIndex: 1, questions: 2, responses: 10, correct: 7, words: 300, durationSec: 600, correctRate: 70 }, { segmentIndex: 0, questions: 1, responses: 5, correct: 1, words: 0, durationSec: 0, correctRate: 20 }]
     render(<RoomInsights insights={{ ...teacher, segments: segs }} isTeacher isMobile={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Show the session summary/ }))
     expect(screen.getByText('Segment 1')).toBeInTheDocument()
     expect(screen.queryByText('Segment 2')).toBeNull()
     expect(screen.getByText('Manual / pasted')).toBeInTheDocument()
