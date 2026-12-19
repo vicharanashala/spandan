@@ -11,6 +11,7 @@ import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
+import ConfirmDialog from '../components/ConfirmDialog'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
@@ -45,6 +46,7 @@ function RoomDetailPage() {
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [confirmEnd, setConfirmEnd] = useState(false)
   const settingsRef = useRef(null)
   const transcriptRef = useRef(null)
 
@@ -550,6 +552,7 @@ function RoomDetailPage() {
   }
 
   const handleEndRoom = async () => {
+    setConfirmEnd(false)
     if (room.endedAt) return
 
     try {
@@ -1595,7 +1598,7 @@ function RoomDetailPage() {
 
             {/* End Room Button */}
             {!isEnded && (
-              <button data-tour="end-room" onClick={handleEndRoom} style={{
+              <button data-tour="end-room" onClick={() => setConfirmEnd(true)} style={{
                 padding: '8px 16px',
                 background: '#ef4444',
                 color: 'white',
@@ -1608,6 +1611,18 @@ function RoomDetailPage() {
                 End Room
               </button>
             )}
+            <ConfirmDialog
+              open={confirmEnd}
+              title="End this class?"
+              message={totalParticipants > 0
+                ? `This ends the class for ${totalParticipants === 1 ? 'the 1 student' : `all ${totalParticipants} students`} who joined. They will see their results and can't answer any more questions. You can't reopen the class.`
+                : "No students have joined yet. Once you end the class, no one can join it and you can't reopen it."}
+              cancelLabel="Keep teaching"
+              confirmLabel="End class"
+              danger
+              onCancel={() => setConfirmEnd(false)}
+              onConfirm={handleEndRoom}
+            />
           </div>
 
           {/* Microphone and Transcription Row - 30/70 Split */}
