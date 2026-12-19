@@ -9,7 +9,7 @@ import useIsMobile from '../hooks/useIsMobile'
 import useNow from '../hooks/useNow'
 import { PageHeader, pageWash, greeting, dateLabel, LiveClock, inputStyle, primaryButton, RoomCard, Pill, EmptyState } from '../components/AppUI'
 import { StatTile, TileGrid, SectionLabel, SectionHeader, cardStyle } from '../components/InsightUI'
-import { CircleCheck, Clapperboard, GraduationCap, Library, Link as LinkIcon, Mic, SkipForward, Telescope, TrendingUp } from 'lucide-react'
+import { CircleCheck, Clapperboard, GraduationCap, Library, Link as LinkIcon, Mic, MonitorSpeaker, SkipForward, Telescope, TrendingUp } from 'lucide-react'
 
 function StudentDashboard() {
   const isMobile = useIsMobile()
@@ -144,11 +144,11 @@ function StudentDashboard() {
               {activeRooms.map((room) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
-                  tint={room.settings?.mode === 'video' ? '#ec4899' : 'var(--accent)'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)}
+                  tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : 'var(--accent)')}
                   title={room.name}
                   code={room.code}
-                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Live</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}</span>}
+                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Live</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}{room.settings?.mode === 'meeting' && <Pill tone="#0ea5e9">Meeting</Pill>}</span>}
                   meta={[`${room.questionCount || 0} questions`, `${room.settings?.timeToAnswer || 30}s each`]}
                   actionLabel="Rejoin room →"
                   onAction={() => navigate(`/student/session/${room.code}`)}

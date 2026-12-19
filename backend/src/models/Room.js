@@ -32,8 +32,10 @@ const roomSchema = new mongoose.Schema({
     allowLateJoin: { type: Boolean, default: true },
     showResultsImmediately: { type: Boolean, default: true },
     requireCorrectAnswer: { type: Boolean, default: false },
-    // Video mode: 'normal' = live mic + transcript (default); 'video' = YouTube link, tab-audio transcript
-    mode: { type: String, enum: ['normal', 'video'], default: 'normal' },
+    // Video mode: 'normal' = live mic + transcript (default); 'video' = YouTube link, tab-audio transcript;
+    // 'meeting' = a moderator runs the room beside a meeting in another browser tab (that tab's audio,
+    // optionally mixed with the moderator's mic)
+    mode: { type: String, enum: ['normal', 'video', 'meeting'], default: 'normal' },
     videoUrl: { type: String, default: '' },
     // Quiz settings
     timeToAnswer: { type: Number, default: 30 },

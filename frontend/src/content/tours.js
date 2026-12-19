@@ -12,7 +12,7 @@ export const TOURS = {
       { target: 'sidebar', title: 'Your menu',
         body: 'Dashboard, Create Room, Manage Room and Room History live here (admins also see Approvals). On a phone, open it with the ☰ button.' },
       { target: 'create-room', title: 'Create your first room',
-        body: 'Give the room a name and pick Normal (your microphone) or Video (a YouTube video or live stream). You get a six-letter join code to share with students.' },
+        body: 'Give the room a name and pick Normal (your microphone), Video (a YouTube video or live stream) or Meeting (a Webex, Meet or Zoom meeting in another tab). You get a six-letter join code to share with students.' },
       { target: 'active-rooms', title: 'Your active rooms',
         body: 'Every open room appears here with its code and question count. Manage → takes you back into its live console at any time.' },
       { target: 'help-button', title: 'Help is one click away',
@@ -24,7 +24,7 @@ export const TOURS = {
     steps: [
       { target: 'room-name', title: 'Name the room', body: 'Your lecture topic works well. Students see this name when they join.' },
       { target: 'room-mode', title: 'Pick the content source',
-        body: 'Normal listens to your microphone. Video plays a YouTube video or live stream and listens to its audio (needs Chrome or Edge). You can change the video link later from the console.' },
+        body: 'Normal listens to your microphone. Video plays a YouTube video or live stream and listens to its audio (needs Chrome or Edge). You can change the video link later from the console. Meeting listens to a meeting open in another tab, with your own mic added only if you turn it on (needs Chrome or Edge).' },
       { target: 'create-button', title: 'Create it',
         body: 'Spandan generates the join code and opens the live console, where you set up and run the session.' },
     ],

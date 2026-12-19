@@ -42,7 +42,7 @@ export const createRoomSchema = z.object({
     allowLateJoin: z.boolean().optional(),
     showResultsImmediately: z.boolean().optional(),
     requireCorrectAnswer: z.boolean().optional(),
-    mode: z.enum(['normal', 'video']).optional(),
+    mode: z.enum(['normal', 'video', 'meeting']).optional(),
     videoUrl: z.string().max(500).optional()
   }).optional()
 })
@@ -55,7 +55,7 @@ export const roomSettingsSchema = z.object({
   allowLateJoin: z.boolean().optional(),
   showResultsImmediately: z.boolean().optional(),
   requireCorrectAnswer: z.boolean().optional(),
-  mode: z.enum(['normal', 'video']).optional(),
+  mode: z.enum(['normal', 'video', 'meeting']).optional(),
   videoUrl: z.string().max(500).optional(),
   timeToAnswer: z.number().int().min(0).max(300).optional(),       // seconds; dialog 0-300
   points: z.number().int().min(1).max(500).optional(),             // dialog 1-500

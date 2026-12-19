@@ -7,7 +7,7 @@ import useIsMobile from '../hooks/useIsMobile'
 import { PageHeader, pageWash, inputStyle, RoomCard, Pill, EmptyState, iconButton } from '../components/AppUI'
 import { SectionLabel } from '../components/InsightUI'
 import { API_URL } from '../config.js'
-import { Clapperboard, Download, History as HistoryIcon, Mic, Search as SearchIcon } from 'lucide-react'
+import { Clapperboard, Download, History as HistoryIcon, Mic, MonitorSpeaker, Search as SearchIcon } from 'lucide-react'
 import { Ico } from '../components/icons'
 
 function RoomHistoryPage() {
@@ -84,8 +84,8 @@ function RoomHistoryPage() {
               {shown.map((room, i) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
-                  tint={room.settings?.mode === 'video' ? '#ec4899' : '#64748b'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)}
+                  tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : '#64748b')}
                   title={room.name}
                   code={room.code}
                   status={<Pill tone="#64748b">{`Ended ${room.endedAt ? new Date(room.endedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}`}</Pill>}

@@ -48,9 +48,9 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Spandan listens to your lecture, transcribes it in real time, and turns each segment into poll questions. You approve them with one click, they appear on every student\'s screen, students answer against a timer, and a live leaderboard and end-of-session analytics follow.',
-      'The same flow works from your microphone (Normal mode), a YouTube video or live stream (Video mode), text you paste (Paste & Generate), or a question you type yourself (Create Q).',
+      'The same flow works from your microphone (Normal mode), a YouTube video or live stream (Video mode), a meeting open in another tab (Meeting mode), text you paste (Paste & Generate), or a question you type yourself (Create Q).',
       'Teacher accounts need admin approval before they can sign in; the Learn role is active immediately. You can sign in with email and password or with Google. Use the Dark / Light button top-right to switch theme.',
-      'Use Google Chrome (or Microsoft Edge) — Video mode depends on it. Nothing to install: everything runs in the browser.',
+      'Use Google Chrome (or Microsoft Edge) — Video and Meeting mode depend on it. Nothing to install: everything runs in the browser.',
       'Help is always one click away: the ⓘ button in the header opens this guide on the section for the page you are on, with search. Press ? on your keyboard to open it too. Every page has a short guided tour that runs on your first visit; replay it any time with "Take this page\'s tour" at the top of this popup.',
     ],
   },
@@ -59,7 +59,7 @@ export const HELP_SECTIONS = [
     routes: [/^\/teacher\/?$/, /^\/teacher\/manage-room\/?$/],
     body: [
       'After signing in you land on the dashboard. Four cards summarise your activity: Total Rooms, Active Rooms, Total Polls and Total Responses.',
-      'Create New Room is right below the cards (name + Normal / Video). My Active Rooms lists each open room with its join code and question count; Manage → jumps straight back into its live console.',
+      'Create New Room is right below the cards (name + Normal / Video / Meeting). My Active Rooms lists each open room with its join code and question count; Manage → jumps straight back into its live console.',
       'Sidebar: Dashboard (home), Create Room, Manage Room (open and administer active rooms), Room History (ended sessions, results, CSV export). Admins also see Approvals.',
     ],
   },
@@ -68,9 +68,10 @@ export const HELP_SECTIONS = [
     routes: [/^\/teacher\/create-room\/?$/],
     body: [
       'A room is one live session that students join. Create one from the dashboard panel or the Create Room page.',
-      'Type a Name (your lecture topic works well) and choose the content source: Normal — live mic + transcript, or Video — a YouTube video or live link (paste the URL; you can change it later with "Edit link").',
+      'Type a Name (your lecture topic works well) and choose the content source: Normal — live mic + transcript, Video — a YouTube video or live link (paste the URL; you can change it later with "Edit link"), or Meeting — run Spandan beside a Webex, Meet or Zoom meeting open in another tab.',
       'Click Create Room. Spandan generates a unique six-letter join Code and opens the live console. Share the code with students — that is how they join.',
       'Video mode needs Google Chrome or Microsoft Edge to capture the video\'s audio. Open Spandan in one of those before starting a video room.',
+      'Meeting mode is for a moderator running the room while someone else speaks in the meeting. In the console click Share meeting tab, pick the meeting\'s tab and keep "Also share tab audio" on. Spandan hears only the meeting; your own voice is added only while "Include my mic" is on (use headphones then, and note that muting in the meeting does not mute Spandan). Desktop meeting apps cannot be captured, only a meeting in a browser tab.',
     ],
   },
   {
@@ -78,7 +79,7 @@ export const HELP_SECTIONS = [
     routes: [/^\/teacher\/room\/[^/]+\/?$/],
     body: [
       'This is your control room during a session. Top row: the room Code with Copy, the live Participants count, then Paste & Generate, Create Q, the bell (chime on/off for this device), Settings and End Room.',
-      'Below: the green microphone (Start Recording) in Normal mode, or the embedded video with "Start Session (share this tab\'s audio)" in Video mode; the Current Segment Transcription panel with Generate Q; Session Questions (everything asked so far); and the live Leaderboard.',
+      'Below: the green microphone (Start Recording) in Normal mode, the embedded video with "Start Session (share this tab\'s audio)" in Video mode, or Share meeting tab with Pause listening, Stop sharing and Include my mic in Meeting mode; the Current Segment Transcription panel with Generate Q; Session Questions (everything asked so far); and the live Leaderboard.',
       'The small summary under the microphone (Provider, Time/Answer, Points, Segment Time, Questions/Segment, Difficulty) shows your current settings at a glance.',
       'Adjust Settings before you start recording. End Room closes the session for everyone and compiles the results.',
     ],

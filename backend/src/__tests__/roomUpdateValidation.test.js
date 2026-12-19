@@ -1,6 +1,6 @@
 // Real-schema tests for PUT /rooms/:id validation (roomUpdateSchema / roomSettingsSchema).
 // The ranges must match what RoomSettingsModal.jsx lets a teacher pick.
-import { roomUpdateSchema, roomSettingsSchema } from '../middleware/validation.js'
+import { roomUpdateSchema, roomSettingsSchema, createRoomSchema } from '../middleware/validation.js'
 
 const ok = (body) => roomUpdateSchema.safeParse(body).success
 const firstError = (body) => roomUpdateSchema.safeParse(body).error.issues[0]
@@ -30,6 +30,11 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
 
   it('accepts the video-link edit body', () => {
     expect(ok({ settings: { ...fullSettings, mode: 'video', videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } })).toBe(true)
+  })
+
+  it('accepts meeting mode and rejects an unknown mode', () => {
+    expect(ok({ settings: { ...fullSettings, mode: 'meeting' } })).toBe(true)
+    expect(ok({ settings: { ...fullSettings, mode: 'webinar' } })).toBe(false)
   })
 
   it('ignores unknown keys rather than failing (route still applies req.body)', () => {
@@ -83,4 +88,14 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
     expect(roomSettingsSchema.safeParse(fullSettings).success).toBe(true)
     expect(roomSettingsSchema.safeParse({ segmentTime: 30 }).success).toBe(false)
   })
+})
+
+describe('POST /rooms body (createRoomSchema) room mode', () => {
+  const create = (settings) => createRoomSchema.safeParse({ name: 'Room', settings })
+  it.each(['normal', 'video', 'meeting'])('accepts mode %s and keeps it', (mode) => {
+    const r = create({ mode })
+    expect(r.success).toBe(true)
+    expect(r.data.settings.mode).toBe(mode)
+  })
+  it('rejects an unknown mode', () => expect(create({ mode: 'webinar' }).success).toBe(false))
 })

@@ -22,8 +22,9 @@ import { installUnlockOnInteraction } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
 import { transcribeAudio, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
+import { startMeetingCapture } from '../lib/meetingAudio'
 import { API_URL } from '../config.js'
-import { ArrowLeft, Check, Clapperboard, Copy, FileText, Hourglass, LoaderCircle, Mic as MicIcon, PenLine, RefreshCw, Settings, Timer, Trophy, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
 function RoomDetailPage() {
@@ -57,6 +58,8 @@ function RoomDetailPage() {
   const mediaRecorderRef = useRef(null)
   const audioChunksRef = useRef([])
   const streamRef = useRef(null)
+  // Meeting mode: the tab-audio (+ optional mic) capture from lib/meetingAudio, kept for the session
+  const meetingCaptureRef = useRef(null)
   const transcriptionIntervalRef = useRef(null)
   const finalTranscriptRef = useRef('')
   const accumulatedTranscriptRef = useRef('')
@@ -132,6 +135,8 @@ function RoomDetailPage() {
         leaveRoom(room.code, user?._id)
       }
       stopRecording()
+      meetingCaptureRef.current?.stop() // release the shared meeting tab + mic
+      meetingCaptureRef.current = null
       if (segmentTimerRef.current) {
         clearInterval(segmentTimerRef.current)
       }
@@ -336,10 +341,10 @@ function RoomDetailPage() {
     console.log('[SEGMENT] Timer hit zero - handling segment completion')
 
     // PAUSE: stop capturing and flush the final complete audio window before using the transcript.
-    // In video mode keep the shared tab-audio stream alive for the next segment (only stop the loop).
-    if (isVideoMode) {
+    // In video and meeting mode keep the shared tab-audio stream alive for the next segment (only stop the loop).
+    if (isVideoMode || isMeetingMode) {
       await stopVideoTranscriptionLoop()
-      ytPlayerRef.current?.pauseVideo?.() // stop the video while questions generate and the poll runs
+      if (isVideoMode) ytPlayerRef.current?.pauseVideo?.() // stop the video while questions generate and the poll runs
     } else {
       await stopRecording()
     }
@@ -694,10 +699,11 @@ function RoomDetailPage() {
   const startRecording = async ({ resetSegment = true } = {}) => {
     if (recordingActiveRef.current) return
 
-    // Video mode: the tab-audio stream was acquired once by beginVideoSession and persists across
-    // segments (getDisplayMedia can't be re-prompted silently). Just (re)start the transcription
-    // loop for the next segment; do NOT call getUserMedia/getDisplayMedia here.
-    if (isVideoMode) {
+    // Video / meeting mode: the tab-audio stream was acquired once by beginVideoSession /
+    // beginMeetingSession and persists across segments (getDisplayMedia can't be re-prompted
+    // silently). Just (re)start the transcription loop for the next segment; do NOT call
+    // getUserMedia/getDisplayMedia here.
+    if (isVideoMode || isMeetingMode) {
       if (!streamRef.current) return
       setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
       setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: resetSegment }))
@@ -812,6 +818,7 @@ function RoomDetailPage() {
 
   // --- Video Mode (Phase 2: teacher player + tab-audio capture into the existing pipeline) ---
   const isVideoMode = roomSettings.mode === 'video'
+  const isMeetingMode = roomSettings.mode === 'meeting'
   const videoId = isVideoMode ? extractYouTubeId(roomSettings.videoUrl) : null
   const videoIsLiveHint = /\/live\//.test(roomSettings.videoUrl || '')
   const ytPlayerRef = useRef(null)
@@ -1008,6 +1015,70 @@ function RoomDetailPage() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') mediaRecorderRef.current.stop()
     setIsTranscribing(false)
     if (segmentTimerRef.current) pauseSegmentTimer()
+  }
+
+  // --- Meeting mode: a moderator runs the room beside a meeting open in another browser tab ---
+  // The capture session reuses the video-mode loop (videoSessionActive, handleVideoPlay/Pause,
+  // stopVideoTranscriptionLoop); only the stream source differs: the meeting tab's audio, mixed with
+  // the moderator's mic while "Include my mic" is on.
+  const [meetingMicOn, setMeetingMicOn] = useState(false)
+  const [meetingMicBusy, setMeetingMicBusy] = useState(false)
+
+  const endMeetingSession = async () => {
+    setVideoSessionActive(false)
+    setMeetingMicOn(false)
+    await stopRecording() // flushes the last window, stops the timer
+    meetingCaptureRef.current?.stop()
+    meetingCaptureRef.current = null
+    setModelStatus('Sharing stopped')
+  }
+
+  const beginMeetingSession = async () => {
+    if (isEnded || videoSessionActive) return
+    try {
+      const capture = await startMeetingCapture({ onEnded: () => { endMeetingSession() } })
+      meetingCaptureRef.current = capture
+      streamRef.current = capture.stream
+
+      let selectedMimeType = 'audio/ogg'
+      for (const t of ['audio/ogg;codecs=opus', 'audio/ogg', 'audio/webm;codecs=opus', 'audio/webm']) {
+        if (MediaRecorder.isTypeSupported(t)) { selectedMimeType = t; break }
+      }
+      selectedMimeTypeRef.current = selectedMimeType
+
+      // Fresh session state
+      setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
+      setSegmentTranscript(''); segmentTranscriptRef.current = ''
+      transcriptionQueueRef.current = []; nextSequenceRef.current = 0
+      pendingSequenceRef.current = 0; isProcessingQueueRef.current = false
+      setCurrentSegment(segmentToStart({ lastUsed: lastSegmentRef.current, fresh: true }))
+      setMeetingMicOn(false)
+      setVideoSessionActive(true)
+
+      // A meeting has no play button: start listening straight away.
+      recordingActiveRef.current = true
+      setIsTranscribing(true); setModelStatus('Listening...')
+      startTranscriptionWindow()
+      setIsRecording(true)
+    } catch (e) {
+      console.error('beginMeetingSession failed:', e)
+      setModelStatus(e?.message || 'Tab share cancelled')
+    }
+  }
+
+  const toggleMeetingMic = async () => {
+    const capture = meetingCaptureRef.current
+    if (!capture || meetingMicBusy) return
+    setMeetingMicBusy(true)
+    try {
+      setMeetingMicOn(await capture.setMicEnabled(!meetingMicOn))
+    } catch (e) {
+      console.error('Meeting mic toggle failed:', e)
+      setMeetingMicOn(false)
+      setModelStatus('Microphone access denied')
+    } finally {
+      setMeetingMicBusy(false)
+    }
   }
 
   // Broadcast the teacher's video position so students can use it as their forward-seek ceiling
@@ -1280,7 +1351,7 @@ function RoomDetailPage() {
       <Sidebar user={user} />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
-        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : MicIcon} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} />
+        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : MicIcon)} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '24px 32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
@@ -1681,8 +1752,98 @@ function RoomDetailPage() {
                 </div>
               )}
 
+              {/* Meeting capture (meeting mode): share the meeting's tab, optional moderator mic */}
+              {isMeetingMode && (
+                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+                  {!videoSessionActive ? (
+                    <>
+                      <span aria-hidden="true" style={{ width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 12%, transparent)' }}>
+                        <MonitorSpeaker size={30} />
+                      </span>
+                      <ol style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.6, alignSelf: 'stretch' }}>
+                        <li>Open the meeting (Webex, Meet, Zoom) in another Chrome or Edge tab.</li>
+                        <li>Click <strong>Share meeting tab</strong> and pick that tab.</li>
+                        <li>Keep <strong>Also share tab audio</strong> on.</li>
+                      </ol>
+                      <button
+                        data-tour="start-capture"
+                        onClick={beginMeetingSession}
+                        disabled={isEnded}
+                        style={{
+                          width: '100%', padding: '11px 16px',
+                          background: isEnded ? '#9ca3af' : 'var(--accent-gradient)',
+                          color: '#fff', border: 'none', borderRadius: 'var(--radius)',
+                          fontSize: '13px', fontWeight: 600, cursor: isEnded ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        Share meeting tab
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px', background: isTranscribing ? 'rgba(239, 68, 68, 0.1)' : 'color-mix(in srgb, var(--text-secondary) 10%, transparent)', borderRadius: '20px' }}>
+                        <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: isTranscribing ? '#ef4444' : 'var(--text-secondary)', animation: isTranscribing ? 'blink 1s infinite' : 'none' }} />
+                        <span style={{ fontSize: '12px', color: isTranscribing ? '#ef4444' : 'var(--text-secondary)', fontWeight: '600' }}>
+                          {isTranscribing ? 'LIVE · meeting audio' : (isPendingReview ? 'Paused for review' : 'Paused')}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
+                        <button
+                          onClick={isTranscribing ? handleVideoPause : handleVideoPlay}
+                          disabled={isEnded || isPendingReview}
+                          style={{
+                            flex: 1, padding: '9px 10px', fontSize: '12px', fontWeight: 600,
+                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
+                            background: 'transparent', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: 'var(--radius)',
+                            cursor: (isEnded || isPendingReview) ? 'not-allowed' : 'pointer', opacity: (isEnded || isPendingReview) ? 0.5 : 1
+                          }}
+                        >
+                          {isTranscribing ? <><Pause size={14} /> Pause listening</> : <><Play size={14} /> Resume listening</>}
+                        </button>
+                        <button
+                          onClick={endMeetingSession}
+                          style={{
+                            flex: 1, padding: '9px 10px', fontSize: '12px', fontWeight: 600,
+                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
+                            background: 'transparent', color: '#dc2626', border: '1px solid #dc2626', borderRadius: 'var(--radius)', cursor: 'pointer'
+                          }}
+                        >
+                          <Square size={13} /> Stop sharing
+                        </button>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-checked={meetingMicOn}
+                        onClick={toggleMeetingMic}
+                        disabled={isEnded || meetingMicBusy}
+                        style={{
+                          width: '100%', padding: '9px 12px', fontSize: '12px', fontWeight: 600,
+                          display: 'flex', alignItems: 'center', gap: '8px',
+                          background: meetingMicOn ? 'color-mix(in srgb, #10b981 12%, transparent)' : 'var(--bg-primary)',
+                          color: meetingMicOn ? '#059669' : 'var(--text-secondary)',
+                          border: `1px solid ${meetingMicOn ? '#10b981' : 'var(--border-color)'}`, borderRadius: 'var(--radius)',
+                          cursor: (isEnded || meetingMicBusy) ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        {meetingMicOn ? <MicIcon size={15} /> : <MicOff size={15} />}
+                        <span style={{ flex: 1, textAlign: 'left' }}>Include my mic</span>
+                        <span>{meetingMicBusy ? '…' : (meetingMicOn ? 'On' : 'Off')}</span>
+                      </button>
+                      {meetingMicOn && (
+                        <p style={{ margin: 0, fontSize: '11.5px', color: '#b45309', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Headphones size={13} /> Use headphones to avoid echo. Muting in the meeting does not mute Spandan.
+                        </p>
+                      )}
+                    </>
+                  )}
+                  <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'center' }}>
+                    {modelStatus}
+                  </p>
+                </div>
+              )}
+
               {/* Mic controls (normal mode) */}
-              {!isVideoMode && (
+              {!isVideoMode && !isMeetingMode && (
               <>
               {/* Mic Button */}
               <button data-tour="start-capture"
