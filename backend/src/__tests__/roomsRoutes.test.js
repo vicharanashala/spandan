@@ -1,209 +1,259 @@
-// Integration tests for Rooms API routes
-// Tests the room CRUD and student joining logic
+// Real integration tests for /api/rooms routes (CRUD, join by code, student active/history,
+// room update validation & partial settings preservation, ending, and cascade delete).
+import express from 'express'
+import mongoose from 'mongoose'
+import request from 'supertest'
+import User from '../models/User.js'
+import Room from '../models/Room.js'
+import RoomMember from '../models/RoomMember.js'
+import Question from '../models/Question.js'
+import QuestionReview from '../models/QuestionReview.js'
+import Response from '../models/Response.js'
+import Transcript from '../models/Transcript.js'
+import roomRoutes from '../routes/rooms.js'
+import { generateToken, clearUserCache } from '../middleware/auth.js'
+import { TERMS_VERSION } from '../config/terms.js'
 
-describe('Rooms API Routes', () => {
-  describe('POST /api/rooms', () => {
-    it('should require authentication and teacher role', () => {
-      const checkAccess = (user, requiredRole) => {
-        if (!user) return { allowed: false, error: 'Authentication required' }
-        if (user.role !== requiredRole) {
-          return { allowed: false, error: 'Access denied' }
-        }
-        return { allowed: true }
-      }
+const ioEmit = jest.fn()
+const app = express()
+app.use(express.json())
+app.set('io', { to: () => ({ emit: ioEmit }) })
+app.use('/api/rooms', roomRoutes)
 
-      expect(checkAccess(null, 'teacher').allowed).toBe(false)
-      expect(checkAccess({ role: 'student' }, 'teacher').allowed).toBe(false)
-      expect(checkAccess({ role: 'teacher' }, 'teacher').allowed).toBe(true)
-    })
+const makeUser = (role, overrides = {}) => User.create({
+  name: `Test ${role}`,
+  email: `${role}${Math.random().toString(36).slice(2)}@example.com`,
+  password: 'Password1!',
+  role,
+  teacherApprovalStatus: 'approved',
+  termsVersion: TERMS_VERSION,
+  termsAcceptedAt: new Date(),
+  ...overrides
+})
 
-    it('should validate room creation payload', () => {
-      const validateCreateRoom = (body) => {
-        const errors = []
-        if (!body.name) errors.push('Room name is required')
-        if (body.name && body.name.length < 3) errors.push('Room name must be at least 3 characters')
-        if (body.settings) {
-          if (typeof body.settings !== 'object') {
-            errors.push('Settings must be an object')
-          }
-        }
-        return errors
-      }
+const auth = (u) => ({ Authorization: `Bearer ${generateToken(u._id)}` })
 
-      expect(validateCreateRoom({})).toContain('Room name is required')
-      expect(validateCreateRoom({ name: 'AB' })).toContain('Room name must be at least 3 characters')
-      expect(validateCreateRoom({ name: 'Test Room' })).toHaveLength(0)
-    })
+beforeAll(async () => {
+  await mongoose.connect(process.env.MONGO_URL, { dbName: 'roomsRoutesRealTest' })
+})
 
-    it('should validate room settings schema', () => {
-      const validSettings = {
-        segmentTime: 300,
-        questionsPerSegment: 5,
-        timeToAnswer: 30,
-        autoStartQuestions: false
-      }
+afterAll(async () => {
+  await mongoose.disconnect()
+})
 
-      const isValidSettings = (settings) => {
-        if (typeof settings.segmentTime !== 'number' || settings.segmentTime < 60) return false
-        if (typeof settings.questionsPerSegment !== 'number' || settings.questionsPerSegment < 1) return false
-        if (typeof settings.timeToAnswer !== 'number' || settings.timeToAnswer < 10) return false
-        return true
-      }
+beforeEach(async () => {
+  clearUserCache()
+  ioEmit.mockClear()
+  await Promise.all([
+    User.deleteMany({}),
+    Room.deleteMany({}),
+    RoomMember.deleteMany({}),
+    Question.deleteMany({}),
+    QuestionReview.deleteMany({}),
+    Response.deleteMany({}),
+    Transcript.deleteMany({})
+  ])
+})
 
-      expect(isValidSettings(validSettings)).toBe(true)
-      expect(isValidSettings({ segmentTime: 30 })).toBe(false) // Too short
-      expect(isValidSettings({ questionsPerSegment: 0 })).toBe(false) // Must be at least 1
-    })
+describe('POST /api/rooms', () => {
+  it('requires auth and approved teacher role', async () => {
+    expect((await request(app).post('/api/rooms').send({ name: 'Physics' })).status).toBe(401)
+    const student = await makeUser('student')
+    const pendingTeacher = await makeUser('teacher', { teacherApprovalStatus: 'pending' })
+    expect((await request(app).post('/api/rooms').set(auth(student)).send({ name: 'Physics' })).status).toBe(403)
+    expect((await request(app).post('/api/rooms').set(auth(pendingTeacher)).send({ name: 'Physics' })).status).toBe(401)
   })
 
-  describe('GET /api/rooms', () => {
-    it('should validate pagination params', () => {
-      const parsePagination = (query) => {
-        const page = Math.max(1, parseInt(query.page, 10) || 1)
-        const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20))
-        const skip = (page - 1) * limit
-        return { page, limit, skip }
-      }
-
-      expect(parsePagination({})).toEqual({ page: 1, limit: 20, skip: 0 })
-      expect(parsePagination({ page: '2', limit: '10' })).toEqual({ page: 2, limit: 10, skip: 10 })
-      expect(parsePagination({ page: '-1' })).toEqual({ page: 1, limit: 20, skip: 0 })
-      expect(parsePagination({ limit: '200' })).toEqual({ page: 1, limit: 100, skip: 0 })
-    })
-
-    it('should only allow teachers to list rooms', () => {
-      const canListRooms = (user) => {
-        return user.role === 'teacher'
-      }
-
-      expect(canListRooms({ role: 'teacher' })).toBe(true)
-      expect(canListRooms({ role: 'student' })).toBe(false)
-    })
-  })
-
-  describe('GET /api/rooms/:id', () => {
-    it('should check room access for owner and members', () => {
-      const canAccessRoom = (userId, roomTeacherId, isStudentMember) => {
-        const isOwner = userId === roomTeacherId
-        if (isOwner) return { allowed: true }
-        if (isStudentMember) return { allowed: true }
-        return { allowed: false, error: 'Access denied' }
-      }
-
-      const teacherId = 'teacher-123'
-      const studentId = 'student-456'
-
-      expect(canAccessRoom(teacherId, teacherId, false).allowed).toBe(true) // Owner
-      expect(canAccessRoom(studentId, teacherId, true).allowed).toBe(true) // Member
-      expect(canAccessRoom('stranger', teacherId, false).allowed).toBe(false) // Neither
-    })
-  })
-
-  describe('GET /api/rooms/join/:code', () => {
-    it('should validate room code format', () => {
-      const isValidRoomCode = (code) => {
-        return typeof code === 'string' && /^[A-Z0-9]{6}$/.test(code)
-      }
-
-      expect(isValidRoomCode('ABC123')).toBe(true)
-      expect(isValidRoomCode('abc123')).toBe(false) // Must be uppercase
-      expect(isValidRoomCode('ABC12')).toBe(false) // Too short
-      expect(isValidRoomCode('ABC1234')).toBe(false) // Too long
-    })
-
-    it('should prevent joining ended rooms', () => {
-      const canJoinRoom = (room) => {
-        if (room.endedAt) {
-          return { allowed: false, error: 'This room has ended and can no longer be joined' }
-        }
-        return { allowed: true }
-      }
-
-      expect(canJoinRoom({}).allowed).toBe(true)
-      expect(canJoinRoom({ endedAt: new Date() }).allowed).toBe(false)
-    })
-
-    it('should only allow students to join rooms', () => {
-      const canJoin = (user) => {
-        if (user.role !== 'student') {
-          return { allowed: false, error: 'Only students can join rooms' }
-        }
-        return { allowed: true }
-      }
-
-      expect(canJoin({ role: 'student' }).allowed).toBe(true)
-      expect(canJoin({ role: 'teacher' }).allowed).toBe(false)
-    })
-  })
-
-  describe('PUT /api/rooms/:id', () => {
-    it('should only allow room owner to update', () => {
-      const canUpdateRoom = (userId, roomTeacherId) => {
-        return userId === roomTeacherId
-      }
-
-      expect(canUpdateRoom('owner-123', 'owner-123')).toBe(true)
-      expect(canUpdateRoom('other-456', 'owner-123')).toBe(false)
-    })
-
-    it('should validate update fields', () => {
-      const validateUpdate = (body) => {
-        const errors = []
-        if (body.name !== undefined && body.name.length < 3) {
-          errors.push('Room name must be at least 3 characters')
-        }
-        return errors
-      }
-
-      expect(validateUpdate({ name: 'AB' })).toHaveLength(1)
-      expect(validateUpdate({ name: 'Updated Room' })).toHaveLength(0)
-    })
-  })
-
-  describe('DELETE /api/rooms/:id', () => {
-    it('should only allow room owner to delete', () => {
-      const canDeleteRoom = (userId, roomTeacherId) => {
-        return userId === roomTeacherId
-      }
-
-      expect(canDeleteRoom('owner-123', 'owner-123')).toBe(true)
-      expect(canDeleteRoom('other-456', 'owner-123')).toBe(false)
-    })
-  })
-
-  describe('Room Settings Validation', () => {
-    const roomSettingsSchema = {
-      segmentTime: { type: 'number', min: 60, max: 3600 },
-      questionsPerSegment: { type: 'number', min: 1, max: 20 },
-      timeToAnswer: { type: 'number', min: 10, max: 120 },
-      autoStartQuestions: { type: 'boolean' },
-      showCorrectAnswers: { type: 'boolean' }
+  it('rejects null, empty, non-string, or out-of-range settings', async () => {
+    const teacher = await makeUser('teacher')
+    for (const body of [
+      {},
+      { name: null },
+      { name: '' },
+      { name: '   ' },
+      { name: 123 },
+      { name: 'Physics', settings: null },
+      { name: 'Physics', settings: { mode: 'invalid-mode' } }
+    ]) {
+      const res = await request(app).post('/api/rooms').set(auth(teacher)).send(body)
+      expect(res.status).toBe(400)
     }
+  })
 
-    it('should validate each setting against schema', () => {
-      const validateSetting = (key, value) => {
-        const schema = roomSettingsSchema[key]
-        if (!schema) return { valid: false, error: 'Unknown setting' }
-        
-        if (schema.type === 'number') {
-          if (typeof value !== 'number') return { valid: false, error: `${key} must be a number` }
-          if (value < schema.min || value > schema.max) {
-            return { valid: false, error: `${key} must be between ${schema.min} and ${schema.max}` }
-          }
-        }
-        
-        if (schema.type === 'boolean') {
-          if (typeof value !== 'boolean') return { valid: false, error: `${key} must be a boolean` }
-        }
-        
-        return { valid: true }
-      }
+  it('creates rooms in normal, video, and meeting modes with 6-char join code', async () => {
+    const teacher = await makeUser('teacher')
+    for (const mode of ['normal', 'video', 'meeting']) {
+      const res = await request(app).post('/api/rooms').set(auth(teacher)).send({
+        name: `Room ${mode}`,
+        settings: { mode, ...(mode === 'video' ? { videoUrl: 'https://youtu.be/dQw4w9WgXcQ' } : {}) }
+      })
+      expect(res.status).toBe(201)
+      expect(res.body.room.code).toMatch(/^[A-Z0-9]{6}$/)
+      expect(res.body.room.settings.mode).toBe(mode)
+    }
+  })
+})
 
-      expect(validateSetting('segmentTime', 300).valid).toBe(true)
-      expect(validateSetting('segmentTime', 30).valid).toBe(false)
-      expect(validateSetting('questionsPerSegment', 5).valid).toBe(true)
-      expect(validateSetting('timeToAnswer', 30).valid).toBe(true)
-      expect(validateSetting('autoStartQuestions', true).valid).toBe(true)
+describe('GET /api/rooms & GET /api/rooms/:id', () => {
+  it('lists only owning teacher rooms, paginates cleanly, and handles bad page/limit params', async () => {
+    const t1 = await makeUser('teacher')
+    const t2 = await makeUser('teacher')
+    const student = await makeUser('student')
+    await Room.create({ name: 'T1-A', teacher: t1._id })
+    await Room.create({ name: 'T1-B', teacher: t1._id })
+    await Room.create({ name: 'T2-A', teacher: t2._id })
+
+    expect((await request(app).get('/api/rooms').set(auth(student))).status).toBe(403)
+
+    const res = await request(app).get('/api/rooms?page=-5&limit=abc').set(auth(t1))
+    expect(res.status).toBe(200)
+    expect(res.body.rooms).toHaveLength(2)
+    expect(res.body.pagination.total).toBe(2)
+    expect(res.body.pagination.page).toBe(1)
+  })
+
+  it('enforces owner/member access on GET /api/rooms/:id and returns 400 on invalid ObjectId (not 500)', async () => {
+    const t1 = await makeUser('teacher')
+    const t2 = await makeUser('teacher')
+    const sMember = await makeUser('student')
+    const sOutsider = await makeUser('student')
+    const room = await Room.create({ name: 'Bio', teacher: t1._id })
+    await RoomMember.create({ roomId: room._id, studentId: sMember._id })
+
+    expect((await request(app).get(`/api/rooms/${room._id}`).set(auth(t1))).status).toBe(200)
+    expect((await request(app).get(`/api/rooms/${room._id}`).set(auth(sMember))).status).toBe(200)
+    expect((await request(app).get(`/api/rooms/${room._id}`).set(auth(t2))).status).toBe(403)
+    expect((await request(app).get(`/api/rooms/${room._id}`).set(auth(sOutsider))).status).toBe(403)
+    expect((await request(app).get(`/api/rooms/${new mongoose.Types.ObjectId()}`).set(auth(t1))).status).toBe(404)
+
+    const invalid = await request(app).get('/api/rooms/not-an-objectid').set(auth(t1))
+    expect(invalid.status).toBe(400)
+  })
+})
+
+describe('GET /api/rooms/join/:code, /student/active, & /student/room-history', () => {
+  it('allows idempotent student join by code, blocks teachers and ended rooms, and handles unknown codes', async () => {
+    const teacher = await makeUser('teacher')
+    const student = await makeUser('student')
+    const active = await Room.create({ name: 'Active', teacher: teacher._id })
+    const ended = await Room.create({ name: 'Ended', teacher: teacher._id, isActive: false, endedAt: new Date() })
+
+    expect((await request(app).get(`/api/rooms/join/${active.code}`).set(auth(teacher))).status).toBe(403)
+    expect((await request(app).get('/api/rooms/join/NOPE99').set(auth(student))).status).toBe(404)
+    expect((await request(app).get(`/api/rooms/join/${ended.code}`).set(auth(student))).status).toBe(400)
+
+    const j1 = await request(app).get(`/api/rooms/join/${active.code.toLowerCase()}`).set(auth(student))
+    const j2 = await request(app).get(`/api/rooms/join/${active.code}`).set(auth(student))
+    expect(j1.status).toBe(200)
+    expect(j2.status).toBe(200)
+    expect(await RoomMember.countDocuments({ roomId: active._id, studentId: student._id })).toBe(1)
+  })
+
+  it('counts ONLY approved questions in student room-history (excluding pending and rejected)', async () => {
+    const teacher = await makeUser('teacher')
+    const student = await makeUser('student')
+    const room = await Room.create({ name: 'History', teacher: teacher._id, isActive: false, endedAt: new Date() })
+    await RoomMember.create({ roomId: room._id, studentId: student._id })
+    await Question.create({
+      roomId: room._id, type: 'TF', question: 'Approved?', status: 'approved',
+      options: [{ text: 'True', isCorrect: true }, { text: 'False', isCorrect: false }]
     })
+    await Question.create({
+      roomId: room._id, type: 'TF', question: 'Pending?', status: 'pending',
+      options: [{ text: 'True', isCorrect: true }, { text: 'False', isCorrect: false }]
+    })
+    await Question.create({
+      roomId: room._id, type: 'TF', question: 'Rejected?', status: 'rejected',
+      options: [{ text: 'True', isCorrect: true }, { text: 'False', isCorrect: false }]
+    })
+
+    const res = await request(app).get('/api/rooms/student/room-history').set(auth(student))
+    expect(res.status).toBe(200)
+    expect(res.body.rooms).toHaveLength(1)
+    expect(res.body.rooms[0].questionCount).toBe(1)
+  })
+})
+
+describe('PUT /api/rooms/:id & DELETE /api/rooms/:id', () => {
+  it('blocks non-owners, rejects invalid ObjectIds with 400, and validates settings', async () => {
+    const t1 = await makeUser('teacher')
+    const t2 = await makeUser('teacher')
+    const room = await Room.create({ name: 'Owned', teacher: t1._id })
+
+    expect((await request(app).put(`/api/rooms/${room._id}`).set(auth(t2)).send({ isActive: false })).status).toBe(403)
+    expect((await request(app).put('/api/rooms/bad-id').set(auth(t1)).send({ isActive: false })).status).toBe(400)
+    expect((await request(app).put(`/api/rooms/${room._id}`).set(auth(t1)).send({ settings: { segmentTime: 0 } })).status).toBe(400)
+    expect((await request(app).put(`/api/rooms/${room._id}`).set(auth(t1)).send({ settings: { mode: null } })).status).toBe(400)
+  })
+
+  it('ignores non-whitelisted fields (teacher, code) and preserves existing settings on partial updates', async () => {
+    const t1 = await makeUser('teacher')
+    const t2 = await makeUser('teacher')
+    const room = await Room.create({
+      name: 'Meeting Room',
+      teacher: t1._id,
+      settings: { mode: 'meeting', videoUrl: 'https://youtu.be/abc12345678', points: 250, timeToAnswer: 45, segmentTime: 4 }
+    })
+    const originalCode = room.code
+
+    const res = await request(app).put(`/api/rooms/${room._id}`).set(auth(t1)).send({
+      teacher: String(t2._id),
+      code: 'HACKED',
+      settings: { anonymousLeaderboard: true }
+    })
+    expect(res.status).toBe(200)
+
+    const updated = await Room.findById(room._id).lean()
+    expect(String(updated.teacher)).toBe(String(t1._id))
+    expect(updated.code).toBe(originalCode)
+    expect(updated.settings.anonymousLeaderboard).toBe(true)
+    expect(updated.settings.mode).toBe('meeting')
+    expect(updated.settings.points).toBe(250)
+    expect(updated.settings.segmentTime).toBe(4)
+  })
+
+  it('prevents reactivating an ended room and emits room:ended when closing', async () => {
+    const teacher = await makeUser('teacher')
+    const room = await Room.create({ name: 'Closing', teacher: teacher._id })
+
+    const endRes = await request(app).put(`/api/rooms/${room._id}`).set(auth(teacher)).send({
+      isActive: false,
+      endedAt: new Date().toISOString()
+    })
+    expect(endRes.status).toBe(200)
+    expect(ioEmit).toHaveBeenCalledWith('room:ended', expect.objectContaining({ roomId: room._id }))
+
+    const reopenRes = await request(app).put(`/api/rooms/${room._id}`).set(auth(teacher)).send({ isActive: true })
+    expect(reopenRes.status).toBe(400)
+  })
+
+  it('enforces owner-only delete, returns 400 on bad ObjectId, and cascades child records', async () => {
+    const t1 = await makeUser('teacher')
+    const t2 = await makeUser('teacher')
+    const student = await makeUser('student')
+    const room = await Room.create({ name: 'DeleteMe', teacher: t1._id })
+    await RoomMember.create({ roomId: room._id, studentId: student._id })
+    const q = await Question.create({
+      roomId: room._id, type: 'MCQ', question: 'Q', status: 'approved',
+      options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: false }]
+    })
+    await Response.create({ roomId: room._id, questionId: q._id, studentId: student._id, selectedOption: 0, isCorrect: true, responseTime: 3, points: 100 })
+    await Transcript.create({ roomId: room._id, segmentIndex: 1, teacherId: t1._id, text: 'Hello' })
+    await QuestionReview.create({
+      roomId: room._id, teacherId: t1._id, decision: 'rejected', batchId: 'b1', position: 0, source: 'segment',
+      generated: { type: 'MCQ', question: 'G', options: [{ text: 'A', isCorrect: true }], explanation: '' }
+    })
+
+    expect((await request(app).delete('/api/rooms/bad-id').set(auth(t1))).status).toBe(400)
+    expect((await request(app).delete(`/api/rooms/${room._id}`).set(auth(t2))).status).toBe(403)
+
+    const del = await request(app).delete(`/api/rooms/${room._id}`).set(auth(t1))
+    expect(del.status).toBe(200)
+    expect(await Room.countDocuments({ _id: room._id })).toBe(0)
+    expect(await RoomMember.countDocuments({ roomId: room._id })).toBe(0)
+    expect(await Question.countDocuments({ roomId: room._id })).toBe(0)
+    expect(await Response.countDocuments({ roomId: room._id })).toBe(0)
+    expect(await Transcript.countDocuments({ roomId: room._id })).toBe(0)
+    expect(await QuestionReview.countDocuments({ roomId: room._id })).toBe(0)
   })
 })
