@@ -13,17 +13,17 @@
 // no dupes, self-healing if a run is missed.
 //
 // FORMAT: each session mirrors the teacher CSV download (GET /responses/room/:id/export). Both are
-// built from the SAME source, resultsSnapshot.buildSnapshot(roomId), so the exported numbers match
-// the teacher's download and the results page exactly. Per session we return:
+// built from the SAME source, resultsSnapshot.buildSnapshot(roomId), with research-only filtering applied after the snapshot.
+// Per session we return:
 //   - questions[]: the chronological question legend (Q1 = first asked), each with text, type,
 //     response count and correct%  — the CSV's second block.
 //   - students[]:  one row per student, with points, rank, correct "x/y", accuracy, and a per-question
 //     answers map {Q1: 'correct'|'incorrect'|null}  — the CSV's first block, where the CSV's ✓/✗/blank
 //     cells become 'correct'/'incorrect'/null (null = did not answer that question).
 // This mirrors the CSV's STYLE, not its population. Unlike the teacher download (which lists only
-// students who answered), we keep the research population = everyone who joined (roster) UNION anyone
-// who answered: students who joined but never answered are kept as no-show rows (points 0, correct
-// "0/0", accuracy null, rank null, all answers null) so the export accounts for every student in the
+// students who answered), we consider everyone who joined (roster) UNION anyone
+// who answered, subject to research preferences. Students who joined but never answered are kept as no-show rows (points 0, correct
+// "0/0", accuracy null, rank null, all answers null) for eligible students in the
 // room. Responders are ranked first (rank 1..N), no-shows follow.
 import express from 'express'
 import crypto from 'crypto'
@@ -83,29 +83,13 @@ router.get('/sessions', requireResearchKey, async (req, res) => {
 
     const sessions = []
     for (const room of rooms) {
-      // Same snapshot the teacher CSV export uses → identical numbers.
-      const { leaderboard, byStudent, stats } = await resultsSnapshot.buildSnapshot(String(room._id))
+      // Never modify the classroom snapshot or expose consent choices to teachers.
+      const { leaderboard, byStudent } = await resultsSnapshot.buildSnapshot(String(room._id))
 
       // Question columns in chronological order (Q1 = first asked). Every byStudent array holds the
       // same approved-question set in newest-first order, so take one and reverse — exactly as the CSV.
       const anySid = Object.keys(byStudent)[0]
       const qCols = anySid ? [...byStudent[anySid]].reverse() : []
-      const statsByQid = new Map((stats.questionStats || []).map((q) => [q.questionId, q]))
-
-      const questions = qCols.map((qc, i) => {
-        const s = statsByQid.get(qc._id)
-        const correctPct = s && s.totalResponses
-          ? Math.round((s.correctCount / s.totalResponses) * 100) : null
-        return {
-          col: `Q${i + 1}`,
-          questionId: qc._id,
-          text: qc.question,
-          type: qc.type,
-          responses: s ? s.totalResponses : 0,
-          correctPct
-        }
-      })
-
       // Population = everyone who joined (roster) UNION anyone who answered. Responders come ranked
       // from the leaderboard; joined-but-silent students are kept as no-show rows (0/0) so the export
       // still accounts for every student in the room, not only those who answered (this is where we
@@ -116,10 +100,26 @@ router.get('/sessions', requireResearchKey, async (req, res) => {
       leaderboard.forEach((e) => ids.add(String(e.studentId)))
       const idList = [...ids]
 
-      const users = await User.find({ _id: { $in: idList } }).select('email name').lean()
+      const users = await User.find({
+        _id: { $in: idList },
+        researchOptOut: { $ne: true } // Legacy accounts predate the opt-out field.
+      }).select('email name').lean()
       const userById = new Map(users.map((u) => [u._id.toString(), u]))
 
-      const students = idList.map((sid) => {
+      // Filter the IDs themselves: a missing lookup must never fall back to a
+      // leaderboard name or an anonymous answer row. Include silent members too.
+      const eligibleIds = idList.filter(sid => userById.has(sid))
+      const questions = qCols.map((qc, i) => ({
+        col: `Q${i + 1}`,
+        questionId: qc._id,
+        text: qc.question,
+        type: qc.type,
+        responses: 0,
+        correctPct: null
+      }))
+      const correct = questions.map(() => 0)
+
+      const students = eligibleIds.map((sid) => {
         const u = userById.get(sid)
         const e = responderById.get(sid)
         if (!e) {
@@ -142,6 +142,10 @@ router.get('/sessions', requireResearchKey, async (req, res) => {
         const answers = {}
         qCols.forEach((qc, i) => {
           const q = byQid.get(qc._id)
+          if (q?.answered) {
+            questions[i].responses++
+            if (q.isCorrect) correct[i]++
+          }
           answers[`Q${i + 1}`] = (!q || !q.answered) ? null : (q.isCorrect ? 'correct' : 'incorrect')
         })
         return {
@@ -159,6 +163,14 @@ router.get('/sessions', requireResearchKey, async (req, res) => {
 
       // Ranked responders first (rank 1..N), then no-shows (rank null) in roster order.
       students.sort((a, b) => (a.rank == null) - (b.rank == null) || (a.rank - b.rank))
+
+      // Close rank gaps and compute percentages only over exported responses.
+      students.forEach((student, i) => {
+        if (student.rank != null) student.rank = i + 1
+      })
+      questions.forEach((q, i) => {
+        if (q.responses) q.correctPct = Math.round(correct[i] / q.responses * 100)
+      })
 
       // maxPoints = sum of the exported polls' configured max points (same question set as the matrix).
       const maxPoints = qCols.reduce((sum, qc) => sum + (qc.maxPoints || 0), 0)
