@@ -13,6 +13,7 @@ import { FailoverStore } from './middleware/rateLimitStore.js'
 // client queues commands, which would hang an answer submit until Redis returns.
 import { initRedis, isRedisReady } from './config/redis.js'
 import { canJoinRoom } from './services/roomJoinAuthz.js'
+import { isSocketAccountAllowed, resolveApprovedRoomQuestion } from './services/socketQuestionAuthz.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
 import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
@@ -413,7 +414,17 @@ const SOCKET_JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-p
 async function authenticateSocket(socket, token) {
   const decoded = jwt.verify(token, SOCKET_JWT_SECRET)
   const User = (await import('./models/User.js')).default
-  const u = await User.findById(decoded.userId).select('role termsVersion').lean()
+  const u = await User.findById(decoded.userId).select('role termsVersion teacherApprovalStatus isActive').lean()
+  // Reject missing, deactivated, or unapproved/rejected teacher accounts at socket auth time so
+  // revoked accounts cannot pass verifyRoomOwner over WebSockets after being blocked on HTTP.
+  if (!isSocketAccountAllowed(u)) {
+    socket.data.userId = null
+    socket.data.role = null
+    connectedUsers.delete(socket.id)
+    const e = new Error('Account not authorized')
+    e.code = (u?.role === 'teacher' && u.teacherApprovalStatus !== 'approved') ? 'TEACHER_NOT_APPROVED' : 'UNAUTHORIZED'
+    throw e
+  }
   // Same Terms of Use gate as HTTP authenticate(): an account that has not accepted the current terms
   // stays unauthenticated (cannot join rooms or receive polls) until it accepts and re-authenticates.
   const { hasAcceptedCurrentTerms } = await import('./config/terms.js')
@@ -504,8 +515,9 @@ async function setLiveQuestion(roomId, questionId) {
     if (outgoing && String(outgoing) !== String(questionId)) {
       await Question.updateOne({ _id: outgoing }, { $set: { closeAt: new Date(Date.now() + GRACE) } })
     }
-    // The incoming poll is now live — clear any stale closeAt (e.g. if it is being re-launched).
-    await Question.updateOne({ _id: questionId }, { $set: { closeAt: null } })
+    // The incoming poll is now live — clear any stale closeAt scoped strictly to this roomId
+    // so a cross-room questionId can never re-open another teacher's superseded poll.
+    await Question.updateOne({ _id: questionId, roomId }, { $set: { closeAt: null } })
     await Room.updateOne({ _id: roomId }, { currentQuestion: questionId })
     // Refresh the shared room-live cache so POST /responses can check the live poll without a Mongo
     // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
@@ -664,20 +676,36 @@ io.on('connection', (socket) => {
   socket.on('question:start', async (data) => {
     const room = await verifyRoomOwner(socket, data?.roomCode)
     if (!room) return
-    if (data.questionId) setLiveQuestion(room._id, data.questionId)
-    io.to(data.roomCode).emit('question:started', {
-      questionId: data.questionId,
-      question: sanitizeQuestionForStudents(data.question),
-      timer: data.timer,
+    // Verify the room is active and load the authoritative approved DB Question for room._id,
+    // then await setLiveQuestion before emitting so fast student answers don't 409 poll_closed.
+    const dbQuestion = await resolveApprovedRoomQuestion({
+      room,
+      rawQuestionId: data?.questionId || data?.question?._id || data?.question?.id
+    })
+    if (!dbQuestion) {
+      socket.emit('room:error', { error: 'Question not found or not approved for this room' })
+      return
+    }
+    await setLiveQuestion(room._id, dbQuestion._id)
+    io.to(room.code).emit('question:started', {
+      questionId: String(dbQuestion._id),
+      question: sanitizeQuestionForStudents(dbQuestion),
+      timer: data?.timer ?? dbQuestion.timeToAnswer,
       startTime: Date.now()
     })
   })
 
   socket.on('question:end', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
-    io.to(data.roomCode).emit('question:ended', {
-      questionId: data.questionId,
-      results: data.results
+    const room = await verifyRoomOwner(socket, data?.roomCode)
+    if (!room || room.endedAt || room.isActive === false) return
+    // Require any targeted questionId to be a valid approved Question in this room.
+    if (data?.questionId) {
+      const dbQuestion = await resolveApprovedRoomQuestion({ room, rawQuestionId: data.questionId })
+      if (!dbQuestion) return
+    }
+    io.to(room.code).emit('question:ended', {
+      questionId: data?.questionId,
+      results: data?.results
     })
   })
 
@@ -688,11 +716,18 @@ io.on('connection', (socket) => {
       console.warn('new_question rejected — not the room owner:', socket.id)
       return
     }
-    if (data.question) {
-      const qId = data.question._id || data.question.id
-      if (qId) setLiveQuestion(room._id, qId)
-      io.to(data.roomCode).emit('new_question', sanitizeQuestionForStudents(data.question))
+    // Reject ended rooms and look up the DB-backed approved question so clients cannot inject
+    // fake payloads, cross-room questionIds, or unapproved drafts into the live classroom stream.
+    const dbQuestion = await resolveApprovedRoomQuestion({
+      room,
+      rawQuestionId: data?.question?._id || data?.question?.id || data?.questionId
+    })
+    if (!dbQuestion) {
+      socket.emit('room:error', { error: 'Question not found or not approved for this room' })
+      return
     }
+    await setLiveQuestion(room._id, dbQuestion._id)
+    io.to(room.code).emit('new_question', sanitizeQuestionForStudents(dbQuestion))
   })
 
   // Video mode: teacher broadcasts their current playback position (forward-seek ceiling for students).
