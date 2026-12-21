@@ -1,5 +1,5 @@
 import express from 'express'
-import { createRoom, getRoomById, getRoomByCode, getRoomsByTeacher, getRoomsByStudent, getActiveRoomsByStudent, updateRoom, deleteRoom } from '../services/roomService.js'
+import { createRoom, getRoomById, getRoomByCode, getRoomsByTeacher, getRoomsByStudent, getActiveRoomsByStudent, getTeacherSummary, updateRoom, deleteRoom } from '../services/roomService.js'
 import { authenticate } from '../middleware/auth.js'
 import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
@@ -51,6 +51,16 @@ router.get('/', authenticate, async (req, res) => {
     } else {
       res.status(403).json({ error: 'Only teachers can view room list' })
     }
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+// Dashboard summary cards for the current teacher (registered before /:id so it isn't read as an id)
+router.get('/stats/summary', authenticate, authorize('teacher'), async (req, res) => {
+  try {
+    const stats = await getTeacherSummary(req.user._id)
+    res.json({ success: true, stats })
   } catch (error) {
     res.status(500).json({ error: error.message })
   }

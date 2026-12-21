@@ -49,46 +49,15 @@ function DashboardPage() {
 
   const fetchTeacherStats = async () => {
     try {
-      // Fetch ALL rooms by paging through the result set (the API caps each page at 100).
-      // Previously this read only the first 20 rooms, so every card below undercounted for
-      // teachers with more than 20 rooms.
-      const headers = { 'Authorization': `Bearer ${token}` }
-      let allRooms = []
-      let page = 1
-      while (true) {
-        const roomsRes = await fetch(`${API_URL}/rooms?page=${page}&limit=100`, { headers })
-        const roomsData = await roomsRes.json()
-        allRooms = allRooms.concat(roomsData.rooms || [])
-        const pages = roomsData.pagination?.pages || 1
-        if (page >= pages) break
-        page++
-      }
-      const activeRooms = allRooms.filter(r => !r.endedAt)
-
-      // Fetch all questions for teacher's rooms
-      let totalPolls = 0
-      let totalResponses = 0
-
-      for (const room of allRooms) {
-        const qRes = await fetch(`${API_URL}/questions?roomId=${room._id}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        })
-        const qData = await qRes.json()
-        totalPolls += (qData.questions || []).length
-
-        const rRes = await fetch(`${API_URL}/responses/stats/room/${room._id}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        })
-        const rData = await rRes.json()
-        totalResponses += (rData.stats?.totalResponses || 0)
-      }
-
-      setStats({
-        totalRooms: allRooms.length,
-        activeRooms: activeRooms.length,
-        totalPolls,
-        totalResponses
+      // One request for all four cards, totalled on the server across ALL the teacher's rooms.
+      // (This used to loop over every room with two requests each, one after the other, so it got
+      // slower with every room, and it counted at most 50 questions per room.)
+      const res = await fetch(`${API_URL}/rooms/stats/summary`, {
+        headers: { 'Authorization': `Bearer ${token}` }
       })
+      const data = await res.json()
+      if (!res.ok || !data.stats) throw new Error(data.error || `HTTP ${res.status}`)
+      setStats(data.stats)
     } catch (err) {
       console.error('Failed to fetch teacher stats:', err)
     }

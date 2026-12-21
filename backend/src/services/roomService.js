@@ -77,6 +77,27 @@ export const updateRoom = async (roomId, updates) => {
   return room
 }
 
+// Teacher dashboard cards in one round trip: room counts plus question and response totals across ALL
+// the teacher's rooms. Replaces the dashboard's per-room loop (two requests per room, one after the
+// other), which was slow for teachers with many rooms and counted at most 50 questions per room.
+// Polls count every question in the room, whatever its status, as the old loop did.
+export const getTeacherSummary = async (teacherId) => {
+  const rooms = await Room.find({ teacher: teacherId }, { _id: 1, endedAt: 1 }).lean()
+  const roomIds = rooms.map(r => r._id)
+  const [totalPolls, totalResponses] = roomIds.length
+    ? await Promise.all([
+      Question.countDocuments({ roomId: { $in: roomIds } }),
+      Response.countDocuments({ roomId: { $in: roomIds } })
+    ])
+    : [0, 0]
+  return {
+    totalRooms: rooms.length,
+    activeRooms: rooms.filter(r => !r.endedAt).length,
+    totalPolls,
+    totalResponses
+  }
+}
+
 export const deleteRoom = async (roomId) => {
   const room = await Room.findByIdAndDelete(roomId)
   if (!room) {
