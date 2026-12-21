@@ -22,7 +22,7 @@ import { saveTranscript, getTranscripts } from '../services/transcriptService'
 import { lastSegmentInData, segmentToStart } from '../lib/segments'
 import { installUnlockOnInteraction } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
-import { transcribeAudio, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
+import { transcribeAudioWithRetry, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
 import { startMeetingCapture } from '../lib/meetingAudio'
 import { showAlert } from '../lib/appDialog'
@@ -71,7 +71,9 @@ function RoomDetailPage() {
   const segmentTranscriptRef = useRef('')
   const recordingActiveRef = useRef(false)
   const selectedMimeTypeRef = useRef('audio/webm')
-  const mediaRecorderStopPromiseRef = useRef(null)
+  // One promise per recorder window, settled once its chunk's transcription returns. Several can be
+  // pending at once, since a chunk is sent while the next window is already recording.
+  const pendingWindowsRef = useRef(new Set())
 
   // Transcription queue for ordered processing
   const transcriptionQueueRef = useRef([])
@@ -648,10 +650,10 @@ function RoomDetailPage() {
         return
       }
 
-      const result = await transcribeAudio(wavBlob)
+      const result = await transcribeAudioWithRetry(wavBlob)
       addToTranscriptionQueue(sequence, result.text || '')
     } catch (error) {
-      console.error(`[TRANSCRIPTION] Error for sequence ${sequence}:`, error.message)
+      console.error(`[TRANSCRIPTION] Dropped sequence ${sequence} after retry:`, error.message)
       addToTranscriptionQueue(sequence, '')
     }
   }, [room?._id, addToTranscriptionQueue])
@@ -664,7 +666,7 @@ function RoomDetailPage() {
     const mediaRecorder = new MediaRecorder(streamRef.current, { mimeType: selectedMimeTypeRef.current })
     mediaRecorderRef.current = mediaRecorder
 
-    mediaRecorderStopPromiseRef.current = new Promise((resolve) => {
+    const windowDone = new Promise((resolve) => {
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
           chunks.push(event.data)
@@ -677,12 +679,10 @@ function RoomDetailPage() {
       }
 
       mediaRecorder.onstop = async () => {
-        // This recorder may have been SUPERSEDED by a newer window (a fast pause->play, or a
-        // pause->play that lands during the transcription round-trip below, starts a fresh
-        // recorder and repoints mediaRecorderRef). A superseded recorder must not touch the shared
-        // stop-timer or re-arm the loop, or it would clear the new window's timer and spawn a
-        // duplicate recorder — which is what silently stalls transcription on production. It still
-        // ships its own captured audio.
+        // This recorder may have been SUPERSEDED by a newer window (the 10 s rotation below, a fast
+        // pause->play, or a pause->play during the transcription round-trip all start a fresh
+        // recorder and repoint mediaRecorderRef). A superseded recorder must not touch the shared
+        // stop-timer, or it would clear the new window's timer. It still ships its own captured audio.
         if (mediaRecorderRef.current === mediaRecorder && transcriptionIntervalRef.current) {
           clearTimeout(transcriptionIntervalRef.current)
           transcriptionIntervalRef.current = null
@@ -692,21 +692,27 @@ function RoomDetailPage() {
         console.log(`[TRANSCRIPTION] Sending sequence ${sequence}, size: ${audioBlob.size} bytes`)
         await sendForTranscription(audioBlob, sequence)
         resolve()
-
-        // Re-check identity AFTER the async send: only the current window may re-arm the loop.
-        if (mediaRecorderRef.current === mediaRecorder && recordingActiveRef.current) {
-          startTranscriptionWindow()
-        }
       }
     })
+    pendingWindowsRef.current.add(windowDone)
+    windowDone.then(() => pendingWindowsRef.current.delete(windowDone))
 
     mediaRecorder.start()
     transcriptionIntervalRef.current = setTimeout(() => {
-      if (mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop()
+      if (mediaRecorder.state === 'inactive') return
+      mediaRecorder.stop()
+      // Start the next window NOW, not after this chunk's transcription round-trip: the loop used
+      // to wait for convert + upload + Whisper before recording again, so speech in that wait was
+      // never recorded (0.5-0.9 s per 10 s locally, more when rooms queue at the server).
+      if (mediaRecorderRef.current === mediaRecorder && recordingActiveRef.current) {
+        startTranscriptionWindow()
       }
     }, 10000)
   }, [sendForTranscription])
+
+  // A stop waits for EVERY window still pending, not just the last one: an earlier chunk may still
+  // be at the server when the final one is sent.
+  const waitForPendingTranscriptions = () => Promise.all([...pendingWindowsRef.current])
   
   const startRecording = async ({ resetSegment = true } = {}) => {
     if (recordingActiveRef.current) return
@@ -796,10 +802,7 @@ function RoomDetailPage() {
       mediaRecorderRef.current.stop()
     }
 
-    if (mediaRecorderStopPromiseRef.current) {
-      await mediaRecorderStopPromiseRef.current
-      mediaRecorderStopPromiseRef.current = null
-    }
+    await waitForPendingTranscriptions()
 
     // Wait briefly for transcription queue updates from the final chunk.
     await new Promise(resolve => setTimeout(resolve, 500))
@@ -1000,7 +1003,7 @@ function RoomDetailPage() {
     recordingActiveRef.current = false
     if (transcriptionIntervalRef.current) { clearTimeout(transcriptionIntervalRef.current); transcriptionIntervalRef.current = null }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') mediaRecorderRef.current.stop()
-    if (mediaRecorderStopPromiseRef.current) { await mediaRecorderStopPromiseRef.current; mediaRecorderStopPromiseRef.current = null }
+    await waitForPendingTranscriptions()
     await new Promise(resolve => setTimeout(resolve, 500))
     await processTranscriptionQueue()
     if (segmentTimerRef.current) { clearInterval(segmentTimerRef.current); segmentTimerRef.current = null }

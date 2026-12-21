@@ -19,10 +19,28 @@ export const transcribeAudio = async (audioBlob) => {
   })
   
   if (!response.ok) {
-    throw new Error(`Transcription failed: ${response.statusText}`)
+    const error = new Error(`Transcription failed: ${response.statusText}`)
+    error.status = response.status
+    throw error
   }
   
   return response.json()
+}
+
+// transcribeAudio, tried once more after a short pause if the server or network failed (5xx, timeout,
+// connection drop). A 4xx (bad audio, expired login) would fail again, so it is not retried. Without
+// this, one failed request silently dropped 10 s of the transcript.
+export const transcribeAudioWithRetry = async (audioBlob, { retries = 1, delayMs = 1000 } = {}) => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await transcribeAudio(audioBlob)
+    } catch (error) {
+      const retryable = !error.status || error.status >= 500
+      if (!retryable || attempt >= retries) throw error
+      console.warn(`[TRANSCRIPTION] ${error.message}, retrying`)
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+    }
+  }
 }
 
 // Convert blob to base64
