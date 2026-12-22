@@ -71,6 +71,7 @@ export const roomSettingsSchema = z.object({
     message: 'Question type distribution must add up to 100'
   }).optional(),
   anonymousLeaderboard: z.boolean().optional(),
+  classChime: z.boolean().optional(),
   anonymityPercent: z.number().int().min(0).max(100).optional(),   // dialog 0-100
   revealBottomToStudents: z.boolean().optional()
 })

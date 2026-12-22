@@ -37,6 +37,14 @@ describe('useGeneratedBatchCues (teacher side)', () => {
     expect(socket.emit).not.toHaveBeenCalled()
   })
 
+  it('class chime off: no teacher chime and no questions:ready when a batch arrives', () => {
+    const socket = makeSocket()
+    const { rerender } = renderHook(({ open }) => useGeneratedBatchCues(open, socket, 'ABC123', false), { initialProps: { open: false } })
+    rerender({ open: true })
+    expect(playTeacherReady).not.toHaveBeenCalled()
+    expect(socket.emit).not.toHaveBeenCalled()
+  })
+
   it('still chimes locally when the socket is not ready, without throwing', () => {
     const { rerender } = renderHook(({ open }) => useGeneratedBatchCues(open, null, undefined), { initialProps: { open: false } })
     rerender({ open: true })

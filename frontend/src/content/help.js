@@ -78,7 +78,7 @@ export const HELP_SECTIONS = [
     id: 'live-console', role: T, icon: SlidersHorizontal, title: 'The live room console',
     routes: [/^\/teacher\/room\/[^/]+\/?$/],
     body: [
-      'This is your control panel while a room is live. Top row: the room Code with Copy, the live Participants count, then Paste & Generate, Create Q, the bell (chime on/off for this device), Settings and End Room.',
+      'This is your control panel while a room is live. Top row: the room Code with Copy, the live Participants count, then Paste & Generate, Create Q, the bell (chimes on/off for the whole class: when you turn it off, no student hears a chime either), Settings and End Room.',
       'Below: the green microphone (Start Recording) in Normal mode, the embedded video with "Share this tab\'s audio" in Video mode, or Share meeting tab with Pause listening, Stop sharing and Include my mic in Meeting mode; the Current Segment Transcription panel with Generate Q; Questions in this room (everything asked so far); and the live Leaderboard.',
       'The line under the microphone sums up your settings in plain words, for example "2 questions every 2 minutes, 30 seconds to answer", with difficulty, points and the question generator below it. Change opens Settings.',
       'Adjust Settings before you start recording. End Room closes the room for everyone and compiles the results.',
@@ -222,7 +222,7 @@ export const HELP_SECTIONS = [
     id: 'answering', role: S, icon: CircleHelp, title: 'Answering questions', ordered: true,
     routes: [/^\/student\/session\/[^/]+\/?$/],
     body: [
-      'When the teacher\'s questions are ready, a five-second chime rings so you know it is question time (once per segment). If your browser blocked the sound, tap "Enable sound" once; the bell button next to Leave mutes it on this device.',
+      'When the teacher\'s questions are ready, a five-second chime rings so you know it is question time (once per segment). If your browser blocked the sound, tap "Enable sound" once; the bell button next to Leave mutes it on this device. If your teacher turns chimes off for the class, the bell is greyed out and there is no chime.',
       'When the teacher launches a poll, the question takes over your screen with a large countdown (the teacher\'s time to answer).',
       'Pick your answer: MCQ and True/False want one choice; MSQ (multiple-select) wants every correct option — select all that apply. It locks in and Answer Submitted appears.',
       'Answer before the timer runs out — points reward both correctness and speed. Between questions you see Waiting for Next Question with your Past Questions and the Leaderboard.',

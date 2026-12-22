@@ -152,6 +152,12 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
     }
 
     const updatedRoom = await updateRoom(req.params.id, req.body)
+
+    // A settings save may flip the class-wide chime switch: tell everyone in the room so student bells
+    // lock / unlock at once (late joiners get it on room:join).
+    if (req.body.settings && updatedRoom?.settings) {
+      req.app.get('io')?.to(room.code).emit('room:chime', { enabled: updatedRoom.settings.classChime !== false })
+    }
     
     // If room is being ended, emit socket event to notify all participants
     if (req.body.isActive === false && updatedRoom.endedAt) {

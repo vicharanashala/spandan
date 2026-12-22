@@ -70,6 +70,25 @@ describe('StudentRoomPage — question-time cue', () => {
     expect(screen.queryByText(/Enable sound/)).toBeNull()
   })
 
+  it('teacher turns chimes off: bell locked, no chime; back on: bell unlocks and chimes again', async () => {
+    mount()
+    await screen.findByRole('heading', { name: 'Smoke room' })
+    const bell = () => screen.getByRole('button', { name: /chime|Sound/i })
+    expect(bell()).not.toHaveAttribute('aria-disabled')
+
+    await act(async () => { fire('room:chime', { enabled: false }) })
+    expect(bell()).toHaveAttribute('aria-disabled', 'true')
+    expect(bell()).toHaveAccessibleName('Your teacher has turned chimes off for this class')
+    expect(bell()).toHaveAccessibleName('Your teacher has turned chimes off for this class')
+    await act(async () => { fire('questions:ready') })
+    expect(playStudentQuestion).not.toHaveBeenCalled()
+
+    await act(async () => { fire('room:chime', { enabled: true }) })
+    expect(bell()).not.toHaveAttribute('aria-disabled')
+    await act(async () => { fire('questions:ready') })
+    expect(playStudentQuestion).toHaveBeenCalledTimes(1)
+  })
+
   it('shows "Enable sound" when the browser blocked the chime; one tap enables it', async () => {
     playStudentQuestion.mockResolvedValueOnce('blocked')
     mount()
@@ -90,9 +109,10 @@ describe('StudentRoomPage — question-time cue', () => {
     const leave = screen.getByText('Leave')
     const bell = screen.getByRole('button', { name: /Sound on/ })
     expect(bell.querySelector('svg')).not.toBeNull()                    // the bell icon
-    expect(leave.parentElement).toBe(bell.parentElement)                 // same flex row
+    const wrap = bell.parentElement                                      // bell + its tooltip holder
+    expect(leave.parentElement).toBe(wrap.parentElement)                 // same flex row
     const siblings = Array.from(leave.parentElement.children)
-    expect(siblings.indexOf(bell)).toBeLessThan(siblings.indexOf(leave)) // bell before Leave
+    expect(siblings.indexOf(wrap)).toBeLessThan(siblings.indexOf(leave)) // bell before Leave
     const row = leave.parentElement.parentElement
     expect(row).toHaveTextContent('Connected')
   })

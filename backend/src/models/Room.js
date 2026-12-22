@@ -54,6 +54,9 @@ const roomSchema = new mongoose.Schema({
     // anonymityPercent% of the class (the lowest scorers) and 'Anonymous #<rank>' for everyone else.
     // OFF = names shown as normal (default).
     anonymousLeaderboard: { type: Boolean, default: false },
+    // Class-wide chime switch (the teacher's bell in the console). OFF = no "questions ready" chime for
+    // the teacher or any student in this room; each student's own bell can only mute their device.
+    classChime: { type: Boolean, default: true },
     anonymityPercent: { type: Number, default: 20, min: 0, max: 100 },
     // Only meaningful while anonymousLeaderboard is ON. When the teacher turns this ON, students ALSO
     // see the real names of the bottom anonymityPercent% (the same lowest-scorer slice the teacher

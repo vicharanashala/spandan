@@ -8,5 +8,6 @@ describe('Room settings defaults', () => {
     expect(room.settings.segmentTime).toBe(10)
     expect(room.settings.questionsPerSegment).toBe(5)
     expect(room.settings.questionTypeMix.toObject()).toEqual({ MCQ: 0, TF: 100, MSQ: 0 })
+    expect(room.settings.classChime).toBe(true)
   })
 })

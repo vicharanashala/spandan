@@ -620,6 +620,8 @@ io.on('connection', (socket) => {
       if (vp) socket.emit('video:progress', { time: vp.time, playing: vp.playing })
       // If the teacher's question popup is currently open, a late-joining student must start paused.
       if (videoPaused.get(roomCode)) socket.emit('video:pause')
+      // Current class-wide chime switch, so a (re)joining student's bell is locked or unlocked correctly.
+      socket.emit('room:chime', { enabled: room.settings?.classChime !== false })
     } catch (error) {
       console.error('Error in room:join:', error)
       socket.emit('room:error', { error: 'Failed to join room' })
@@ -724,7 +726,9 @@ io.on('connection', (socket) => {
   // never sends this) → every student in the room gets a one-off "question time" cue. No payload, no
   // state: late joiners are not replayed this (they see the paused video / current question instead).
   socket.on('questions:ready', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
+    const room = await verifyRoomOwner(socket, data?.roomCode)
+    if (!room) return
+    if (room.settings?.classChime === false) return // teacher turned the chime off for the whole class
     socket.to(data.roomCode).emit('questions:ready')
   })
 

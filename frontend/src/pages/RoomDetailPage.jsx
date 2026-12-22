@@ -20,7 +20,7 @@ import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
 import { saveTranscript, getTranscripts } from '../services/transcriptService'
 import { lastSegmentInData, segmentToStart } from '../lib/segments'
-import { installUnlockOnInteraction } from '../lib/sounds'
+import { installUnlockOnInteraction, setSoundEnabled } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
 import { transcribeAudioWithRetry, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
@@ -123,7 +123,8 @@ function RoomDetailPage() {
     questionProvider: 'minimax',
     questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 },
     timeToAnswer: 30,
-    points: 100
+    points: 100,
+    classChime: true
   })
   const [totalParticipants, setTotalParticipants] = useState(0)
   const [answerCounts, setAnswerCounts] = useState({}) // questionId -> count
@@ -912,7 +913,20 @@ function RoomDetailPage() {
   const generatedPopupOpen = (showQuestionPopup && pendingQuestions.length > 0)
     || (showTextQuestionPopup && pendingTextQuestions.length > 0)
   useEffect(() => { installUnlockOnInteraction() }, [])
-  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code)
+  // Class-wide chime switch (the console bell): saved on the room, so it also mutes every student.
+  const classChimeOn = roomSettings.classChime !== false
+  const toggleClassChime = async (next) => {
+    const newSettings = { ...roomSettings, classChime: next }
+    setRoomSettings(newSettings)
+    if (next) setSoundEnabled(true) // the teacher hears it again on this device too
+    try {
+      await updateRoom(room._id, { settings: newSettings })
+    } catch (err) {
+      console.error('Failed to save the class chime setting:', err)
+      setRoomSettings(prev => ({ ...prev, classChime: !next }))
+    }
+  }
+  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code, classChimeOn)
 
   const resumeTeacherVideo = () => {
     // Tell students the popup window is over so they resume + jump to the live edge (fire even if the
@@ -1559,8 +1573,12 @@ function RoomDetailPage() {
               </button>
             )}
 
-            {/* Sound on/off for the attention chimes (per device) */}
-            <SoundToggle />
+            {/* Chimes on/off for the whole class (teacher and every student) */}
+            <SoundToggle
+              enabled={classChimeOn}
+              onToggle={toggleClassChime}
+              labels={{ on: 'Class chime on — click to turn chimes off for everyone', off: 'Class chime off — click to turn chimes on for everyone' }}
+            />
 
             {/* Settings Dropdown */}
             <div style={{ position: 'relative' }} ref={settingsRef}>

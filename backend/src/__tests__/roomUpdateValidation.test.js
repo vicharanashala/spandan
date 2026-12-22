@@ -80,6 +80,11 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
       expect(firstError({ settings: { questionTypeMix: { MCQ: 0, TF: 90, MSQ: 0 } } }).message).toMatch(/add up to 100/)
       expect(ok({ settings: { questionTypeMix: { MCQ: 50, TF: 30, MSQ: 20 } } })).toBe(true)
     })
+    it('accepts the class-wide chime switch only as a boolean', () => {
+      expect(ok({ settings: { ...fullSettings, classChime: false } })).toBe(true)
+      expect(ok({ settings: { ...fullSettings, classChime: true } })).toBe(true)
+      expect(ok({ settings: { classChime: 'off' } })).toBe(false)
+    })
     it('rejects anonymityPercent outside 0-100', () => {
       expect(ok({ settings: { anonymityPercent: 101 } })).toBe(false)
     })

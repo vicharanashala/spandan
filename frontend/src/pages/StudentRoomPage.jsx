@@ -58,6 +58,10 @@ function StudentRoomPage() {
   // True when a "question time" chime could not play because the browser has not seen a user gesture on
   // this page yet (e.g. after a reload). Shows a one-tap "Enable sound" button; cleared once sound works.
   const [soundBlocked, setSoundBlocked] = useState(false)
+  // Teacher's class-wide chime switch. Off = this student's bell is locked off (their own choice is kept).
+  const [classChimeOn, setClassChimeOn] = useState(true)
+  const classChimeRef = useRef(true)
+  const applyClassChime = (on) => { classChimeRef.current = on; setClassChimeOn(on) }
   // One-time hint for new students (per device). Dismissed with ✕; never shown again on this browser.
   const [showHint, setShowHint] = useState(() => { try { return localStorage.getItem('spandan.studentHintSeen') !== '1' } catch (e) { return true } })
   const dismissHint = () => { setShowHint(false); try { localStorage.setItem('spandan.studentHintSeen', '1') } catch (e) { /* ignore */ } }
@@ -202,7 +206,9 @@ function StudentRoomPage() {
     const handleVideoPause = () => setTeacherVideoPaused(true)
     const handleVideoResume = () => setTeacherVideoPaused(false)
     // Teacher's GENERATED batch arrived (once per segment / Paste & Generate; never for Create Q).
+    const handleRoomChime = (data) => applyClassChime(data?.enabled !== false)
     const handleQuestionsReady = async () => {
+      if (!classChimeRef.current) return // the server already drops it; guard a race with the switch
       const r = await playStudentQuestion()
       if (r === 'blocked') setSoundBlocked(true)
     }
@@ -214,6 +220,7 @@ function StudentRoomPage() {
     socket.on('video:pause', handleVideoPause)
     socket.on('video:resume', handleVideoResume)
     socket.on('questions:ready', handleQuestionsReady)
+    socket.on('room:chime', handleRoomChime)
     socket.on('connect', handleReconnect)
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
@@ -233,6 +240,7 @@ function StudentRoomPage() {
       socket.off('video:pause', handleVideoPause)
       socket.off('video:resume', handleVideoResume)
       socket.off('questions:ready', handleQuestionsReady)
+      socket.off('room:chime', handleRoomChime)
       socket.off('connect', handleReconnect)
       socket.off('room:ended')
       if (resultsNavTimerRef.current) clearTimeout(resultsNavTimerRef.current)
@@ -244,6 +252,7 @@ function StudentRoomPage() {
     try {
       const roomData = await joinRoomByCode(roomCode)
       setRoom(roomData)
+      applyClassChime(roomData?.settings?.classChime !== false)
       if (user?._id && socket) {
         // Join via socket - room:joined confirms the student was added to RoomMember
         return new Promise((resolve, reject) => {
@@ -517,9 +526,9 @@ function StudentRoomPage() {
               </span>
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            {/* Sound on/off for the question-time chime (per device) */}
-            <SoundToggle />
-            {soundBlocked && (
+            {/* Sound on/off for the question-time chime (per device; locked off when the teacher turns chimes off) */}
+            <SoundToggle locked={!classChimeOn} lockedLabel="Your teacher has turned chimes off for this class" />
+            {soundBlocked && classChimeOn && (
               <button
                 onClick={enableSound}
                 title="Your browser blocked the chime until you interact with the page — tap once to enable it"
