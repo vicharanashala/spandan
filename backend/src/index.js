@@ -61,6 +61,12 @@ const requestTimeout = (req, res, next) => {
 
 const app = express()
 const httpServer = createServer(app)
+
+// A rejected promise nobody awaits (e.g. a socket handler hit with a malformed payload) must not take
+// the whole API down; Node's default is to exit the process. Log it and keep serving.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason)
+})
 const io = new Server(httpServer, {
   cors: {
     origin: (origin, callback) => {
@@ -570,7 +576,10 @@ io.on('connection', (socket) => {
 
   // Join room — identity is taken from the AUTHENTICATED socket, not the client payload
   // (so a client can't join/register as another user).
-  socket.on('room:join', async ({ roomCode }) => {
+  // Payloads come straight from the client: never destructure them in the parameter list (an empty
+  // or null payload would throw) and only accept a string room code.
+  socket.on('room:join', async (data) => {
+    const roomCode = typeof data?.roomCode === 'string' ? data.roomCode : null
     const userId = socket.data?.userId
     const role = socket.data?.role
     if (!userId) { socket.emit('room:error', { error: 'Not authenticated' }); return }
@@ -629,10 +638,11 @@ io.on('connection', (socket) => {
   })
 
   // Leave room — identity from the authenticated socket.
-  socket.on('room:leave', async ({ roomCode }) => {
+  socket.on('room:leave', async (data) => {
+    const roomCode = typeof data?.roomCode === 'string' ? data.roomCode : null
     const userId = socket.data?.userId
     const role = socket.data?.role
-    if (!roomCode) return
+    if (!roomCode || !userId) return // only an authenticated socket can leave (and trigger the count broadcast)
     try {
       const Room = (await import('./models/Room.js')).default
       const RoomMember = (await import('./models/RoomMember.js')).default
