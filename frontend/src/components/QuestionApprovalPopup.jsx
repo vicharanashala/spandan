@@ -112,7 +112,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
 
   const getTypeLabel = (type) => {
     switch (type) {
-      case 'MCQ': return 'Multiple Choice (Single Answer)'
+      case 'MCQ': return 'MCQ'
       case 'TF': return 'True / False'
       case 'MSQ': return 'Multiple Select'
       default: return type

@@ -144,7 +144,7 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Use Create Q when you want full control and no AI — you write the question yourself. (No chime for this one; it is your own typing.)',
-      'Pick a Question Type: Single Answer (MCQ), True/False, or Multi Answer (MSQ).',
+      'Pick a Question Type: MCQ, True/False, or MSQ.',
       'Type the question, add the options with + Add Option, mark the correct one(s), set Time to answer and Points.',
       'Click Launch Question to send it straight to students with the answer timer.',
     ],

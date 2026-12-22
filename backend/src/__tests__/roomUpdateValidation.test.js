@@ -74,6 +74,11 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
     })
     it('rejects a type-mix share outside 0-100', () => {
       expect(ok({ settings: { questionTypeMix: { MCQ: 120 } } })).toBe(false)
+      // The three percentages must add up to exactly 100 (the Settings dialog blocks Save otherwise).
+      expect(ok({ settings: { questionTypeMix: { MCQ: 0, TF: 98, MSQ: 0 } } })).toBe(false)
+      expect(ok({ settings: { questionTypeMix: { MCQ: 50, TF: 30, MSQ: 30 } } })).toBe(false)
+      expect(firstError({ settings: { questionTypeMix: { MCQ: 0, TF: 90, MSQ: 0 } } }).message).toMatch(/add up to 100/)
+      expect(ok({ settings: { questionTypeMix: { MCQ: 50, TF: 30, MSQ: 20 } } })).toBe(true)
     })
     it('rejects anonymityPercent outside 0-100', () => {
       expect(ok({ settings: { anonymityPercent: 101 } })).toBe(false)

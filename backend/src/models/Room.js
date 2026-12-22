@@ -40,14 +40,14 @@ const roomSchema = new mongoose.Schema({
     // Quiz settings
     timeToAnswer: { type: Number, default: 30 },
     points: { type: Number, default: 100 },
-    segmentTime: { type: Number, default: 2 },
-    questionsPerSegment: { type: Number, default: 2 },
+    segmentTime: { type: Number, default: 10 },
+    questionsPerSegment: { type: Number, default: 5 },
     difficulty: { type: String, default: 'medium' },
     questionProvider: { type: String, default: 'minimax' },
     questionTypeMix: {
-      MCQ: { type: Number, default: 50 },
-      TF: { type: Number, default: 30 },
-      MSQ: { type: Number, default: 20 }
+      MCQ: { type: Number, default: 0 },
+      TF: { type: Number, default: 100 },
+      MSQ: { type: Number, default: 0 }
     },
     // Anonymous leaderboard. When ON, students see only an anonymised top-N board (every row
     // 'Anonymous #<rank>', no self-highlight); the teacher sees real names for the BOTTOM

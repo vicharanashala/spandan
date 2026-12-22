@@ -7,12 +7,15 @@ const DIFFICULTY_LEVELS = ['easy', 'medium', 'hard']
 // Segment Time is a free whole-minute input, 1–15 min (was a fixed 1/2/3/5/10/15/20/30 button list).
 const SEGMENT_MIN = 1
 const SEGMENT_MAX = 15
-const SEGMENT_DEFAULT = 2
+const SEGMENT_DEFAULT = 10
 const clampSegmentTime = (v) => {
   const n = parseInt(v, 10)
   if (Number.isNaN(n)) return SEGMENT_DEFAULT // empty / non-numeric → default (0 must clamp to 1, not fall back)
   return Math.min(SEGMENT_MAX, Math.max(SEGMENT_MIN, n))
 }
+const DEFAULT_TYPE_MIX = { MCQ: 0, TF: 100, MSQ: 0 }
+// Sum of the question type percentages; Save is allowed only when it is exactly 100.
+export const typeMixTotal = (mix) => ['MCQ', 'TF', 'MSQ'].reduce((sum, t) => sum + (Number((mix || DEFAULT_TYPE_MIX)[t]) || 0), 0)
 
 function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
   const [localSettings, setLocalSettings] = useState(settings)
@@ -40,7 +43,11 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
     setLoadingProviders(false)
   }
 
+  const mixTotal = typeMixTotal(localSettings?.questionTypeMix)
+  const mixValid = mixTotal === 100
+
   const handleSave = () => {
+    if (!mixValid) return
     onSave(localSettings)
     onClose()
   }
@@ -182,7 +189,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             <button
               onClick={() => setLocalSettings(prev => ({ 
                 ...prev, 
-                questionsPerSegment: Math.max(1, (prev.questionsPerSegment || 2) - 1)
+                questionsPerSegment: Math.max(1, (prev.questionsPerSegment || 5) - 1)
               }))}
               style={{
                 width: '36px',
@@ -205,12 +212,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               minWidth: '40px',
               textAlign: 'center'
             }}>
-              {localSettings.questionsPerSegment || 2}
+              {localSettings.questionsPerSegment || 5}
             </span>
             <button
               onClick={() => setLocalSettings(prev => ({ 
                 ...prev, 
-                questionsPerSegment: Math.min(10, (prev.questionsPerSegment || 2) + 1)
+                questionsPerSegment: Math.min(10, (prev.questionsPerSegment || 5) + 1)
               }))}
               style={{
                 width: '36px',
@@ -328,12 +335,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
                   onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
-                  value={localSettings.questionTypeMix?.[type] ??
-                    (type === 'MCQ' ? 0 : type === 'TF' ? 100 : 0)}
+                  aria-label={`${type} percentage`}
+                  value={localSettings.questionTypeMix?.[type] ?? DEFAULT_TYPE_MIX[type]}
                   onChange={(e) => setLocalSettings(prev => ({
                     ...prev,
                     questionTypeMix: {
-                      ...(prev.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 }),
+                      ...(prev.questionTypeMix || DEFAULT_TYPE_MIX),
                       [type]: parseInt(e.target.value) || 0
                     }
                   }))}
@@ -353,6 +360,11 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
             Percentages for question types when generating 4+ questions
           </p>
+          {!mixValid && (
+            <p role="alert" style={{ margin: '6px 0 0', fontSize: '12px', fontWeight: 600, color: 'var(--danger, #dc2626)' }}>
+              The three values must add up to 100% (now {mixTotal}%).
+            </p>
+          )}
         </div>
 
         {/* Time to answer */}
@@ -575,6 +587,8 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
         <button
           onClick={handleSave}
+          disabled={!mixValid}
+          title={mixValid ? undefined : 'Question type distribution must add up to 100%'}
           style={{
             width: '100%',
             padding: '12px',
@@ -584,7 +598,8 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             color: 'white',
             fontSize: '14px',
             fontWeight: '600',
-            cursor: 'pointer'
+            cursor: mixValid ? 'pointer' : 'not-allowed',
+            opacity: mixValid ? 1 : 0.5
           }}
         >
           Save Settings

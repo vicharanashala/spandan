@@ -6,7 +6,7 @@ const PROVIDER_NAMES = { minimax: 'MiniMax', openai: 'OpenAI', anthropic: 'Claud
 // "2 questions every 2 minutes, 30 seconds to answer". An answer time of 0 / unset means the default
 // 30 s everywhere (launch, student timer, server), so that is what is shown.
 export const settingsSummary = (st) =>
-  `${plural(st.questionsPerSegment || 0, 'question')} every ${plural(st.segmentTime || 2, 'minute')}, ${plural(st.timeToAnswer || 30, 'second')} to answer`
+  `${plural(st.questionsPerSegment || 0, 'question')} every ${plural(st.segmentTime || 10, 'minute')}, ${plural(st.timeToAnswer || 30, 'second')} to answer`
 
 // "Medium · 100 points · MiniMax"
 export const settingsDetails = (st) => {

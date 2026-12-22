@@ -255,9 +255,9 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
                   cursor: 'pointer'
                 }}
               >
-                {type === 'MCQ' && 'Single Answer'}
+                {type === 'MCQ' && 'MCQ'}
                 {type === 'TF' && 'True/False'}
-                {type === 'MSQ' && 'Multi Answer'}
+                {type === 'MSQ' && 'MSQ'}
               </button>
             ))}
           </div>

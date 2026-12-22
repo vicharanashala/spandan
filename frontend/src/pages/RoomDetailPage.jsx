@@ -117,8 +117,8 @@ function RoomDetailPage() {
   const [isPendingReview, setIsPendingReview] = useState(false)
   const [generateQEnabled, setGenerateQEnabled] = useState(true) // fail-safe button
   const [roomSettings, setRoomSettings] = useState({
-    segmentTime: 2,
-    questionsPerSegment: 2,
+    segmentTime: 10,
+    questionsPerSegment: 5,
     difficulty: 'medium',
     questionProvider: 'minimax',
     questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 },

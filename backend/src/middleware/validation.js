@@ -67,6 +67,8 @@ export const roomSettingsSchema = z.object({
     MCQ: z.number().int().min(0).max(100).optional(),
     TF: z.number().int().min(0).max(100).optional(),
     MSQ: z.number().int().min(0).max(100).optional()
+  }).refine((m) => (m.MCQ ?? 0) + (m.TF ?? 0) + (m.MSQ ?? 0) === 100, {
+    message: 'Question type distribution must add up to 100'
   }).optional(),
   anonymousLeaderboard: z.boolean().optional(),
   anonymityPercent: z.number().int().min(0).max(100).optional(),   // dialog 0-100

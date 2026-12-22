@@ -235,7 +235,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
               <span style={{ fontSize: '14px', display: 'inline-flex', color: 'var(--text-secondary)' }}><Hash size={15} aria-hidden="true" /></span>
               <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Count:</span>
               <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                {roomSettings.questionsPerSegment || 2} questions
+                {roomSettings.questionsPerSegment || 5} questions
               </span>
             </div>
           </div>
