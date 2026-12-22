@@ -9,6 +9,7 @@ import { checkRoomOwnership } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
 import { debug } from '../utils/debug.js'
+import { isObjectIdString } from '../middleware/noOperators.js'
 const router = express.Router()
 
 // How many ranks are shown PUBLICLY to a student (the rest see only their own row). Must match the
@@ -108,6 +109,9 @@ router.post('/', authorize('student'), async (req, res) => {
     
     const { roomId, questionId, selectedOptions, responseTime } = req.body
     const studentId = req.user._id // Must be authenticated user
+    if (!isObjectIdString(roomId) || !isObjectIdString(questionId)) {
+      return res.status(400).json({ error: 'Invalid roomId or questionId' })
+    }
 
     // Verify student is in the room (member of RoomMember) — cached (Fix 4), DB fallback on miss.
     const isMember = await isRoomMember(RoomMember, roomId, studentId)
@@ -281,6 +285,11 @@ router.get('/', async (req, res) => {
     // Must provide at least roomId
     if (!roomId) {
       return res.status(400).json({ error: 'roomId is required' })
+    }
+    // A single id each: an array (?roomId=a&roomId=b) would become $in and pass the owner check on one
+    // room while reading another.
+    if (!isObjectIdString(roomId) || (studentId !== undefined && !isObjectIdString(studentId))) {
+      return res.status(400).json({ error: 'Invalid roomId or studentId' })
     }
 
     // Verify room exists

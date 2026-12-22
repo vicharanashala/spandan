@@ -5,6 +5,7 @@ import { getGenerationQueue } from '../services/generationQueue.js'
 import { stripObject } from '../utils/sanitize.js'
 import { checkRoomOwnership } from '../utils/roomOwnership.js'
 import { logApproval, logDecisions } from '../services/questionReviewService.js'
+import { isObjectIdString } from '../middleware/noOperators.js'
 
 const router = express.Router()
 
@@ -129,6 +130,10 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
       return res.status(400).json({ error: 'Missing required fields' })
     }
 
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
+    }
+
     // Authorization: only the room's OWNING teacher may add questions to it. Without this,
     // any teacher could inject questions into another teacher's room by supplying its roomId.
     const Room = (await import('../models/Room.js')).default
@@ -177,6 +182,9 @@ router.post('/reviews', authorize('teacher'), requireApprovedTeacher, async (req
     if (!roomId || !Array.isArray(entries) || entries.length === 0 || entries.length > 50) {
       return res.status(400).json({ error: 'roomId and 1-50 entries are required' })
     }
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
+    }
 
     const Room = (await import('../models/Room.js')).default
     const room = await Room.findById(roomId)
@@ -199,6 +207,11 @@ router.get('/', async (req, res) => {
     const { roomId, page = 1, limit = 50 } = req.query
     if (!roomId) {
       return res.status(400).json({ error: 'roomId is required' })
+    }
+    // A single id: an array (?roomId=a&roomId=b) would become $in and pass the owner check on one room
+    // while listing another room's questions (with answers).
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
     }
 
     const Question = (await import('../models/Question.js')).default
