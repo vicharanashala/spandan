@@ -12,7 +12,7 @@ export const settingsSummary = (st) =>
 export const settingsDetails = (st) => {
   const provider = st.questionProvider || 'minimax'
   return [
-    st.difficulty ? st.difficulty.charAt(0).toUpperCase() + st.difficulty.slice(1) : null,
+    st.difficulty ? st.difficulty.charAt(0).toUpperCase() + st.difficulty.slice(1) + (st.adaptiveDifficulty ? ' (auto)' : '') : null,
     st.points != null ? plural(st.points, 'point') : null,
     PROVIDER_NAMES[provider] || provider,
   ].filter(Boolean).join(' · ')
