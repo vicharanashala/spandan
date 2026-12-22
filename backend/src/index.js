@@ -355,6 +355,19 @@ const responseLimiter = rateLimit({
   message: { error: 'Too many response submissions, please try again later' }
 })
 
+// AI question generation: per TEACHER (not per IP), so one account can't run up the LLM bill or flood
+// the 2-slot generation queue that every live room shares. In real sessions a teacher has generated at
+// most ~10 batches in an hour (Dec 2026), so 60/hour leaves wide headroom. Applied inside
+// routes/questions.js after authentication (needs req.user).
+const generateLimiter = rateLimit({
+  store: rlStore('rl:gen:'),
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+  keyGenerator: (req) => 'user:' + String(req.user?._id || req.ip),
+  message: { success: false, error: 'Too many question generations in the last hour, please try again later' }
+})
+app.set('generateLimiter', generateLimiter)
+
 const leaderboardLimiter = rateLimit({
   store: rlStore('rl:lb:'),
   windowMs: 15 * 60 * 1000, // 15 minutes
