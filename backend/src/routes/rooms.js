@@ -146,21 +146,26 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
       return res.status(403).json({ error: 'Only the room owner can update the room' })
     }
 
-    // Prevent reactivating an ended room
-    if (room.endedAt && req.body.isActive === true) {
+    // Only the validated fields (settings / isActive / endedAt) reach the database. The raw body used to
+    // be $set as-is, so a teacher could change `teacher`, `code` or `currentQuestion`, or slip a dotted
+    // key like "settings.difficulty" past the settings validation.
+    const updates = req.validatedBody
+
+    // Prevent reactivating an ended room (isActive: true, or clearing endedAt with endedAt: null)
+    if (room.endedAt && (updates.isActive === true || updates.endedAt === null)) {
       return res.status(400).json({ error: 'Cannot reactivate an ended room' })
     }
 
-    const updatedRoom = await updateRoom(req.params.id, req.body)
+    const updatedRoom = await updateRoom(req.params.id, updates)
 
     // A settings save may flip the class-wide chime switch: tell everyone in the room so student bells
     // lock / unlock at once (late joiners get it on room:join).
-    if (req.body.settings && updatedRoom?.settings) {
+    if (updates.settings && updatedRoom?.settings) {
       req.app.get('io')?.to(room.code).emit('room:chime', { enabled: updatedRoom.settings.classChime !== false })
     }
     
     // If room is being ended, emit socket event to notify all participants
-    if (req.body.isActive === false && updatedRoom.endedAt) {
+    if (updates.isActive === false && updatedRoom.endedAt) {
       const io = req.app.get('io')
       io.to(room.code).emit('room:ended', { roomId: room._id, endedAt: updatedRoom.endedAt })
       // Force a final leaderboard recompute+broadcast so the settled board is complete — the live

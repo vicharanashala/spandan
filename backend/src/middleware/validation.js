@@ -78,7 +78,8 @@ export const roomSettingsSchema = z.object({
 
 // Body of PUT /rooms/:id. The same route saves settings ({ settings }), edits the video link
 // ({ settings: { ...all, mode, videoUrl } }) and ends the room ({ isActive: false, endedAt }).
-// Only known fields are checked; the route still applies req.body as before.
+// The route applies only the parsed result (req.validatedBody): unknown keys are dropped, so fields such as
+// teacher, code or currentQuestion can't be changed through it.
 export const roomUpdateSchema = z.object({
   settings: roomSettingsSchema.optional(),
   isActive: z.boolean().optional(),
