@@ -65,7 +65,12 @@ const roomSchema = new mongoose.Schema({
     // Only meaningful while anonymousLeaderboard is ON. When the teacher turns this ON, students ALSO
     // see the real names of the bottom anonymityPercent% (the same lowest-scorer slice the teacher
     // sees) appended to their masked top-N board. OFF (default) = students see only the masked top-N.
-    revealBottomToStudents: { type: Boolean, default: false }
+    revealBottomToStudents: { type: Boolean, default: false },
+    // Opt-in Student Focus & Attendance HUD. OFF by default so existing rooms are unaffected.
+    // When ON, students see a local self-view/tab-focus timer & presence check (video stays in browser).
+    focusHudEnabled: { type: Boolean, default: false },
+    classDurationMinutes: { type: Number, default: 60, min: 5, max: 180 },
+    attendanceQualifyPercent: { type: Number, default: 75, min: 10, max: 100 }
   }
 }, {
   timestamps: true

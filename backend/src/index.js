@@ -131,8 +131,43 @@ const roomLive = new Map() // roomId(str) -> { countsTimer, segmentFoldTimer, ro
 
 function getRoomState(id) {
   let s = roomLive.get(id)
-  if (!s) { s = { countsTimer: null, segmentFoldTimer: null, roomCode: null, rankByStudent: new Map(), total: 0 }; roomLive.set(id, s) }
+  if (!s) { s = { countsTimer: null, segmentFoldTimer: null, attendanceTimer: null, roomCode: null, rankByStudent: new Map(), total: 0 }; roomLive.set(id, s) }
   return s
+}
+
+async function broadcastAttendanceSummary(roomId, teacherId) {
+  try {
+    const { getRoomAttendanceSummary } = await import('./services/attendanceService.js')
+    const data = await getRoomAttendanceSummary(roomId)
+    io.to('user:' + String(teacherId)).emit('attendance:summary', {
+      roomId: String(roomId),
+      ...data
+    })
+  } catch (err) {
+    console.error('broadcastAttendanceSummary error:', err.message)
+  }
+}
+
+async function scheduleAttendanceBroadcast(room) {
+  const id = String(room._id)
+  const teacherId = room.teacher
+  if (!teacherId) return
+  if (isRedisReady()) {
+    try {
+      const won = await redis.client.set(`live:att:sched:${id}`, INSTANCE_ID, { NX: true, PX: LIVE_THROTTLE_MS })
+      if (won === 'OK') setTimeout(() => broadcastAttendanceSummary(id, teacherId), LIVE_THROTTLE_MS)
+    } catch (e) {
+      setTimeout(() => broadcastAttendanceSummary(id, teacherId), LIVE_THROTTLE_MS)
+    }
+    return
+  }
+  const s = getRoomState(id)
+  if (s.attendanceTimer) return
+  s.attendanceTimer = setTimeout(() => {
+    const st = roomLive.get(id)
+    if (st) st.attendanceTimer = null
+    broadcastAttendanceSummary(id, teacherId)
+  }, LIVE_THROTTLE_MS)
 }
 
 async function resolveRoomCode(roomId) {
@@ -826,6 +861,44 @@ io.on('connection', (socket) => {
     if (!(await claimRing(String(room._id)))) return reply({ ok: false, error: 'Rang a moment ago', cooldown: true })
     socket.to(data.roomCode).emit('questions:ready')
     reply({ ok: true, cooldownMs: RING_COOLDOWN_MS })
+  })
+
+  // Student Focus & Attendance HUD heartbeat — authenticated student-only, bounded & throttled
+  socket.on('student:attendance_tick', async (data) => {
+    const userId = socket.data?.userId
+    const role = socket.data?.role
+    const roomCode = typeof data?.roomCode === 'string' ? data.roomCode : null
+    if (role !== 'student' || !userId || !roomCode) return
+    if (socketTokenExpired(socket)) return
+
+    const now = Date.now()
+    const focusStatus = typeof data.focusStatus === 'string' ? data.focusStatus : 'attentive'
+    const statusChanged = focusStatus !== socket.data._lastFocusStatus
+    if (!statusChanged && socket.data._lastAttendanceAt && (now - socket.data._lastAttendanceAt) < 4000) {
+      return
+    }
+    socket.data._lastAttendanceAt = now
+    socket.data._lastFocusStatus = focusStatus
+
+    try {
+      const Room = (await import('./models/Room.js')).default
+      const { recordAttendanceTick } = await import('./services/attendanceService.js')
+      const room = await Room.findByCode(roomCode)
+      if (!room || room.endedAt || !room.settings?.focusHudEnabled) return
+
+      const updated = await recordAttendanceTick({
+        room,
+        studentId: userId,
+        totalSeconds: data.totalSeconds,
+        attentiveSeconds: data.attentiveSeconds,
+        focusStatus
+      })
+      if (updated) {
+        scheduleAttendanceBroadcast(room)
+      }
+    } catch (err) {
+      console.error('Error recording student attendance tick:', err.message)
+    }
   })
 
   socket.on('disconnect', () => {

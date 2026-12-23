@@ -9,6 +9,7 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import SoundToggle from '../components/SoundToggle'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
+import StudentFocusHUD from '../components/StudentFocusHUD'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
@@ -212,6 +213,11 @@ function StudentRoomPage() {
       const r = await playStudentQuestion()
       if (r === 'blocked') setSoundBlocked(true)
     }
+    const handleSettingsUpdated = (data) => {
+      if (data?.settings) {
+        setRoom((prev) => (prev ? { ...prev, settings: data.settings } : prev))
+      }
+    }
 
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
@@ -221,6 +227,7 @@ function StudentRoomPage() {
     socket.on('video:resume', handleVideoResume)
     socket.on('questions:ready', handleQuestionsReady)
     socket.on('room:chime', handleRoomChime)
+    socket.on('room:settings_updated', handleSettingsUpdated)
     socket.on('connect', handleReconnect)
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
@@ -241,6 +248,7 @@ function StudentRoomPage() {
       socket.off('video:resume', handleVideoResume)
       socket.off('questions:ready', handleQuestionsReady)
       socket.off('room:chime', handleRoomChime)
+      socket.off('room:settings_updated', handleSettingsUpdated)
       socket.off('connect', handleReconnect)
       socket.off('room:ended')
       if (resultsNavTimerRef.current) clearTimeout(resultsNavTimerRef.current)
@@ -1012,6 +1020,11 @@ function StudentRoomPage() {
             </div>
         </div>
       </div>
+
+      {/* Opt-in Student Focus & Attendance HUD (only shown when enabled by the room teacher) */}
+      {room?.settings?.focusHudEnabled && !sessionEnded && (
+        <StudentFocusHUD roomCode={roomCode} room={room} socket={socket} />
+      )}
     </div>
   )
 }

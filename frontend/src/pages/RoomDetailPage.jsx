@@ -16,6 +16,7 @@ import { settingsSummary, settingsDetails } from '../lib/settingsSummary'
 import EndRoomDialog from '../components/EndRoomDialog'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
+import LiveAttendancePanel from '../components/LiveAttendancePanel'
 import ErrorBoundary from '../components/ErrorBoundary'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
@@ -166,7 +167,10 @@ function RoomDetailPage() {
     timeToAnswer: 30,
     points: 100,
     classChime: true,
-    questionFlow: 'segment'
+    questionFlow: 'segment',
+    focusHudEnabled: false,
+    classDurationMinutes: 60,
+    attendanceQualifyPercent: 75
   })
   // Session Mode "Question Bank": at the end of each segment its text goes to the bank in the background and
   // capture keeps running (no review popup). The timer interval calls the latest tick handler through a ref.
@@ -2297,16 +2301,27 @@ function RoomDetailPage() {
               </div>
             )}
             </div>
-            {/* Leaderboard - flexible width */}
-            <div style={{ flex: isMobile ? '1 1 100%' : '1 1 calc(30% - 10px)', minWidth: isMobile ? 0 : '280px', maxWidth: '100%', background: 'var(--bg-card)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-color)', boxShadow: 'var(--shadow-md)', padding: '20px', boxSizing: 'border-box', overflow: 'hidden' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-                <span style={{ fontSize: '20px', display: 'inline-flex', color: '#f59e0b' }}><Trophy size={20} aria-hidden="true" /></span>
-                <span style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                  Leaderboard
-                </span>
+            {/* Leaderboard + Live Focus & Attendance - flexible width */}
+            <div style={{ flex: isMobile ? '1 1 100%' : '1 1 calc(30% - 10px)', minWidth: isMobile ? 0 : '280px', maxWidth: '100%' }}>
+              <div style={{ background: 'var(--bg-card)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-color)', boxShadow: 'var(--shadow-md)', padding: '20px', boxSizing: 'border-box', overflow: 'hidden' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+                  <span style={{ fontSize: '20px', display: 'inline-flex', color: '#f59e0b' }}><Trophy size={20} aria-hidden="true" /></span>
+                  <span style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
+                    Leaderboard
+                  </span>
+                </div>
+                <ErrorBoundary message="Leaderboard unavailable">
+                  <Leaderboard roomId={room?._id} token={token} socket={socket} />
+                </ErrorBoundary>
               </div>
-              <ErrorBoundary message="Leaderboard unavailable">
-                <Leaderboard roomId={room?._id} token={token} socket={socket} />
+              <ErrorBoundary message="Attendance monitor unavailable">
+                <LiveAttendancePanel
+                  roomId={room?._id}
+                  token={token}
+                  socket={socket}
+                  enabled={!!roomSettings?.focusHudEnabled}
+                  qualifyPercent={roomSettings?.attendanceQualifyPercent ?? 75}
+                />
               </ErrorBoundary>
             </div>
           </div>
