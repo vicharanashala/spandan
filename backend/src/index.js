@@ -13,6 +13,7 @@ import { FailoverStore } from './middleware/rateLimitStore.js'
 // client queues commands, which would hang an answer submit until Redis returns.
 import { initRedis, isRedisReady } from './config/redis.js'
 import { canJoinRoom } from './services/roomJoinAuthz.js'
+import { getJwtSecret, assertJwtSecret } from './config/jwtSecret.js'
 import { rejectOperatorKeys } from './middleware/noOperators.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
@@ -32,6 +33,8 @@ import adminRoutes from './routes/admin.js'
 import './models/index.js'
 
 dotenv.config()
+// Refuse to start without a real login-token secret (see config/jwtSecret.js).
+assertJwtSecret()
 
 const BASE_PATH = process.env.BASE_PATH || ''
 const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3001').split(',').map(s => s.trim())
@@ -426,13 +429,12 @@ app.get('/api/health', (req, res) => {
 // Socket.IO connection handling
 const connectedUsers = new Map() // socket.id -> userId
 
-const SOCKET_JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production'
 
 // Phase 2B — resolve identity for a socket from a JWT and attach it to socket.data, so every
 // handler trusts SERVER-derived identity (userId/role) instead of client-supplied fields.
 // Throws on an invalid/expired token.
 async function authenticateSocket(socket, token) {
-  const decoded = jwt.verify(token, SOCKET_JWT_SECRET)
+  const decoded = jwt.verify(token, getJwtSecret())
   const User = (await import('./models/User.js')).default
   const u = await User.findById(decoded.userId).select('role termsVersion').lean()
   // Same Terms of Use gate as HTTP authenticate(): an account that has not accepted the current terms
