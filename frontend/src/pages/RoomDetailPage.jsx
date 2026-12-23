@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import useAuthStore from '../stores/authStore'
 import useSocketStore from '../stores/socketStore'
 import useRoomStore from '../stores/roomStore'
-import useThemeStore from '../stores/themeStore'
 import Sidebar from '../components/Sidebar'
 import { PageHeader } from '../components/AppUI'
 import QuestionApprovalPopup from '../components/QuestionApprovalPopup'
@@ -29,8 +28,32 @@ import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } 
 import { startMeetingCapture } from '../lib/meetingAudio'
 import { showAlert } from '../lib/appDialog'
 import { API_URL } from '../config.js'
-import { ArrowLeft, Check, Clapperboard, Library, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Library, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, Power, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
+
+// Console action-row styles. Every item keeps its size (flexShrink 0): when space runs out the labels step down
+// instead (see fitConsoleBar), so nothing is squeezed and the row never wraps on a laptop.
+const consoleBtn = ({ bg, color = 'white', border = 'none', square = false, weight = 500 }) => ({
+  height: 38, minWidth: 38, padding: square ? 0 : '0 14px', flexShrink: 0, boxSizing: 'border-box',
+  background: bg, color, border, borderRadius: 10, fontSize: 14, fontWeight: weight, cursor: 'pointer',
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, whiteSpace: 'nowrap'
+})
+const CHIP_TONES = {
+  red: { background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#dc2626' },
+  green: { background: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.45)', color: '#059669' }
+}
+const consoleChip = (tone) => ({
+  ...CHIP_TONES[tone], height: 38, padding: '0 12px', flexShrink: 0, boxSizing: 'border-box', borderRadius: 10,
+  display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap',
+  fontVariantNumeric: 'tabular-nums'
+})
+const consoleDivider = { width: 1, height: 26, background: 'var(--border-color)', flexShrink: 0 }
+const consoleBadge = { background: 'rgba(255,255,255,0.22)', borderRadius: 20, fontSize: 12, fontWeight: 700, padding: '1px 8px' }
+// Room code / joined chips under the room name in the blue header.
+const headerChip = {
+  display: 'inline-flex', alignItems: 'center', gap: 10, padding: '4px 6px 4px 12px', borderRadius: 10,
+  background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.24)', color: 'white'
+}
 
 function RoomDetailPage() {
   const { roomId } = useParams()
@@ -38,11 +61,27 @@ function RoomDetailPage() {
   const { user, token } = useAuthStore()
   const { socket, isConnected, joinRoom, leaveRoom } = useSocketStore()
   const { getRoom, updateRoom, setAuthToken } = useRoomStore()
-  const { isDark } = useThemeStore()
   const isMobile = useIsMobile()
-  // Room code + participant count use a deep blue on light, but that reads too dark on the dark card;
-  // switch to white in dark mode for clean, high contrast.
-  const codeColor = isDark ? '#ffffff' : 'var(--accent)'
+  const isCompact = useIsMobile(1024) // phones and tablets: the console action row shows icons only
+  // Console action row: pick the longest labels that fit on one row (full -> short -> icons), so timers appearing
+  // never push End Room onto a second line. Re-fits on resize and whenever the row's contents change.
+  const consoleBarRef = useRef(null)
+  const fitConsoleBar = useCallback(() => {
+    const el = consoleBarRef.current
+    if (!el) return
+    if (el.dataset.compact === 'true') { el.dataset.tier = 'icon'; return } // phones / tablets: always icons only
+    for (const tier of ['full', 'short', 'icon']) {
+      el.dataset.tier = tier
+      if (el.scrollWidth <= el.clientWidth + 1) break
+    }
+  }, [])
+  useEffect(() => {
+    const el = consoleBarRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => fitConsoleBar())
+    ro.observe(el)
+    return () => ro.disconnect()
+  })
 
   const [room, setRoom] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -1475,6 +1514,10 @@ function RoomDetailPage() {
     return `${mins}:${secs.toString().padStart(2, '0')}`
   }
 
+  // Re-fit the console row whenever what it shows changes (a timer appears, the bank count changes, the room ends).
+  const pollLive = !!activeQuestion
+  useLayoutEffect(() => { fitConsoleBar() }, [fitConsoleBar, isLoading, room?._id, isMobile, isCompact, isRecording, pollLive, questionTimeLeft > 0, isBankFlow, bankWaiting > 0, room?.endedAt, currentSegment > 9])
+
   if (isLoading) {
     return (
       <div style={{ display: 'flex', minHeight: '100vh', background: 'var(--bg-primary)' }}>
@@ -1528,7 +1571,24 @@ function RoomDetailPage() {
       <Sidebar user={user} />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
-        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : MicIcon)} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} />
+        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : MicIcon)} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} meta={
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+            <div data-tour="room-code" style={headerChip}>
+              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.1em', opacity: 0.75 }}>CODE</span>
+              <span style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.16em' }}>{room.code}</span>
+              <button onClick={copyRoomCode} disabled={isEnded} style={{
+                padding: '3px 9px', borderRadius: 7, border: 'none', fontSize: 12, fontWeight: 700, color: 'white',
+                background: copied ? '#10b981' : 'rgba(255,255,255,0.2)', cursor: isEnded ? 'not-allowed' : 'pointer', opacity: isEnded ? 0.6 : 1
+              }}>
+                {copied ? <><Ico as={Check} /> Copied</> : <><Ico as={Copy} /> Copy</>}
+              </button>
+            </div>
+            {/* Live participant count, seeded on load, kept current by room:joined / room:left */}
+            <div style={{ ...headerChip, padding: '6px 12px' }} aria-label={`${totalParticipants} joined`}>
+              <Ico as={Users} /> <span style={{ fontSize: 18, fontWeight: 800 }}>{totalParticipants}</span> <span style={{ fontSize: 13, opacity: 0.85 }}>joined</span>
+            </div>
+          </div>
+        } />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '24px 32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
@@ -1538,12 +1598,14 @@ function RoomDetailPage() {
             </div>
           )}
 
-          {/* Room Code Row */}
-          <div style={{
+          {/* Console action row: back + question tools on the left, timers + room controls on the right. It never
+              wraps on a laptop: when it would overflow, labels step down (consoleBarRef effect), timers and End Room never
+              shrink. On phones it may wrap. */}
+          <div ref={consoleBarRef} className="console-bar" data-tier="full" data-compact={isCompact ? 'true' : 'false'} style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '12px',
-            flexWrap: 'wrap',
+            gap: isCompact ? '8px' : '10px',
+            flexWrap: isMobile ? 'wrap' : 'nowrap',
             background: 'var(--bg-card)',
             borderRadius: 'var(--radius-lg)',
             border: '1px solid var(--border-color)',
@@ -1553,224 +1615,69 @@ function RoomDetailPage() {
             maxWidth: '100%',
             boxSizing: 'border-box'
           }}>
-            <button onClick={() => navigate('/teacher')} style={{
-              padding: '8px 12px',
-              background: 'var(--nav-hover)',
-              color: 'var(--text-primary)',
-              border: 'none',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontSize: '18px',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
-            }}>
+            <button onClick={() => navigate('/teacher')} title="Back to dashboard" aria-label="Back to dashboard" style={consoleBtn({ bg: 'var(--nav-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', square: true })}>
               <ArrowLeft size={18} aria-hidden="true" />
             </button>
-
-            <div data-tour="room-code" style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '8px 20px',
-              border: '2px solid var(--border-color)',
-              borderRadius: '10px'
-            }}>
-              <span style={{ fontSize: '28px', fontWeight: '700', color: codeColor, letterSpacing: '4px' }}>
-                {room.code}
-              </span>
-              <button onClick={copyRoomCode} disabled={isEnded} style={{
-                padding: '4px 12px',
-                background: isEnded ? '#9ca3af' : (copied ? '#10b981' : 'var(--accent-solid)'),
-                color: 'white',
-                border: 'none',
-                borderRadius: '4px',
-                fontSize: '12px',
-                cursor: isEnded ? 'not-allowed' : 'pointer'
-              }}>
-                {copied ? <><Ico as={Check} /> Copied</> : <><Ico as={Copy} /> Copy</>}
-              </button>
-            </div>
-
-            {/* Live participant count — seeded on load, kept current by room:joined / room:left */}
-            <div style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '4px',
-              padding: '8px 20px',
-              border: '2px solid var(--border-color)',
-              borderRadius: '10px'
-            }}>
-              <span style={{ fontSize: '28px', fontWeight: '700', color: codeColor }}>
-                {totalParticipants}
-              </span>
-              <span style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: '600', whiteSpace: 'nowrap' }}>
-                <Ico as={Users} /> Participants
-              </span>
-            </div>
-
-            <div style={{ flex: 1, minWidth: 0, display: isMobile ? 'none' : 'block' }} />
-
-            {/* Segment Timer Display */}
-            {isRecording && (
-              <div style={{
-                padding: '8px 16px',
-                background: 'rgba(239, 68, 68, 0.1)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
-              }}>
-                <span style={{ fontSize: '14px', color: '#ef4444', fontWeight: '600' }}>
-                  Segment {currentSegment}
-                </span>
-                <span style={{ fontSize: '20px', color: '#ef4444', fontWeight: '700' }}>
-                  {formatTime(segmentTimeLeft)}
-                </span>
-              </div>
-            )}
-
-            {/* Question Timer Display - Shows when a question is active */}
-            {activeQuestion && questionTimeLeft > 0 && (
-              <div style={{
-                padding: '8px 16px',
-                background: questionTimeLeft <= 5 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.1)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                border: `2px solid ${questionTimeLeft <= 5 ? '#ef4444' : '#10b981'}`
-              }}>
-                <span style={{ fontSize: '14px', color: questionTimeLeft <= 5 ? '#ef4444' : '#10b981', fontWeight: '600' }}>
-                  <Ico as={Timer} /> Answer
-                </span>
-                <span style={{
-                  fontSize: '20px',
-                  color: questionTimeLeft <= 5 ? '#ef4444' : '#10b981',
-                  fontWeight: '700',
-                  animation: questionTimeLeft <= 5 ? 'pulse 0.5s infinite' : 'none'
-                }}>
-                  {questionTimeLeft}s
-                </span>
-                {questionTimeLeft <= 5 && (
-                  <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: '600' }}>
-                    TIME!
-                  </span>
-                )}
-              </div>
-            )}
-            {activeQuestion && questionTimeLeft === 0 && (
-              <div style={{
-                padding: '8px 16px',
-                background: 'rgba(239, 68, 68, 0.1)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                border: '2px solid #ef4444'
-              }}>
-                <span style={{ fontSize: '14px', color: '#ef4444', fontWeight: '600' }}>
-                  <Ico as={Timer} /> Time's Up!
-                </span>
-              </div>
-            )}
+            <span aria-hidden="true" style={consoleDivider} />
 
             {/* Question Bank (Session Mode "Question Bank") */}
             {isBankFlow && (
-              <button
-                data-tour="question-bank"
-                onClick={openBank}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--accent-gradient)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={Library} /> Question Bank{bankWaiting ? ` (${bankWaiting})` : ''}
+              <button data-tour="question-bank" onClick={openBank} title="Question Bank" aria-label={`Question Bank${bankWaiting ? `, ${bankWaiting} waiting` : ''}`} style={consoleBtn({ bg: 'var(--accent-gradient)' })}>
+                <Ico as={Library} />
+                <span className="lbl-full">Question Bank</span><span className="lbl-short">Bank</span>
+                {bankWaiting > 0 && <span style={consoleBadge}>{bankWaiting}</span>}
               </button>
             )}
 
-            {/* Paste & Generate Button */}
             {!isEnded && (
-              <button
-                data-tour="paste-generate"
-                onClick={() => { setPastedText(''); setShowTextToQuestions(true) }}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--success-solid)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={FileText} /> Paste & Generate
+              <button data-tour="paste-generate" onClick={() => { setPastedText(''); setShowTextToQuestions(true) }} title="Paste & Generate" aria-label="Paste & Generate" style={consoleBtn({ bg: 'var(--success-solid)' })}>
+                <Ico as={FileText} />
+                <span className="lbl-full">Paste & Generate</span><span className="lbl-short">Paste</span>
               </button>
             )}
 
-            {/* Create Question Button */}
             {!isEnded && (
-              <button
-                onClick={() => setShowCreateQuestion(true)}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--accent-solid)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={PenLine} /> Create Q
+              <button onClick={() => setShowCreateQuestion(true)} title="Create Q" aria-label="Create Q" style={consoleBtn({ bg: 'var(--accent-solid)' })}>
+                <Ico as={PenLine} />
+                <span className="lbl-full">Create Q</span><span className="lbl-short">Create Q</span>
               </button>
             )}
+
+            <div style={{ flex: 1, minWidth: isMobile ? 0 : 8 }} />
+
+            {/* Live poll timer (while a launched question is open) */}
+            {activeQuestion && questionTimeLeft > 0 && (
+              <div role="timer" aria-label={`Answer time left: ${questionTimeLeft} seconds`} style={consoleChip(questionTimeLeft <= 5 ? 'red' : 'green')}>
+                <Ico as={Timer} /> Poll · <b style={{ fontSize: 16, animation: questionTimeLeft <= 5 ? 'pulse 0.5s infinite' : 'none' }}>{formatTime(questionTimeLeft)}</b>
+              </div>
+            )}
+            {activeQuestion && questionTimeLeft === 0 && (
+              <div style={consoleChip('red')}><Ico as={Timer} /> Time's up</div>
+            )}
+
+            {/* Segment timer (while capturing) */}
+            {isRecording && (
+              <div role="timer" aria-label={`Segment ${currentSegment}, ${formatTime(segmentTimeLeft)} left`} style={consoleChip('red')}>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 0 4px rgba(239,68,68,0.18)' }} />
+                <span className="seg-full">Segment</span><span className="seg-short">Seg</span> {currentSegment} · <b style={{ fontSize: 16 }}>{formatTime(segmentTimeLeft)}</b>
+              </div>
+            )}
+
+            {(isRecording || activeQuestion) && <span aria-hidden="true" style={consoleDivider} />}
 
             {/* Chimes on/off for the whole class (teacher and every student) */}
-            <SoundToggle
-              enabled={classChimeOn}
-              onToggle={toggleClassChime}
-              labels={{ on: 'Class chime on — click to turn chimes off for everyone', off: 'Class chime off — click to turn chimes on for everyone' }}
-            />
+            <span style={{ flexShrink: 0, display: 'inline-flex' }}>
+              <SoundToggle
+                enabled={classChimeOn}
+                onToggle={toggleClassChime}
+                labels={{ on: 'Class chime on — click to turn chimes off for everyone', off: 'Class chime off — click to turn chimes on for everyone' }}
+              />
+            </span>
 
             {/* Settings Dropdown */}
-            <div style={{ position: 'relative' }} ref={settingsRef}>
-              <button
-                data-tour="settings"
-                onClick={() => setShowSettings(true)}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--nav-hover)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={Settings} /> Settings
+            <div style={{ position: 'relative', flexShrink: 0 }} ref={settingsRef}>
+              <button data-tour="settings" onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings" style={consoleBtn({ bg: 'var(--nav-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' })}>
+                <Ico as={Settings} /><span className="lbl-full">Settings</span>
               </button>
 
               <RoomSettingsModal
@@ -1800,17 +1707,8 @@ function RoomDetailPage() {
 
             {/* End Room Button */}
             {!isEnded && (
-              <button data-tour="end-room" onClick={() => setShowEndConfirm(true)} style={{
-                padding: '8px 16px',
-                background: '#ef4444',
-                color: 'white',
-                border: 'none',
-                borderRadius: '8px',
-                fontSize: '14px',
-                fontWeight: '600',
-                cursor: 'pointer'
-              }}>
-                End Room
+              <button data-tour="end-room" onClick={() => setShowEndConfirm(true)} title="End Room" aria-label="End Room" style={consoleBtn({ bg: '#ef4444', weight: 600 })}>
+                <span className="end-ico"><Ico as={Power} /></span><span className="lbl-end">End Room</span>
               </button>
             )}
             <EndRoomDialog

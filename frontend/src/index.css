@@ -209,3 +209,22 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .roll-in { animation: none; }
   .roll-out { display: none; }
 }
+
+/* Room console action row: labels step down only when the row would overflow (RoomDetailPage sets data-tier):
+   full = full labels; short = shorter labels, Settings as an icon; icon = icons only (labels stay in title/aria-label). */
+.console-bar .lbl-short { display: none; }
+.console-bar[data-tier="short"] .lbl-full { display: none; }
+.console-bar[data-tier="short"] .lbl-short { display: inline; }
+.console-bar[data-tier="short"] .lbl-hide-short,
+.console-bar[data-tier="icon"] .lbl-full,
+.console-bar[data-tier="icon"] .lbl-short { display: none; }
+/* Phones and tablets (data-compact): every button is icon-only, End Room included (label kept in title / aria-label). */
+.console-bar .end-ico { display: none; }
+.console-bar[data-compact="true"] .end-ico { display: inline-flex; }
+.console-bar[data-compact="true"] .lbl-end { display: none; }
+/* Segment timer: "Segment n" on laptops; "Seg n" on phones/tablets, or when even icon-only buttons are needed to fit. */
+.console-bar .seg-short { display: none; }
+.console-bar[data-compact="true"] .seg-full,
+.console-bar[data-tier="icon"] .seg-full { display: none; }
+.console-bar[data-compact="true"] .seg-short,
+.console-bar[data-tier="icon"] .seg-short { display: inline; }
