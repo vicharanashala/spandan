@@ -7,14 +7,23 @@ const DIFFICULTY_LEVELS = ['easy', 'medium', 'hard']
 // Segment Time is a free whole-minute input, 1–15 min (was a fixed 1/2/3/5/10/15/20/30 button list).
 const SEGMENT_MIN = 1
 const SEGMENT_MAX = 15
-const SEGMENT_DEFAULT = 2
+const SEGMENT_DEFAULT = 10
 const clampSegmentTime = (v) => {
   const n = parseInt(v, 10)
   if (Number.isNaN(n)) return SEGMENT_DEFAULT // empty / non-numeric → default (0 must clamp to 1, not fall back)
   return Math.min(SEGMENT_MAX, Math.max(SEGMENT_MIN, n))
 }
+const DEFAULT_TYPE_MIX = { MCQ: 0, TF: 100, MSQ: 0 }
+// Session Mode: how each segment's questions reach the teacher (stored as settings.questionFlow).
+export const SESSION_MODES = [
+  { id: 'segment', label: 'Review mode', hint: 'Capture pauses at the end of each segment so you can review its questions.' },
+  { id: 'bank', label: 'Question Bank', hint: 'Capture keeps running. Each segment\'s questions are saved to the Question Bank; launch them when you choose.' }
+]
+// Sum of the question type percentages; Save is allowed only when it is exactly 100.
+export const typeMixTotal = (mix) => ['MCQ', 'TF', 'MSQ'].reduce((sum, t) => sum + (Number((mix || DEFAULT_TYPE_MIX)[t]) || 0), 0)
 
-function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
+// sessionModeLocked: capture is running, so the Session Mode cannot change until it stops.
+function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocked = false }) {
   const [localSettings, setLocalSettings] = useState(settings)
   const [providers, setProviders] = useState([])
   const [loadingProviders, setLoadingProviders] = useState(false)
@@ -40,12 +49,28 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
     setLoadingProviders(false)
   }
 
+  const mixTotal = typeMixTotal(localSettings?.questionTypeMix)
+  const mixValid = mixTotal === 100
+
   const handleSave = () => {
+    if (!mixValid) return
     onSave(localSettings)
     onClose()
   }
 
+  // Escape closes without saving, like the X.
+  useEffect(() => {
+    if (!isOpen) return
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isOpen, onClose])
+
   if (!isOpen) return null
+
+  // Only generators that can actually run are offered; the room's current one is always kept in the
+  // list so an older room set to a now-unavailable generator still shows its value.
+  const shownProviders = providers.filter(p => p.enabled || p.id === (localSettings.questionProvider || 'minimax'))
 
   return (
     <div 
@@ -67,22 +92,24 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         style={{
           background: 'var(--bg-card)',
           borderRadius: '16px',
-          padding: '24px',
           width: '480px',
+          maxWidth: '92vw',
           maxHeight: '80vh',
-          overflow: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
           boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
           border: '1px solid var(--border-color)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
+        {/* Header (fixed; only the form scrolls) */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px',
-          paddingBottom: '16px',
+          flexShrink: 0,
+          padding: '24px 24px 16px',
           borderBottom: '1px solid var(--border-color)'
         }}>
           <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--text-primary)' }}>
@@ -104,6 +131,55 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           </button>
         </div>
 
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
+
+        {/* Session Mode */}
+        <div style={{ marginBottom: '20px' }}>
+          <label id="session-mode-label" style={{
+            display: 'block',
+            marginBottom: '8px',
+            fontSize: '14px',
+            fontWeight: '500',
+            color: 'var(--text-primary)'
+          }}>
+            Session Mode
+          </label>
+          <div role="radiogroup" aria-labelledby="session-mode-label" style={{ display: 'flex', gap: '8px' }}>
+            {SESSION_MODES.map(m => {
+              const on = (localSettings.questionFlow || 'segment') === m.id
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  disabled={sessionModeLocked}
+                  onClick={() => setLocalSettings(prev => ({ ...prev, questionFlow: m.id }))}
+                  style={{
+                    flex: 1,
+                    padding: '10px 16px',
+                    borderRadius: '8px',
+                    border: on ? '2px solid var(--accent)' : '1px solid var(--border-color)',
+                    background: on ? '#dbeafe' : 'transparent',
+                    color: on ? 'var(--accent)' : 'var(--text-primary)',
+                    cursor: sessionModeLocked ? 'not-allowed' : 'pointer',
+                    opacity: sessionModeLocked && !on ? 0.5 : 1,
+                    fontSize: '14px',
+                    fontWeight: on ? '600' : '400'
+                  }}
+                >
+                  {m.label}
+                </button>
+              )
+            })}
+          </div>
+          <p style={{ margin: '6px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {sessionModeLocked
+              ? 'Stop capture to change the Session Mode.'
+              : SESSION_MODES.find(m => m.id === (localSettings.questionFlow || 'segment')).hint}
+          </p>
+        </div>
+
         {/* Segment Time */}
         <div style={{ marginBottom: '20px' }}>
           <label style={{
@@ -113,11 +189,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Segment Time (t)
+            Make questions every
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min={SEGMENT_MIN}
               max={SEGMENT_MAX}
               step="1"
@@ -146,7 +223,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             </span>
           </div>
           <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            Whole minutes only. After this time, a new segment starts and questions are auto-generated
+            Whole minutes only. Spandan makes new questions from what you said every this many minutes.
           </p>
         </div>
 
@@ -159,13 +236,13 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Questions / Segment
+            Questions each time
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <button
               onClick={() => setLocalSettings(prev => ({ 
                 ...prev, 
-                questionsPerSegment: Math.max(1, (prev.questionsPerSegment || 2) - 1)
+                questionsPerSegment: Math.max(1, (prev.questionsPerSegment || 5) - 1)
               }))}
               style={{
                 width: '36px',
@@ -188,12 +265,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               minWidth: '40px',
               textAlign: 'center'
             }}>
-              {localSettings.questionsPerSegment || 2}
+              {localSettings.questionsPerSegment || 5}
             </span>
             <button
               onClick={() => setLocalSettings(prev => ({ 
                 ...prev, 
-                questionsPerSegment: Math.min(10, (prev.questionsPerSegment || 2) + 1)
+                questionsPerSegment: Math.min(10, (prev.questionsPerSegment || 5) + 1)
               }))}
               style={{
                 width: '36px',
@@ -211,7 +288,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             </button>
           </div>
           <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            Number of questions to generate per segment
+            How many questions to make each time
           </p>
         </div>
 
@@ -280,9 +357,9 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             {loadingProviders ? (
               <option value="">Loading providers...</option>
             ) : (
-              providers.map(p => (
+              shownProviders.map(p => (
                 <option key={p.id} value={p.id} disabled={!p.enabled}>
-                  {p.icon} {p.name} {!p.enabled && '(No API Key)'}
+                  {p.icon} {p.name} {!p.enabled && '(not available)'}
                 </option>
               ))
             )}
@@ -308,14 +385,15 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
                 </p>
                 <input
                   type="number"
+                  onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
-                  value={localSettings.questionTypeMix?.[type] ??
-                    (type === 'MCQ' ? 0 : type === 'TF' ? 100 : 0)}
+                  aria-label={`${type} percentage`}
+                  value={localSettings.questionTypeMix?.[type] ?? DEFAULT_TYPE_MIX[type]}
                   onChange={(e) => setLocalSettings(prev => ({
                     ...prev,
                     questionTypeMix: {
-                      ...(prev.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 }),
+                      ...(prev.questionTypeMix || DEFAULT_TYPE_MIX),
                       [type]: parseInt(e.target.value) || 0
                     }
                   }))}
@@ -335,9 +413,14 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
             Percentages for question types when generating 4+ questions
           </p>
+          {!mixValid && (
+            <p role="alert" style={{ margin: '6px 0 0', fontSize: '12px', fontWeight: 600, color: 'var(--danger, #dc2626)' }}>
+              The three values must add up to 100% (now {mixTotal}%).
+            </p>
+          )}
         </div>
 
-        {/* Time to Answer (TTA) */}
+        {/* Time to answer */}
         <div style={{ marginBottom: '20px' }}>
           <label style={{
             display: 'block',
@@ -346,17 +429,18 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Time to Answer (TTA)
+            Time to answer
           </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
-              min="0"
+              onWheel={(e) => e.currentTarget.blur()}
+              min="1"
               max="300"
               value={localSettings.timeToAnswer || 30}
               onChange={(e) => setLocalSettings(prev => ({ 
                 ...prev, 
-                timeToAnswer: Math.min(300, Math.max(0, parseInt(e.target.value) || 30))
+                timeToAnswer: Math.min(300, Math.max(1, parseInt(e.target.value) || 30))
               }))}
               style={{
                 width: '100px',
@@ -374,7 +458,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               fontSize: '16px',
               color: 'var(--text-secondary)'
             }}>
-              seconds (0-300)
+              seconds (1-300)
             </span>
           </div>
         </div>
@@ -393,6 +477,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <input
               type="number"
+              onWheel={(e) => e.currentTarget.blur()}
               min="1"
               max="500"
               value={localSettings.points || 10}
@@ -476,6 +561,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <input
                   type="number"
+                  onWheel={(e) => e.currentTarget.blur()}
                   min="0"
                   max="100"
                   value={localSettings.anonymityPercent ?? 20}
@@ -646,10 +732,14 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             </div>
           )}
         </div>
+        </div>
 
-        {/* Save Button */}
+        {/* Save Button (fixed at the bottom) */}
+        <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
         <button
           onClick={handleSave}
+          disabled={!mixValid}
+          title={mixValid ? undefined : 'Question type distribution must add up to 100%'}
           style={{
             width: '100%',
             padding: '12px',
@@ -659,11 +749,13 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
             color: 'white',
             fontSize: '14px',
             fontWeight: '600',
-            cursor: 'pointer'
+            cursor: mixValid ? 'pointer' : 'not-allowed',
+            opacity: mixValid ? 1 : 0.5
           }}
         >
           Save Settings
         </button>
+        </div>
       </div>
     </div>
   )

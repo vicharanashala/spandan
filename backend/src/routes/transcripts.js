@@ -3,6 +3,7 @@ import Transcript from '../models/Transcript.js'
 import Room from '../models/Room.js'
 import RoomMember from '../models/RoomMember.js'
 import { authenticate } from '../middleware/auth.js'
+import { isObjectIdString } from '../middleware/noOperators.js'
 
 const router = express.Router()
 
@@ -13,6 +14,9 @@ router.post('/', authenticate, async (req, res) => {
 
     if (!roomId || segmentIndex === undefined || !text) {
       return res.status(400).json({ error: 'roomId, segmentIndex, and text are required' })
+    }
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
     }
 
     // Authorization: only the room's OWNING teacher may write a transcript for it. Without this,

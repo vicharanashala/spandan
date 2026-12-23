@@ -18,13 +18,15 @@ const snapshotSchema = new mongoose.Schema({
 const questionReviewSchema = new mongoose.Schema({
   roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room', required: true },
   teacherId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  // 'segment' = automatic/manual Generate Q on the live (audio/video) segment; 'paste' = Paste & Generate.
-  source: { type: String, enum: ['segment', 'paste'], required: true },
+  // 'segment' = automatic/manual Generate Q on the live (audio/video) segment; 'paste' = Paste & Generate;
+  // 'bank' = a question from the Question Bank popup (Session Mode "Question Bank").
+  source: { type: String, enum: ['segment', 'paste', 'bank'], required: true },
   segmentIndex: { type: Number, default: null },
   // Client-made id shared by the questions of one generated batch, and the question's place in it.
   batchId: { type: String, required: true },
   position: { type: Number, default: null },
-  decision: { type: String, enum: ['approved', 'rejected', 'skipped'], required: true },
+  // 'unused' = a Question Bank question still waiting when the room ended.
+  decision: { type: String, enum: ['approved', 'rejected', 'skipped', 'unused'], required: true },
   // The question exactly as generated, before any teacher edit.
   generated: { type: snapshotSchema, required: true },
   // Approved only: the launched version as stored, and the Question it became.

@@ -12,6 +12,7 @@ import StudentInsights from '../components/StudentInsights'
 import { downloadText, safeFilename } from '../lib/questionsExport'
 import { ArrowLeft, Award, ChartColumn, Check, CircleCheck, FileText, Inbox, Target, Users, X } from 'lucide-react'
 import { Ico, renderIcon } from '../components/icons'
+import { showAlert } from '../lib/appDialog'
 
 function RoomResultsPage() {
   const { roomId } = useParams()
@@ -167,7 +168,7 @@ function RoomResultsPage() {
       const res = await fetch(`${API_URL}/responses/room/${roomId}/export`, { headers: { 'Authorization': `Bearer ${token}` } })
       if (!res.ok) throw new Error('Export failed')
       downloadText(safeFilename(`${room?.name || 'room'}_${room?.code || ''}_responses`) + '.csv', await res.text(), 'text/csv')
-    } catch (e) { window.alert('Could not download the responses CSV. Please try again.') }
+    } catch (e) { showAlert('Could not download the responses CSV. Please try again.', { title: 'Download failed' }) }
   }
 
   if (isLoading) {
@@ -231,7 +232,7 @@ function RoomResultsPage() {
         maxWidth: '100%',
         boxSizing: 'border-box'
       }}>
-        <PageHeader isMobile={isMobile} icon={ChartColumn} eyebrow="Session results" title={room?.name || 'Room'}
+        <PageHeader isMobile={isMobile} icon={ChartColumn} eyebrow="Room results" title={room?.name || 'Room'}
           subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room?.code}</strong> · Completed{room?.endedAt ? ` · ${new Date(room.endedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</>} />
 
         {/* Content (faint accent wash behind the results) */}
@@ -510,7 +511,7 @@ function RoomResultsPage() {
                                 marginBottom: '6px',
                                 fontWeight: 600
                               }}>
-                                <span>Class correct rate</span>
+                                <span>Correct rate</span>
                                 <span>{correctRate !== null ? `${correctRate}%` : '0%'}</span>
                               </div>
                               <div style={{

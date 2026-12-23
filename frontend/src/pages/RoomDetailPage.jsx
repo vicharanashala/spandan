@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import useAuthStore from '../stores/authStore'
 import useSocketStore from '../stores/socketStore'
 import useRoomStore from '../stores/roomStore'
-import useThemeStore from '../stores/themeStore'
 import Sidebar from '../components/Sidebar'
 import { PageHeader } from '../components/AppUI'
 import QuestionApprovalPopup from '../components/QuestionApprovalPopup'
@@ -11,6 +10,10 @@ import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
+import { submitBankBatch, getQuestionBank, rejectBankQuestion, retryBankBatch } from '../services/questionBankService'
+import QuestionBankPopup from '../components/QuestionBankPopup'
+import { settingsSummary, settingsDetails } from '../lib/settingsSummary'
+import EndRoomDialog from '../components/EndRoomDialog'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
 import LiveAttendancePanel from '../components/LiveAttendancePanel'
@@ -19,13 +22,39 @@ import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
 import { saveTranscript, getTranscripts } from '../services/transcriptService'
 import { lastSegmentInData, segmentToStart } from '../lib/segments'
-import { installUnlockOnInteraction } from '../lib/sounds'
+import { installUnlockOnInteraction, setSoundEnabled } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
-import { transcribeAudio, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
+import { transcribeAudioWithRetry, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
+import { startMeetingCapture } from '../lib/meetingAudio'
+import { showAlert } from '../lib/appDialog'
 import { API_URL } from '../config.js'
-import { ArrowLeft, Check, Clapperboard, Copy, FileText, Hourglass, LoaderCircle, Mic as MicIcon, PenLine, RefreshCw, Settings, Timer, Trophy, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Library, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, Power, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
+
+// Console action-row styles. Every item keeps its size (flexShrink 0): when space runs out the labels step down
+// instead (see fitConsoleBar), so nothing is squeezed and the row never wraps on a laptop.
+const consoleBtn = ({ bg, color = 'white', border = 'none', square = false, weight = 500 }) => ({
+  height: 38, minWidth: 38, padding: square ? 0 : '0 14px', flexShrink: 0, boxSizing: 'border-box',
+  background: bg, color, border, borderRadius: 10, fontSize: 14, fontWeight: weight, cursor: 'pointer',
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, whiteSpace: 'nowrap'
+})
+const CHIP_TONES = {
+  red: { background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#dc2626' },
+  green: { background: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.45)', color: '#059669' }
+}
+const consoleChip = (tone) => ({
+  ...CHIP_TONES[tone], height: 38, padding: '0 12px', flexShrink: 0, boxSizing: 'border-box', borderRadius: 10,
+  display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap',
+  fontVariantNumeric: 'tabular-nums'
+})
+const consoleDivider = { width: 1, height: 26, background: 'var(--border-color)', flexShrink: 0 }
+const consoleBadge = { background: 'rgba(255,255,255,0.22)', borderRadius: 20, fontSize: 12, fontWeight: 700, padding: '1px 8px' }
+// Room code / joined chips under the room name in the blue header.
+const headerChip = {
+  display: 'inline-flex', alignItems: 'center', gap: 10, padding: '4px 6px 4px 12px', borderRadius: 10,
+  background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.24)', color: 'white'
+}
 
 function RoomDetailPage() {
   const { roomId } = useParams()
@@ -33,11 +62,27 @@ function RoomDetailPage() {
   const { user, token } = useAuthStore()
   const { socket, isConnected, joinRoom, leaveRoom } = useSocketStore()
   const { getRoom, updateRoom, setAuthToken } = useRoomStore()
-  const { isDark } = useThemeStore()
   const isMobile = useIsMobile()
-  // Room code + participant count use a deep blue on light, but that reads too dark on the dark card;
-  // switch to white in dark mode for clean, high contrast.
-  const codeColor = isDark ? '#ffffff' : 'var(--accent)'
+  const isCompact = useIsMobile(1024) // phones and tablets: the console action row shows icons only
+  // Console action row: pick the longest labels that fit on one row (full -> short -> icons), so timers appearing
+  // never push End Room onto a second line. Re-fits on resize and whenever the row's contents change.
+  const consoleBarRef = useRef(null)
+  const fitConsoleBar = useCallback(() => {
+    const el = consoleBarRef.current
+    if (!el) return
+    if (el.dataset.compact === 'true') { el.dataset.tier = 'icon'; return } // phones / tablets: always icons only
+    for (const tier of ['full', 'short', 'icon']) {
+      el.dataset.tier = tier
+      if (el.scrollWidth <= el.clientWidth + 1) break
+    }
+  }, [])
+  useEffect(() => {
+    const el = consoleBarRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => fitConsoleBar())
+    ro.observe(el)
+    return () => ro.disconnect()
+  })
 
   const [room, setRoom] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -58,6 +103,8 @@ function RoomDetailPage() {
   const mediaRecorderRef = useRef(null)
   const audioChunksRef = useRef([])
   const streamRef = useRef(null)
+  // Meeting mode: the tab-audio (+ optional mic) capture from lib/meetingAudio, kept for the session
+  const meetingCaptureRef = useRef(null)
   const transcriptionIntervalRef = useRef(null)
   const finalTranscriptRef = useRef('')
   const accumulatedTranscriptRef = useRef('')
@@ -66,7 +113,9 @@ function RoomDetailPage() {
   const segmentTranscriptRef = useRef('')
   const recordingActiveRef = useRef(false)
   const selectedMimeTypeRef = useRef('audio/webm')
-  const mediaRecorderStopPromiseRef = useRef(null)
+  // One promise per recorder window, settled once its chunk's transcription returns. Several can be
+  // pending at once, since a chunk is sent while the next window is already recording.
+  const pendingWindowsRef = useRef(new Set())
 
   // Transcription queue for ordered processing
   const transcriptionQueueRef = useRef([])
@@ -110,17 +159,30 @@ function RoomDetailPage() {
   const [isPendingReview, setIsPendingReview] = useState(false)
   const [generateQEnabled, setGenerateQEnabled] = useState(true) // fail-safe button
   const [roomSettings, setRoomSettings] = useState({
-    segmentTime: 2,
-    questionsPerSegment: 2,
+    segmentTime: 10,
+    questionsPerSegment: 5,
     difficulty: 'medium',
     questionProvider: 'minimax',
     questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 },
     timeToAnswer: 30,
     points: 100,
+    classChime: true,
+    questionFlow: 'segment',
     focusHudEnabled: false,
     classDurationMinutes: 60,
     attendanceQualifyPercent: 75
   })
+  // Session Mode "Question Bank": at the end of each segment its text goes to the bank in the background and
+  // capture keeps running (no review popup). The timer interval calls the latest tick handler through a ref.
+  const isBankFlow = roomSettings.questionFlow === 'bank'
+  const bankFlowRef = useRef(false)
+  bankFlowRef.current = isBankFlow
+  const bankTickRef = useRef(null)
+  const [bankTickCount, setBankTickCount] = useState(0) // bumps after each bank segment to re-arm the timer
+  const [showBank, setShowBank] = useState(false)
+  const [bankSegments, setBankSegments] = useState([])
+  const [bankLoading, setBankLoading] = useState(false)
+  const bankWaiting = bankSegments.reduce((n, seg) => n + seg.questions.filter(q => q.status === 'new').length, 0)
   const [totalParticipants, setTotalParticipants] = useState(0)
   const [answerCounts, setAnswerCounts] = useState({}) // questionId -> count
 
@@ -136,6 +198,8 @@ function RoomDetailPage() {
         leaveRoom(room.code, user?._id)
       }
       stopRecording()
+      meetingCaptureRef.current?.stop() // release the shared meeting tab + mic
+      meetingCaptureRef.current = null
       if (segmentTimerRef.current) {
         clearInterval(segmentTimerRef.current)
       }
@@ -183,6 +247,29 @@ function RoomDetailPage() {
     socket.on('counts:updated', handleCounts)
     return () => socket.off('counts:updated', handleCounts)
   }, [socket])
+
+  // Question Bank: load the room's bank, and reload whenever a segment's questions are ready (or failed)
+  // and after a socket reconnect (an event may have been missed while disconnected).
+  const loadBank = useCallback(async () => {
+    if (!room?._id) return
+    setBankLoading(true)
+    try {
+      const data = await getQuestionBank(room._id)
+      setBankSegments(data.segments || [])
+    } catch (err) {
+      console.error('[BANK] Failed to load the question bank:', err)
+    } finally {
+      setBankLoading(false)
+    }
+  }, [room?._id])
+  useEffect(() => {
+    if (!isBankFlow || !room?._id) return
+    loadBank()
+    if (!socket) return
+    socket.on('bank:updated', loadBank)
+    socket.on('connect', loadBank)
+    return () => { socket.off('bank:updated', loadBank); socket.off('connect', loadBank) }
+  }, [socket, isBankFlow, room?._id, loadBank])
 
   // Listen for question launch events to show timer to teacher
   useEffect(() => {
@@ -244,7 +331,7 @@ function RoomDetailPage() {
         clearInterval(segmentTimerRef.current)
       }
     }
-  }, [isRecording, roomSettings.segmentTime, isPendingReview])
+  }, [isRecording, roomSettings.segmentTime, isPendingReview, bankTickCount])
 
   // Close settings dropdown when clicking outside
   useEffect(() => {
@@ -310,6 +397,7 @@ function RoomDetailPage() {
 
         console.log('[TIMER] Calling handleSegmentComplete')
         try {
+          if (bankFlowRef.current) { bankTickRef.current?.(); return }
           handleSegmentComplete()
           console.log('[TIMER] handleSegmentComplete called successfully')
         } catch (e) {
@@ -340,10 +428,10 @@ function RoomDetailPage() {
     console.log('[SEGMENT] Timer hit zero - handling segment completion')
 
     // PAUSE: stop capturing and flush the final complete audio window before using the transcript.
-    // In video mode keep the shared tab-audio stream alive for the next segment (only stop the loop).
-    if (isVideoMode) {
+    // In video and meeting mode keep the shared tab-audio stream alive for the next segment (only stop the loop).
+    if (isVideoMode || isMeetingMode) {
       await stopVideoTranscriptionLoop()
-      ytPlayerRef.current?.pauseVideo?.() // stop the video while questions generate and the poll runs
+      if (isVideoMode) ytPlayerRef.current?.pauseVideo?.() // stop the video while questions generate and the poll runs
     } else {
       await stopRecording()
     }
@@ -362,8 +450,8 @@ function RoomDetailPage() {
 
     if (!textToUse || textToUse.length < 50) {
       console.log('[SEGMENT] Transcript too short (<50 chars), showing warning')
-      // Show warning toast - use window.alert for now since no toast library imported
-      window.alert('Transcription too short. Please speak more or trigger manually after starting next segment.')
+      // In-app notice (does not block): recording resumes for the next segment straight away.
+      showAlert('Not enough speech was heard in this segment to make questions. Listening continues for the next segment, or use Generate Q later.', { title: 'Transcript too short', tone: 'warning' })
 
       // Resume for next segment
       setIsPendingReview(false)
@@ -393,7 +481,7 @@ function RoomDetailPage() {
         generated = await generateQuestionsFromText(textToUse, currentSegment)
       } catch (retryError) {
         console.error('[SEGMENT] Retry also failed:', retryError)
-        window.alert('Failed to generate questions after retry. You can use the manual "Generate Q" button.')
+        showAlert('Questions could not be generated for this segment, even after a retry. You can try again with the Generate Q button.', { title: "Couldn't generate questions" })
         setGenerateQEnabled(true) // Enable fail-safe manual button
         return
       }
@@ -411,6 +499,43 @@ function RoomDetailPage() {
         .catch((err) => console.error('[SEGMENT] Failed to save transcript (questions already generated):', err))
     }
   }
+
+  // Question Bank: the segment ends WITHOUT stopping capture. Its text is cut off here (anything transcribed
+  // from now on belongs to the next segment, including a chunk still at the server), sent to the bank, and
+  // the next segment starts at once. No popup, no video pause, no chime: the teacher opens the bank to launch.
+  // stop: capture was stopped partway through the segment (room still open). That partial segment is sent
+  // too (same 50-character rule on the server); nothing is sent if nothing was heard since the last segment.
+  const handleBatchTick = async ({ stop = false } = {}) => {
+    const segmentIndex = currentSegment
+    const text = segmentTranscriptRef.current.trim()
+    if (stop && !text) return
+    segmentTranscriptRef.current = ''
+    setSegmentTranscript('')
+    setTranscript('')
+    finalTranscriptRef.current = ''
+    accumulatedTranscriptRef.current = ''
+    markSegmentUsed(segmentIndex)
+    setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: false }))
+    if (!stop) setBankTickCount(c => c + 1)
+
+    const duration = stop ? Math.max(0, roomSettings.segmentTime * 60 - segmentTimeLeft) : roomSettings.segmentTime * 60
+    const batch = { segmentIndex, text, duration }
+    try {
+      await submitBankBatch(room._id, batch)
+    } catch (err) {
+      try {
+        await submitBankBatch(room._id, batch) // one retry; the server keeps the first copy of a segment
+      } catch (retryErr) {
+        console.error('[BANK] Failed to send segment', segmentIndex, retryErr)
+        showAlert(`Segment ${segmentIndex} could not be sent to the Question Bank (${retryErr.message}). Capture continues with the next segment.`, { title: 'Segment not saved', tone: 'warning' })
+      }
+    }
+  }
+  bankTickRef.current = handleBatchTick
+  // Called right after a teacher STOP (mic Stop, meeting Stop sharing, video tab share ended), once the last
+  // chunk is transcribed. Not on End Room / leaving the page (that partial segment is discarded), and not on
+  // a video pause (that only freezes the segment timer).
+  const sendPartialBankSegment = () => { if (bankFlowRef.current) return bankTickRef.current?.({ stop: true }) }
 
   const generateQuestionsFromText = async (text, segmentIndex) => {
     setIsGeneratingQuestions(true)
@@ -484,7 +609,7 @@ function RoomDetailPage() {
         // retry without re-pasting (the popup unmounts on close, so its own text is otherwise lost).
         setPastedText(text)
         setShowTextToQuestions(true)
-        window.alert(data.error || 'Failed to generate questions. Please try again.')
+        showAlert(data.error || 'Failed to generate questions. Please try again.', { title: "Couldn't generate questions" })
       }
     } catch (error) {
       setIsGeneratingFromText(false)
@@ -494,7 +619,7 @@ function RoomDetailPage() {
         // Same as above — preserve the pasted text and reopen the popup for a retry.
         setPastedText(text)
         setShowTextToQuestions(true)
-        window.alert('Failed to generate questions. Please try again.')
+        showAlert('Failed to generate questions. Please try again.', { title: "Couldn't generate questions" })
       }
     }
   }
@@ -548,9 +673,15 @@ function RoomDetailPage() {
     }
   }
 
-  const handleEndRoom = async () => {
-    if (room.endedAt) return
+  // End Room asks first (EndRoomDialog): ending can't be undone.
+  const [showEndConfirm, setShowEndConfirm] = useState(false)
+  const [isEndingRoom, setIsEndingRoom] = useState(false)
+  const closeEndConfirm = useCallback(() => { if (!isEndingRoom) setShowEndConfirm(false) }, [isEndingRoom])
 
+  const handleEndRoom = async () => {
+    if (room.endedAt || isEndingRoom) return
+
+    setIsEndingRoom(true)
     try {
       const updated = await updateRoom(room._id, {
         isActive: false,
@@ -560,6 +691,9 @@ function RoomDetailPage() {
       navigate(`/teacher/room/${room._id}/results`)
     } catch (err) {
       setError(err.message)
+      setShowEndConfirm(false)
+    } finally {
+      setIsEndingRoom(false)
     }
   }
 
@@ -635,10 +769,10 @@ function RoomDetailPage() {
         return
       }
 
-      const result = await transcribeAudio(wavBlob)
+      const result = await transcribeAudioWithRetry(wavBlob)
       addToTranscriptionQueue(sequence, result.text || '')
     } catch (error) {
-      console.error(`[TRANSCRIPTION] Error for sequence ${sequence}:`, error.message)
+      console.error(`[TRANSCRIPTION] Dropped sequence ${sequence} after retry:`, error.message)
       addToTranscriptionQueue(sequence, '')
     }
   }, [room?._id, addToTranscriptionQueue])
@@ -651,7 +785,7 @@ function RoomDetailPage() {
     const mediaRecorder = new MediaRecorder(streamRef.current, { mimeType: selectedMimeTypeRef.current })
     mediaRecorderRef.current = mediaRecorder
 
-    mediaRecorderStopPromiseRef.current = new Promise((resolve) => {
+    const windowDone = new Promise((resolve) => {
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
           chunks.push(event.data)
@@ -664,12 +798,10 @@ function RoomDetailPage() {
       }
 
       mediaRecorder.onstop = async () => {
-        // This recorder may have been SUPERSEDED by a newer window (a fast pause->play, or a
-        // pause->play that lands during the transcription round-trip below, starts a fresh
-        // recorder and repoints mediaRecorderRef). A superseded recorder must not touch the shared
-        // stop-timer or re-arm the loop, or it would clear the new window's timer and spawn a
-        // duplicate recorder — which is what silently stalls transcription on production. It still
-        // ships its own captured audio.
+        // This recorder may have been SUPERSEDED by a newer window (the 10 s rotation below, a fast
+        // pause->play, or a pause->play during the transcription round-trip all start a fresh
+        // recorder and repoint mediaRecorderRef). A superseded recorder must not touch the shared
+        // stop-timer, or it would clear the new window's timer. It still ships its own captured audio.
         if (mediaRecorderRef.current === mediaRecorder && transcriptionIntervalRef.current) {
           clearTimeout(transcriptionIntervalRef.current)
           transcriptionIntervalRef.current = null
@@ -679,29 +811,36 @@ function RoomDetailPage() {
         console.log(`[TRANSCRIPTION] Sending sequence ${sequence}, size: ${audioBlob.size} bytes`)
         await sendForTranscription(audioBlob, sequence)
         resolve()
-
-        // Re-check identity AFTER the async send: only the current window may re-arm the loop.
-        if (mediaRecorderRef.current === mediaRecorder && recordingActiveRef.current) {
-          startTranscriptionWindow()
-        }
       }
     })
+    pendingWindowsRef.current.add(windowDone)
+    windowDone.then(() => pendingWindowsRef.current.delete(windowDone))
 
     mediaRecorder.start()
     transcriptionIntervalRef.current = setTimeout(() => {
-      if (mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop()
+      if (mediaRecorder.state === 'inactive') return
+      mediaRecorder.stop()
+      // Start the next window NOW, not after this chunk's transcription round-trip: the loop used
+      // to wait for convert + upload + Whisper before recording again, so speech in that wait was
+      // never recorded (0.5-0.9 s per 10 s locally, more when rooms queue at the server).
+      if (mediaRecorderRef.current === mediaRecorder && recordingActiveRef.current) {
+        startTranscriptionWindow()
       }
     }, 10000)
   }, [sendForTranscription])
+
+  // A stop waits for EVERY window still pending, not just the last one: an earlier chunk may still
+  // be at the server when the final one is sent.
+  const waitForPendingTranscriptions = () => Promise.all([...pendingWindowsRef.current])
   
   const startRecording = async ({ resetSegment = true } = {}) => {
     if (recordingActiveRef.current) return
 
-    // Video mode: the tab-audio stream was acquired once by beginVideoSession and persists across
-    // segments (getDisplayMedia can't be re-prompted silently). Just (re)start the transcription
-    // loop for the next segment; do NOT call getUserMedia/getDisplayMedia here.
-    if (isVideoMode) {
+    // Video / meeting mode: the tab-audio stream was acquired once by beginVideoSession /
+    // beginMeetingSession and persists across segments (getDisplayMedia can't be re-prompted
+    // silently). Just (re)start the transcription loop for the next segment; do NOT call
+    // getUserMedia/getDisplayMedia here.
+    if (isVideoMode || isMeetingMode) {
       if (!streamRef.current) return
       setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
       setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: resetSegment }))
@@ -782,10 +921,7 @@ function RoomDetailPage() {
       mediaRecorderRef.current.stop()
     }
 
-    if (mediaRecorderStopPromiseRef.current) {
-      await mediaRecorderStopPromiseRef.current
-      mediaRecorderStopPromiseRef.current = null
-    }
+    await waitForPendingTranscriptions()
 
     // Wait briefly for transcription queue updates from the final chunk.
     await new Promise(resolve => setTimeout(resolve, 500))
@@ -806,9 +942,10 @@ function RoomDetailPage() {
     setModelStatus('Ready')
   }
 
-  const toggleRecording = () => {
+  const toggleRecording = async () => {
     if (isRecording) {
-      stopRecording()
+      await stopRecording()
+      sendPartialBankSegment()
     } else {
       startRecording()
     }
@@ -816,6 +953,7 @@ function RoomDetailPage() {
 
   // --- Video Mode (Phase 2: teacher player + tab-audio capture into the existing pipeline) ---
   const isVideoMode = roomSettings.mode === 'video'
+  const isMeetingMode = roomSettings.mode === 'meeting'
   const videoId = isVideoMode ? extractYouTubeId(roomSettings.videoUrl) : null
   const videoIsLiveHint = /\/live\//.test(roomSettings.videoUrl || '')
   const ytPlayerRef = useRef(null)
@@ -894,7 +1032,21 @@ function RoomDetailPage() {
   const generatedPopupOpen = (showQuestionPopup && pendingQuestions.length > 0)
     || (showTextQuestionPopup && pendingTextQuestions.length > 0)
   useEffect(() => { installUnlockOnInteraction() }, [])
-  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code)
+  // Class-wide chime switch (the console bell): saved on the room, so it also mutes every student.
+  const classChimeOn = roomSettings.classChime !== false
+  const toggleClassChime = async (next) => {
+    const newSettings = { ...roomSettings, classChime: next }
+    setRoomSettings(newSettings)
+    if (next) setSoundEnabled(true) // the teacher hears it again on this device too
+    try {
+      await updateRoom(room._id, { settings: newSettings })
+    } catch (err) {
+      console.error('Failed to save the class chime setting:', err)
+      setRoomSettings(prev => ({ ...prev, classChime: !next }))
+    }
+  }
+  // Question Bank mode: no automatic chime at all (D5); Ring class is the only one.
+  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code, classChimeOn && !isBankFlow)
 
   const resumeTeacherVideo = () => {
     // Tell students the popup window is over so they resume + jump to the live edge (fire even if the
@@ -946,9 +1098,10 @@ function RoomDetailPage() {
       display.getVideoTracks().forEach(t => t.stop()) // only the audio is needed
       const stream = new MediaStream(audioTracks)
       // If the teacher stops sharing via the browser UI, end the capture session.
-      audioTracks[0].addEventListener('ended', () => {
+      audioTracks[0].addEventListener('ended', async () => {
         setVideoSessionActive(false)
-        stopRecording()
+        await stopRecording()
+        sendPartialBankSegment()
       })
       streamRef.current = stream
 
@@ -985,7 +1138,7 @@ function RoomDetailPage() {
     recordingActiveRef.current = false
     if (transcriptionIntervalRef.current) { clearTimeout(transcriptionIntervalRef.current); transcriptionIntervalRef.current = null }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') mediaRecorderRef.current.stop()
-    if (mediaRecorderStopPromiseRef.current) { await mediaRecorderStopPromiseRef.current; mediaRecorderStopPromiseRef.current = null }
+    await waitForPendingTranscriptions()
     await new Promise(resolve => setTimeout(resolve, 500))
     await processTranscriptionQueue()
     if (segmentTimerRef.current) { clearInterval(segmentTimerRef.current); segmentTimerRef.current = null }
@@ -1012,6 +1165,71 @@ function RoomDetailPage() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') mediaRecorderRef.current.stop()
     setIsTranscribing(false)
     if (segmentTimerRef.current) pauseSegmentTimer()
+  }
+
+  // --- Meeting mode: a moderator runs the room beside a meeting open in another browser tab ---
+  // The capture session reuses the video-mode loop (videoSessionActive, handleVideoPlay/Pause,
+  // stopVideoTranscriptionLoop); only the stream source differs: the meeting tab's audio, mixed with
+  // the moderator's mic while "Include my mic" is on.
+  const [meetingMicOn, setMeetingMicOn] = useState(false)
+  const [meetingMicBusy, setMeetingMicBusy] = useState(false)
+
+  const endMeetingSession = async () => {
+    setVideoSessionActive(false)
+    setMeetingMicOn(false)
+    await stopRecording() // flushes the last window, stops the timer
+    sendPartialBankSegment()
+    meetingCaptureRef.current?.stop()
+    meetingCaptureRef.current = null
+    setModelStatus('Sharing stopped')
+  }
+
+  const beginMeetingSession = async () => {
+    if (isEnded || videoSessionActive) return
+    try {
+      const capture = await startMeetingCapture({ onEnded: () => { endMeetingSession() } })
+      meetingCaptureRef.current = capture
+      streamRef.current = capture.stream
+
+      let selectedMimeType = 'audio/ogg'
+      for (const t of ['audio/ogg;codecs=opus', 'audio/ogg', 'audio/webm;codecs=opus', 'audio/webm']) {
+        if (MediaRecorder.isTypeSupported(t)) { selectedMimeType = t; break }
+      }
+      selectedMimeTypeRef.current = selectedMimeType
+
+      // Fresh session state
+      setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
+      setSegmentTranscript(''); segmentTranscriptRef.current = ''
+      transcriptionQueueRef.current = []; nextSequenceRef.current = 0
+      pendingSequenceRef.current = 0; isProcessingQueueRef.current = false
+      setCurrentSegment(segmentToStart({ lastUsed: lastSegmentRef.current, fresh: true }))
+      setMeetingMicOn(false)
+      setVideoSessionActive(true)
+
+      // A meeting has no play button: start listening straight away.
+      recordingActiveRef.current = true
+      setIsTranscribing(true); setModelStatus('Listening...')
+      startTranscriptionWindow()
+      setIsRecording(true)
+    } catch (e) {
+      console.error('beginMeetingSession failed:', e)
+      setModelStatus(e?.message || 'Tab share cancelled')
+    }
+  }
+
+  const toggleMeetingMic = async () => {
+    const capture = meetingCaptureRef.current
+    if (!capture || meetingMicBusy) return
+    setMeetingMicBusy(true)
+    try {
+      setMeetingMicOn(await capture.setMicEnabled(!meetingMicOn))
+    } catch (e) {
+      console.error('Meeting mic toggle failed:', e)
+      setMeetingMicOn(false)
+      setModelStatus('Microphone access denied')
+    } finally {
+      setMeetingMicBusy(false)
+    }
   }
 
   // Broadcast the teacher's video position so students can use it as their forward-seek ceiling
@@ -1046,7 +1264,7 @@ function RoomDetailPage() {
   const handleManualGenerateQuestions = async () => {
     const textToUse = segmentTranscript.trim() || transcript
     if (!textToUse) {
-      alert('No transcript available to generate questions from.')
+      showAlert('There is no transcript yet to generate questions from. Start recording, or use Paste & Generate.', { title: 'No transcript yet', tone: 'warning' })
       return
     }
 
@@ -1071,7 +1289,7 @@ function RoomDetailPage() {
       }
     } catch (error) {
       console.error('Manual question generation failed:', error)
-      alert('Failed to generate questions: ' + error.message)
+      showAlert('Failed to generate questions: ' + error.message, { title: "Couldn't generate questions" })
       setGenerateQEnabled(true)
     }
     setIsGeneratingQuestions(false)
@@ -1124,6 +1342,75 @@ function RoomDetailPage() {
     } catch (error) {
       console.error('Failed to save question:', error)
     }
+  }
+
+  // Question Bank popup actions. A launch claims its draft on the server (draftId), so the same question is
+  // never launched twice; the popup reloads the bank after every action so its flags stay true.
+  const handleBankLaunch = async (question, meta) => {
+    try {
+      const response = await fetch(`${API_URL}/questions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({
+          roomId: room._id,
+          type: question.type,
+          question: question.question,
+          options: question.options,
+          explanation: question.explanation,
+          segmentIndex: question.segmentIndex,
+          timeToAnswer: question.timeToAnswer || roomSettings.timeToAnswer || 30,
+          points: question.points || roomSettings.points || 100,
+          status: 'approved',
+          draftId: question.draftId,
+          review: reviewEntry(question, meta, 'bank')
+        })
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) { loadBank(); return { ok: false, error: data.error || 'The question could not be launched' } }
+      setGeneratedQuestions(prev => [data.question, ...prev])
+      if (socket && isConnected) socket.emit('new_question', { roomCode: room.code, question: data.question })
+      loadBank()
+      return { ok: true }
+    } catch (error) {
+      console.error('[BANK] Launch failed:', error)
+      return { ok: false, error: 'The question could not be launched. Check the connection and try again.' }
+    }
+  }
+  const handleBankReject = async (draft) => {
+    try {
+      await rejectBankQuestion(room._id, draft._id)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    } finally {
+      loadBank()
+    }
+  }
+  const handleBankRetry = async (segmentIndex) => {
+    try { await retryBankBatch(room._id, segmentIndex) } catch (error) { showAlert(error.message, { title: "Couldn't retry", tone: 'warning' }) }
+    loadBank()
+  }
+  // Ring class: the chime on every student's device (server: owner only, class chime on, once per 10 s).
+  const ringClass = () => new Promise((resolve) => {
+    if (!socket || !isConnected) return resolve({ ok: false, error: 'Not connected to the class' })
+    socket.timeout(5000).emit('class:ring', { roomCode: room.code }, (err, res) => resolve(err ? { ok: false, error: 'No answer from the server, try again' } : res))
+  })
+  // D6: while the bank popup is open the video stays paused for the teacher and every student; closing it
+  // resumes (live streams jump to the live edge). Closing also asks for the leaderboard update; the server
+  // waits until a poll that is still running has ended.
+  const openBank = () => {
+    setShowBank(true)
+    loadBank()
+    if (isVideoMode && !room.endedAt) {
+      ytPlayerRef.current?.pauseVideo?.()
+      if (socket && room?.code) socket.emit('video:pause', { roomCode: room.code })
+    }
+  }
+  const closeBank = () => {
+    setShowBank(false)
+    if (room.endedAt) return
+    emitSegmentDone()
+    if (isVideoMode) resumeTeacherVideo()
   }
 
   const handleRejectQuestion = (question, meta) => {
@@ -1217,11 +1504,11 @@ function RoomDetailPage() {
       } else {
         const errorData = await response.json()
         console.error('Failed to save question:', errorData)
-        alert('Failed to save question: ' + (errorData.error || 'Unknown error'))
+        showAlert('Failed to save question: ' + (errorData.error || 'Unknown error'), { title: "Couldn't save the question" })
       }
     } catch (error) {
       console.error('Failed to create question:', error)
-      alert('Failed to create question')
+      showAlert('Failed to create the question. Please try again.', { title: "Couldn't create the question" })
     }
   }
 
@@ -1230,6 +1517,10 @@ function RoomDetailPage() {
     const secs = seconds % 60
     return `${mins}:${secs.toString().padStart(2, '0')}`
   }
+
+  // Re-fit the console row whenever what it shows changes (a timer appears, the bank count changes, the room ends).
+  const pollLive = !!activeQuestion
+  useLayoutEffect(() => { fitConsoleBar() }, [fitConsoleBar, isLoading, room?._id, isMobile, isCompact, isRecording, pollLive, questionTimeLeft > 0, isBankFlow, bankWaiting > 0, room?.endedAt, currentSegment > 9])
 
   if (isLoading) {
     return (
@@ -1284,7 +1575,24 @@ function RoomDetailPage() {
       <Sidebar user={user} />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
-        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : MicIcon} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} />
+        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : MicIcon)} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} meta={
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+            <div data-tour="room-code" style={headerChip}>
+              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.1em', opacity: 0.75 }}>CODE</span>
+              <span style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.16em' }}>{room.code}</span>
+              <button onClick={copyRoomCode} disabled={isEnded} style={{
+                padding: '3px 9px', borderRadius: 7, border: 'none', fontSize: 12, fontWeight: 700, color: 'white',
+                background: copied ? '#10b981' : 'rgba(255,255,255,0.2)', cursor: isEnded ? 'not-allowed' : 'pointer', opacity: isEnded ? 0.6 : 1
+              }}>
+                {copied ? <><Ico as={Check} /> Copied</> : <><Ico as={Copy} /> Copy</>}
+              </button>
+            </div>
+            {/* Live participant count, seeded on load, kept current by room:joined / room:left */}
+            <div style={{ ...headerChip, padding: '6px 12px' }} aria-label={`${totalParticipants} joined`}>
+              <Ico as={Users} /> <span style={{ fontSize: 18, fontWeight: 800 }}>{totalParticipants}</span> <span style={{ fontSize: 13, opacity: 0.85 }}>joined</span>
+            </div>
+          </div>
+        } />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '24px 32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
@@ -1294,12 +1602,14 @@ function RoomDetailPage() {
             </div>
           )}
 
-          {/* Room Code Row */}
-          <div style={{
+          {/* Console action row: back + question tools on the left, timers + room controls on the right. It never
+              wraps on a laptop: when it would overflow, labels step down (consoleBarRef effect), timers and End Room never
+              shrink. On phones it may wrap. */}
+          <div ref={consoleBarRef} className="console-bar" data-tier="full" data-compact={isCompact ? 'true' : 'false'} style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '12px',
-            flexWrap: 'wrap',
+            gap: isCompact ? '8px' : '10px',
+            flexWrap: isMobile ? 'wrap' : 'nowrap',
             background: 'var(--bg-card)',
             borderRadius: 'var(--radius-lg)',
             border: '1px solid var(--border-color)',
@@ -1309,203 +1619,76 @@ function RoomDetailPage() {
             maxWidth: '100%',
             boxSizing: 'border-box'
           }}>
-            <button onClick={() => navigate('/teacher')} style={{
-              padding: '8px 12px',
-              background: 'var(--nav-hover)',
-              color: 'var(--text-primary)',
-              border: 'none',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontSize: '18px',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
-            }}>
+            <button onClick={() => navigate('/teacher')} title="Back to dashboard" aria-label="Back to dashboard" style={consoleBtn({ bg: 'var(--nav-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', square: true })}>
               <ArrowLeft size={18} aria-hidden="true" />
             </button>
+            <span aria-hidden="true" style={consoleDivider} />
 
-            <div data-tour="room-code" style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '8px 20px',
-              border: '2px solid var(--border-color)',
-              borderRadius: '10px'
-            }}>
-              <span style={{ fontSize: '28px', fontWeight: '700', color: codeColor, letterSpacing: '4px' }}>
-                {room.code}
-              </span>
-              <button onClick={copyRoomCode} disabled={isEnded} style={{
-                padding: '4px 12px',
-                background: isEnded ? '#9ca3af' : (copied ? '#10b981' : 'var(--accent-solid)'),
-                color: 'white',
-                border: 'none',
-                borderRadius: '4px',
-                fontSize: '12px',
-                cursor: isEnded ? 'not-allowed' : 'pointer'
-              }}>
-                {copied ? <><Ico as={Check} /> Copied</> : <><Ico as={Copy} /> Copy</>}
+            {/* Question Bank (Session Mode "Question Bank") */}
+            {isBankFlow && (
+              <button data-tour="question-bank" onClick={openBank} title="Question Bank" aria-label={`Question Bank${bankWaiting ? `, ${bankWaiting} waiting` : ''}`} style={consoleBtn({ bg: 'var(--accent-gradient)' })}>
+                <Ico as={Library} />
+                <span className="lbl-full">Question Bank</span><span className="lbl-short">Bank</span>
+                {bankWaiting > 0 && <span style={consoleBadge}>{bankWaiting}</span>}
               </button>
-            </div>
-
-            {/* Live participant count — seeded on load, kept current by room:joined / room:left */}
-            <div style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '4px',
-              padding: '8px 20px',
-              border: '2px solid var(--border-color)',
-              borderRadius: '10px'
-            }}>
-              <span style={{ fontSize: '28px', fontWeight: '700', color: codeColor }}>
-                {totalParticipants}
-              </span>
-              <span style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: '600', whiteSpace: 'nowrap' }}>
-                <Ico as={Users} /> Participants
-              </span>
-            </div>
-
-            <div style={{ flex: 1, minWidth: 0, display: isMobile ? 'none' : 'block' }} />
-
-            {/* Segment Timer Display */}
-            {isRecording && (
-              <div style={{
-                padding: '8px 16px',
-                background: 'rgba(239, 68, 68, 0.1)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
-              }}>
-                <span style={{ fontSize: '14px', color: '#ef4444', fontWeight: '600' }}>
-                  Segment {currentSegment}
-                </span>
-                <span style={{ fontSize: '20px', color: '#ef4444', fontWeight: '700' }}>
-                  {formatTime(segmentTimeLeft)}
-                </span>
-              </div>
             )}
 
-            {/* Question Timer Display - Shows when a question is active */}
+            {!isEnded && (
+              <button data-tour="paste-generate" onClick={() => { setPastedText(''); setShowTextToQuestions(true) }} title="Paste & Generate" aria-label="Paste & Generate" style={consoleBtn({ bg: 'var(--success-solid)' })}>
+                <Ico as={FileText} />
+                <span className="lbl-full">Paste & Generate</span><span className="lbl-short">Paste</span>
+              </button>
+            )}
+
+            {!isEnded && (
+              <button onClick={() => setShowCreateQuestion(true)} title="Create Q" aria-label="Create Q" style={consoleBtn({ bg: 'var(--accent-solid)' })}>
+                <Ico as={PenLine} />
+                <span className="lbl-full">Create Q</span><span className="lbl-short">Create Q</span>
+              </button>
+            )}
+
+            <div style={{ flex: 1, minWidth: isMobile ? 0 : 8 }} />
+
+            {/* Live poll timer (while a launched question is open) */}
             {activeQuestion && questionTimeLeft > 0 && (
-              <div style={{
-                padding: '8px 16px',
-                background: questionTimeLeft <= 5 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.1)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                border: `2px solid ${questionTimeLeft <= 5 ? '#ef4444' : '#10b981'}`
-              }}>
-                <span style={{ fontSize: '14px', color: questionTimeLeft <= 5 ? '#ef4444' : '#10b981', fontWeight: '600' }}>
-                  <Ico as={Timer} /> Answer
-                </span>
-                <span style={{
-                  fontSize: '20px',
-                  color: questionTimeLeft <= 5 ? '#ef4444' : '#10b981',
-                  fontWeight: '700',
-                  animation: questionTimeLeft <= 5 ? 'pulse 0.5s infinite' : 'none'
-                }}>
-                  {questionTimeLeft}s
-                </span>
-                {questionTimeLeft <= 5 && (
-                  <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: '600' }}>
-                    TIME!
-                  </span>
-                )}
+              <div role="timer" aria-label={`Answer time left: ${questionTimeLeft} seconds`} style={consoleChip(questionTimeLeft <= 5 ? 'red' : 'green')}>
+                <Ico as={Timer} /> Poll · <b style={{ fontSize: 16, animation: questionTimeLeft <= 5 ? 'pulse 0.5s infinite' : 'none' }}>{formatTime(questionTimeLeft)}</b>
               </div>
             )}
             {activeQuestion && questionTimeLeft === 0 && (
-              <div style={{
-                padding: '8px 16px',
-                background: 'rgba(239, 68, 68, 0.1)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                border: '2px solid #ef4444'
-              }}>
-                <span style={{ fontSize: '14px', color: '#ef4444', fontWeight: '600' }}>
-                  <Ico as={Timer} /> Time's Up!
-                </span>
+              <div style={consoleChip('red')}><Ico as={Timer} /> Time's up</div>
+            )}
+
+            {/* Segment timer (while capturing) */}
+            {isRecording && (
+              <div role="timer" aria-label={`Segment ${currentSegment}, ${formatTime(segmentTimeLeft)} left`} style={consoleChip('red')}>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 0 4px rgba(239,68,68,0.18)' }} />
+                <span className="seg-full">Segment</span><span className="seg-short">Seg</span> {currentSegment} · <b style={{ fontSize: 16 }}>{formatTime(segmentTimeLeft)}</b>
               </div>
             )}
 
-            {/* Paste & Generate Button */}
-            {!isEnded && (
-              <button
-                data-tour="paste-generate"
-                onClick={() => { setPastedText(''); setShowTextToQuestions(true) }}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--success-solid)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={FileText} /> Paste & Generate
-              </button>
-            )}
+            {(isRecording || activeQuestion) && <span aria-hidden="true" style={consoleDivider} />}
 
-            {/* Create Question Button */}
-            {!isEnded && (
-              <button
-                onClick={() => setShowCreateQuestion(true)}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--accent-solid)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={PenLine} /> Create Q
-              </button>
-            )}
-
-            {/* Sound on/off for the attention chimes (per device) */}
-            <SoundToggle />
+            {/* Chimes on/off for the whole class (teacher and every student) */}
+            <span style={{ flexShrink: 0, display: 'inline-flex' }}>
+              <SoundToggle
+                enabled={classChimeOn}
+                onToggle={toggleClassChime}
+                labels={{ on: 'Class chime on — click to turn chimes off for everyone', off: 'Class chime off — click to turn chimes on for everyone' }}
+              />
+            </span>
 
             {/* Settings Dropdown */}
-            <div style={{ position: 'relative' }} ref={settingsRef}>
-              <button
-                data-tour="settings"
-                onClick={() => setShowSettings(true)}
-                style={{
-                  padding: '8px 16px',
-                  background: 'var(--nav-hover)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Ico as={Settings} /> Settings
+            <div style={{ position: 'relative', flexShrink: 0 }} ref={settingsRef}>
+              <button data-tour="settings" onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings" style={consoleBtn({ bg: 'var(--nav-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' })}>
+                <Ico as={Settings} /><span className="lbl-full">Settings</span>
               </button>
 
               <RoomSettingsModal
                 isOpen={showSettings}
                 onClose={() => setShowSettings(false)}
                 settings={roomSettings}
+                sessionModeLocked={isRecording || isPendingReview}
                 onSave={async (newSettings) => {
                   setRoomSettings(newSettings)
                   // Persist settings to backend
@@ -1528,19 +1711,17 @@ function RoomDetailPage() {
 
             {/* End Room Button */}
             {!isEnded && (
-              <button data-tour="end-room" onClick={handleEndRoom} style={{
-                padding: '8px 16px',
-                background: '#ef4444',
-                color: 'white',
-                border: 'none',
-                borderRadius: '8px',
-                fontSize: '14px',
-                fontWeight: '600',
-                cursor: 'pointer'
-              }}>
-                End Room
+              <button data-tour="end-room" onClick={() => setShowEndConfirm(true)} title="End Room" aria-label="End Room" style={consoleBtn({ bg: '#ef4444', weight: 600 })}>
+                <span className="end-ico"><Ico as={Power} /></span><span className="lbl-end">End Room</span>
               </button>
             )}
+            <EndRoomDialog
+              open={showEndConfirm && !isEnded}
+              participants={totalParticipants}
+              ending={isEndingRoom}
+              onCancel={closeEndConfirm}
+              onConfirm={handleEndRoom}
+            />
           </div>
 
           {/* Microphone and Transcription Row - 30/70 Split */}
@@ -1673,20 +1854,110 @@ function RoomDetailPage() {
                         cursor: isEnded ? 'not-allowed' : 'pointer'
                       }}
                     >
-                      Start Session (share this tab's audio)
+                      Share this tab's audio
                     </button>
                   )}
                   <p style={{ margin: '10px 0 0', fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'center' }}>
                     {videoSessionActive
-                      ? (isTranscribing ? 'Listening to tab audio...' : 'Session ready - press play to capture.')
+                      ? (isTranscribing ? 'Listening to tab audio...' : 'Ready, press play to capture.')
                       : 'Share this tab’s audio, then play the video to capture the lecture.'}
                     {'  '}{modelStatus}
                   </p>
                 </div>
               )}
 
+              {/* Meeting capture (meeting mode): share the meeting's tab, optional moderator mic */}
+              {isMeetingMode && (
+                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+                  {!videoSessionActive ? (
+                    <>
+                      <span aria-hidden="true" style={{ width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 12%, transparent)' }}>
+                        <MonitorSpeaker size={30} />
+                      </span>
+                      <ol style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.6, alignSelf: 'stretch' }}>
+                        <li>Open the meeting (Webex, Meet, Zoom) in another Chrome or Edge tab.</li>
+                        <li>Click <strong>Share meeting tab</strong> and pick that tab.</li>
+                        <li>Keep <strong>Also share tab audio</strong> on.</li>
+                      </ol>
+                      <button
+                        data-tour="start-capture"
+                        onClick={beginMeetingSession}
+                        disabled={isEnded}
+                        style={{
+                          width: '100%', padding: '11px 16px',
+                          background: isEnded ? '#9ca3af' : 'var(--accent-gradient)',
+                          color: '#fff', border: 'none', borderRadius: 'var(--radius)',
+                          fontSize: '13px', fontWeight: 600, cursor: isEnded ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        Share meeting tab
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px', background: isTranscribing ? 'rgba(239, 68, 68, 0.1)' : 'color-mix(in srgb, var(--text-secondary) 10%, transparent)', borderRadius: '20px' }}>
+                        <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: isTranscribing ? '#ef4444' : 'var(--text-secondary)', animation: isTranscribing ? 'blink 1s infinite' : 'none' }} />
+                        <span style={{ fontSize: '12px', color: isTranscribing ? '#ef4444' : 'var(--text-secondary)', fontWeight: '600' }}>
+                          {isTranscribing ? 'LIVE · meeting audio' : (isPendingReview ? 'Paused for review' : 'Paused')}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
+                        <button
+                          onClick={isTranscribing ? handleVideoPause : handleVideoPlay}
+                          disabled={isEnded || isPendingReview}
+                          style={{
+                            flex: 1, padding: '9px 10px', fontSize: '12px', fontWeight: 600,
+                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
+                            background: 'transparent', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: 'var(--radius)',
+                            cursor: (isEnded || isPendingReview) ? 'not-allowed' : 'pointer', opacity: (isEnded || isPendingReview) ? 0.5 : 1
+                          }}
+                        >
+                          {isTranscribing ? <><Pause size={14} /> Pause listening</> : <><Play size={14} /> Resume listening</>}
+                        </button>
+                        <button
+                          onClick={endMeetingSession}
+                          style={{
+                            flex: 1, padding: '9px 10px', fontSize: '12px', fontWeight: 600,
+                            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
+                            background: 'transparent', color: '#dc2626', border: '1px solid #dc2626', borderRadius: 'var(--radius)', cursor: 'pointer'
+                          }}
+                        >
+                          <Square size={13} /> Stop sharing
+                        </button>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-checked={meetingMicOn}
+                        onClick={toggleMeetingMic}
+                        disabled={isEnded || meetingMicBusy}
+                        style={{
+                          width: '100%', padding: '9px 12px', fontSize: '12px', fontWeight: 600,
+                          display: 'flex', alignItems: 'center', gap: '8px',
+                          background: meetingMicOn ? 'color-mix(in srgb, #10b981 12%, transparent)' : 'var(--bg-primary)',
+                          color: meetingMicOn ? '#059669' : 'var(--text-secondary)',
+                          border: `1px solid ${meetingMicOn ? '#10b981' : 'var(--border-color)'}`, borderRadius: 'var(--radius)',
+                          cursor: (isEnded || meetingMicBusy) ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        {meetingMicOn ? <MicIcon size={15} /> : <MicOff size={15} />}
+                        <span style={{ flex: 1, textAlign: 'left' }}>Include my mic</span>
+                        <span>{meetingMicBusy ? '…' : (meetingMicOn ? 'On' : 'Off')}</span>
+                      </button>
+                      {meetingMicOn && (
+                        <p style={{ margin: 0, fontSize: '11.5px', color: '#b45309', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Headphones size={13} /> Use headphones to avoid echo. Muting in the meeting does not mute Spandan.
+                        </p>
+                      )}
+                    </>
+                  )}
+                  <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'center' }}>
+                    {modelStatus}
+                  </p>
+                </div>
+              )}
+
               {/* Mic controls (normal mode) */}
-              {!isVideoMode && (
+              {!isVideoMode && !isMeetingMode && (
               <>
               {/* Mic Button */}
               <button data-tour="start-capture"
@@ -1755,39 +2026,25 @@ function RoomDetailPage() {
               </>
               )}
 
-              {/* Settings Labels Below Mic */}
-              <div style={{
+              {/* Settings summary below the mic: one plain line, Change opens Settings */}
+              <div data-testid="settings-summary" style={{
                 width: '100%',
                 background: 'var(--bg-primary)',
                 borderRadius: '10px',
-                padding: '10px',
-                fontSize: '11px'
+                padding: '10px 12px',
+                fontSize: '13px',
+                lineHeight: 1.45,
+                textAlign: 'center'
               }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Provider:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.questionProvider || 'minimax'}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Time/Answer:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.timeToAnswer}s</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Points:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.points}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Segment Time:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.segmentTime} min</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Questions/Segment:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.questionsPerSegment}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Difficulty:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600', textTransform: 'capitalize' }}>{roomSettings.difficulty}</span>
-                  </div>
+                <div style={{ color: 'var(--text-primary)', fontWeight: '600' }}>
+                  {settingsSummary(roomSettings)}{' · '}
+                  <button type="button" onClick={() => setShowSettings(true)} style={{
+                    background: 'none', border: 'none', padding: 0, font: 'inherit', fontWeight: '700',
+                    color: 'var(--accent)', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px'
+                  }}>Change</button>
+                </div>
+                <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  {settingsDetails(roomSettings)}
                 </div>
               </div>
             </div>
@@ -1842,9 +2099,13 @@ function RoomDetailPage() {
                       <Ico as={X} /> Clear
                     </button>
                   )}
+                  {/* Question Bank mode: off (every segment's questions already go to the bank, and its review popup
+                      would reset the running segment's text). aria-disabled, not disabled, so the hover text shows. */}
                   <button
-                    onClick={handleManualGenerateQuestions}
-                    disabled={isGeneratingQuestions || !transcript || !generateQEnabled}
+                    onClick={isBankFlow ? undefined : handleManualGenerateQuestions}
+                    disabled={!isBankFlow && (isGeneratingQuestions || !transcript || !generateQEnabled)}
+                    aria-disabled={isBankFlow || undefined}
+                    title={isBankFlow ? 'Not needed in Question Bank mode: every segment\'s questions go to the bank automatically' : undefined}
                     style={{
                       padding: '4px 12px',
                       background: 'var(--accent-solid)',
@@ -1853,8 +2114,8 @@ function RoomDetailPage() {
                       borderRadius: '6px',
                       fontSize: '12px',
                       fontWeight: '500',
-                      cursor: isGeneratingQuestions || !transcript || !generateQEnabled ? 'not-allowed' : 'pointer',
-                      opacity: isGeneratingQuestions || !transcript || !generateQEnabled ? 0.6 : 1,
+                      cursor: isBankFlow || isGeneratingQuestions || !transcript || !generateQEnabled ? 'not-allowed' : 'pointer',
+                      opacity: isBankFlow || isGeneratingQuestions || !transcript || !generateQEnabled ? 0.6 : 1,
                       display: 'flex',
                       alignItems: 'center',
                       gap: '4px'
@@ -1864,6 +2125,11 @@ function RoomDetailPage() {
                   </button>
                 </div>
               </div>
+              {isBankFlow && (
+                <p data-testid="bank-genq-hint" style={{ margin: '-4px 0 10px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Question Bank mode: each segment's questions go to the Question Bank automatically, so Generate Q is off.
+                </p>
+              )}
 
               <div ref={transcriptRef} style={{
                 flex: 1,
@@ -1893,7 +2159,7 @@ function RoomDetailPage() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
               <span style={{ fontSize: '20px', display: 'inline-flex', color: 'var(--accent)' }}><FileText size={20} aria-hidden="true" /></span>
               <span style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                Session Questions
+                Questions in this room
               </span>
               {generatedQuestions.length > 0 && (
                 <span style={{
@@ -2062,6 +2328,22 @@ function RoomDetailPage() {
         </div>
       </div>
 
+      {/* Question Bank Popup (Session Mode "Question Bank") */}
+      {showBank && (
+        <QuestionBankPopup
+          segments={bankSegments}
+          loading={bankLoading}
+          readOnly={isEnded}
+          onClose={closeBank}
+          onLaunch={handleBankLaunch}
+          onReject={handleBankReject}
+          onRetry={handleBankRetry}
+          onRing={ringClass}
+          classChimeOn={classChimeOn}
+          defaults={{ timeToAnswer: roomSettings.timeToAnswer, points: roomSettings.points }}
+        />
+      )}
+
       {/* Question Approval Popup */}
       {showQuestionPopup && pendingQuestions.length > 0 && (
         <QuestionApprovalPopup
@@ -2118,6 +2400,8 @@ function RoomDetailPage() {
           isOpen={showCreateQuestion}
           onClose={() => setShowCreateQuestion(false)}
           onLaunch={handleCreateQuestion}
+          onRing={isBankFlow ? ringClass : null}
+          classChimeOn={classChimeOn}
         />
       )}
 
@@ -2187,6 +2471,8 @@ function RoomDetailPage() {
           onClose={handleTextQuestionClose}
           onNext={handleTextQuestionClose}
           isLast={true}
+          onRing={isBankFlow ? ringClass : null}
+          classChimeOn={classChimeOn}
         />
       )}
 

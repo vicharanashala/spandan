@@ -42,7 +42,7 @@ export const createRoomSchema = z.object({
     allowLateJoin: z.boolean().optional(),
     showResultsImmediately: z.boolean().optional(),
     requireCorrectAnswer: z.boolean().optional(),
-    mode: z.enum(['normal', 'video']).optional(),
+    mode: z.enum(['normal', 'video', 'meeting']).optional(),
     videoUrl: z.string().max(500).optional(),
     focusHudEnabled: z.boolean().optional(),
     classDurationMinutes: z.number().int().min(5).max(180).optional(),
@@ -58,8 +58,9 @@ export const roomSettingsSchema = z.object({
   allowLateJoin: z.boolean().optional(),
   showResultsImmediately: z.boolean().optional(),
   requireCorrectAnswer: z.boolean().optional(),
-  mode: z.enum(['normal', 'video']).optional(),
+  mode: z.enum(['normal', 'video', 'meeting']).optional(),
   videoUrl: z.string().max(500).optional(),
+  questionFlow: z.enum(['segment', 'bank']).optional(),
   timeToAnswer: z.number().int().min(0).max(300).optional(),       // seconds; dialog 0-300
   points: z.number().int().min(1).max(500).optional(),             // dialog 1-500
   segmentTime: z.number().int().min(1).max(15).optional(),         // whole minutes; dialog 1-15
@@ -70,8 +71,11 @@ export const roomSettingsSchema = z.object({
     MCQ: z.number().int().min(0).max(100).optional(),
     TF: z.number().int().min(0).max(100).optional(),
     MSQ: z.number().int().min(0).max(100).optional()
+  }).refine((m) => (m.MCQ ?? 0) + (m.TF ?? 0) + (m.MSQ ?? 0) === 100, {
+    message: 'Question type distribution must add up to 100'
   }).optional(),
   anonymousLeaderboard: z.boolean().optional(),
+  classChime: z.boolean().optional(),
   anonymityPercent: z.number().int().min(0).max(100).optional(),   // dialog 0-100
   revealBottomToStudents: z.boolean().optional(),
   focusHudEnabled: z.boolean().optional(),
@@ -81,7 +85,8 @@ export const roomSettingsSchema = z.object({
 
 // Body of PUT /rooms/:id. The same route saves settings ({ settings }), edits the video link
 // ({ settings: { ...all, mode, videoUrl } }) and ends the room ({ isActive: false, endedAt }).
-// Only known fields are checked; the route still applies req.body as before.
+// The route applies only the parsed result (req.validatedBody): unknown keys are dropped, so fields such as
+// teacher, code or currentQuestion can't be changed through it.
 export const roomUpdateSchema = z.object({
   settings: roomSettingsSchema.optional(),
   isActive: z.boolean().optional(),

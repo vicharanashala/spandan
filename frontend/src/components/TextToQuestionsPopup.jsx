@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { FileText, X, Check, ListChecks, Timer, Star, Target, Hash, Hourglass, Sparkles } from 'lucide-react'
 import { Ico } from './icons'
+import { showAlert } from '../lib/appDialog'
 
 function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGenerating = false, initialText = '' }) {
   // Seed from initialText so a retry after a failed generation reopens with the text intact. The
@@ -13,7 +14,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
 
   const handleGenerate = async () => {
     if (!text.trim() || text.trim().length < 50) {
-      window.alert('Please enter at least 50 characters of text to generate questions from.')
+      showAlert('Paste at least 50 characters of text to generate questions from.', { title: 'Text is too short', tone: 'warning' })
       return
     }
 
@@ -211,7 +212,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '14px', display: 'inline-flex', color: 'var(--text-secondary)' }}><Timer size={15} aria-hidden="true" /></span>
-              <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>TTA:</span>
+              <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Time to answer:</span>
               <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
                 {roomSettings.timeToAnswer || 30}s
               </span>
@@ -234,7 +235,7 @@ function TextToQuestionsPopup({ isOpen, onClose, onGenerate, roomSettings, isGen
               <span style={{ fontSize: '14px', display: 'inline-flex', color: 'var(--text-secondary)' }}><Hash size={15} aria-hidden="true" /></span>
               <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Count:</span>
               <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                {roomSettings.questionsPerSegment || 2} questions
+                {roomSettings.questionsPerSegment || 5} questions
               </span>
             </div>
           </div>

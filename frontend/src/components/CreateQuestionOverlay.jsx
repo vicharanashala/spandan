@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { PenLine, Timer, X, Check, Rocket } from 'lucide-react'
 import { Ico } from './icons'
+import { showAlert } from '../lib/appDialog'
+import RingClassButton from './RingClassButton'
 
-function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' }) {
+// onRing / classChimeOn: Question Bank mode only (Ring class in the header); omitted in Review mode.
+function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ', onRing = null, classChimeOn = true }) {
   const [questionType, setQuestionType] = useState(defaultType)
   const [question, setQuestion] = useState('')
   const [options, setOptions] = useState([
@@ -89,13 +92,13 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
 
   const handleLaunch = () => {
     if (!question.trim()) {
-      alert('Please enter a question')
+      showAlert('Type the question before launching it.', { title: 'Question is empty', tone: 'warning' })
       return
     }
 
     const filledOptions = options.filter(o => o.text.trim())
     if (filledOptions.length < 2) {
-      alert('Please enter at least 2 options')
+      showAlert('Add at least 2 answer options before launching.', { title: 'Not enough options', tone: 'warning' })
       return
     }
 
@@ -196,6 +199,7 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
             <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--accent)' }}>
               <Ico as={PenLine} /> Create Question
             </h2>
+            {onRing && <RingClassButton onRing={onRing} classChimeOn={classChimeOn} />}
             {isLaunched && (
               <div style={{
                 display: 'flex',
@@ -254,9 +258,9 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
                   cursor: 'pointer'
                 }}
               >
-                {type === 'MCQ' && 'Single Answer'}
+                {type === 'MCQ' && 'MCQ'}
                 {type === 'TF' && 'True/False'}
-                {type === 'MSQ' && 'Multi Answer'}
+                {type === 'MSQ' && 'MSQ'}
               </button>
             ))}
           </div>
@@ -405,7 +409,7 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
         <div style={{ display: 'flex', gap: '16px', marginBottom: '20px' }}>
           <div style={{ flex: 1 }}>
             <label style={{ fontSize: '13px', fontWeight: '500', color: 'var(--text-primary)', display: 'block', marginBottom: '8px' }}>
-              Time to Answer (TTA)
+              Time to answer
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <button

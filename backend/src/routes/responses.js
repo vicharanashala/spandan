@@ -9,6 +9,7 @@ import { checkRoomOwnership } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
 import { debug } from '../utils/debug.js'
+import { isObjectIdString } from '../middleware/noOperators.js'
 const router = express.Router()
 
 // How many ranks are shown PUBLICLY to a student (the rest see only their own row). Must match the
@@ -108,6 +109,9 @@ router.post('/', authorize('student'), async (req, res) => {
     
     const { roomId, questionId, selectedOptions, responseTime } = req.body
     const studentId = req.user._id // Must be authenticated user
+    if (!isObjectIdString(roomId) || !isObjectIdString(questionId)) {
+      return res.status(400).json({ error: 'Invalid roomId or questionId' })
+    }
 
     // Verify student is in the room (member of RoomMember) — cached (Fix 4), DB fallback on miss.
     const isMember = await isRoomMember(RoomMember, roomId, studentId)
@@ -269,18 +273,26 @@ router.post('/', authorize('student'), async (req, res) => {
   }
 })
 
-// GET /api/responses?roomId=xxx&studentId=yyy - Get responses for a room/student
-router.get('/', async (req, res) => {
+// GET /api/responses?roomId=xxx&studentId=yyy - Get responses for a room (optionally one student).
+// Room-owning TEACHER only. Each row carries the populated question including its correct options, so a
+// student must never reach it: they used to be able to (own rows only), which let a student who
+// answered the live poll read its answer key while it was still open. Students see their own results
+// through GET /responses/room/:roomId/student/:studentId, which withholds the live poll's answers.
+router.get('/', authorize('teacher'), async (req, res) => {
   try {
     const Response = (await import('../models/Response.js')).default
     const Room = (await import('../models/Room.js')).default
-    const RoomMember = (await import('../models/RoomMember.js')).default
     const { roomId, studentId, page = 1, limit = 50 } = req.query
     const currentUser = req.user
 
     // Must provide at least roomId
     if (!roomId) {
       return res.status(400).json({ error: 'roomId is required' })
+    }
+    // A single id each: an array (?roomId=a&roomId=b) would become $in and pass the owner check on one
+    // room while reading another.
+    if (!isObjectIdString(roomId) || (studentId !== undefined && !isObjectIdString(studentId))) {
+      return res.status(400).json({ error: 'Invalid roomId or studentId' })
     }
 
     // Verify room exists
@@ -289,29 +301,12 @@ router.get('/', async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    // Check access: teacher owns room OR student is a member
-    const isTeacher = room.teacher.toString() === currentUser._id.toString()
-    const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
-    
-    // If student is querying a different student's data, deny
-    if (currentUser.role === 'student' && studentId && studentId !== currentUser._id.toString()) {
-      return res.status(403).json({ error: 'Not authorized to view other students\' responses' })
-    }
-
-    if (!isTeacher && !isStudentMember) {
+    if (room.teacher.toString() !== currentUser._id.toString()) {
       return res.status(403).json({ error: 'Not authorized to access responses for this room' })
     }
 
-    // A student may only ever read their OWN responses; only the room-owning teacher may read all
-    // responses for the room (or narrow to one student). Without this, a student who omitted the
-    // studentId query param bypassed the line-above guard and got every student's responses —
-    // including isCorrect/points — a BOLA that also leaked correct answers mid-poll.
     const filter = { roomId }
-    if (isTeacher) {
-      if (studentId) filter.studentId = studentId
-    } else {
-      filter.studentId = currentUser._id
-    }
+    if (studentId) filter.studentId = studentId
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1)
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50))

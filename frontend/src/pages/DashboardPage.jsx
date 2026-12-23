@@ -9,7 +9,7 @@ import useIsMobile from '../hooks/useIsMobile'
 import useNow from '../hooks/useNow'
 import { PageHeader, pageWash, greeting, dateLabel, LiveClock, inputStyle, primaryButton, ChoiceCard, RoomCard, Pill, EmptyState } from '../components/AppUI'
 import { StatTile, TileGrid, SectionLabel, SectionHeader, cardStyle } from '../components/InsightUI'
-import { ChartColumn, CircleDot, Clapperboard, Hand, Inbox, Library, MessageSquare, Mic, Plus } from 'lucide-react'
+import { ChartColumn, CircleDot, Clapperboard, Hand, Inbox, Library, MessageSquare, Mic, MonitorSpeaker, Plus } from 'lucide-react'
 import { Ico } from '../components/icons'
 
 function DashboardPage() {
@@ -49,46 +49,15 @@ function DashboardPage() {
 
   const fetchTeacherStats = async () => {
     try {
-      // Fetch ALL rooms by paging through the result set (the API caps each page at 100).
-      // Previously this read only the first 20 rooms, so every card below undercounted for
-      // teachers with more than 20 rooms.
-      const headers = { 'Authorization': `Bearer ${token}` }
-      let allRooms = []
-      let page = 1
-      while (true) {
-        const roomsRes = await fetch(`${API_URL}/rooms?page=${page}&limit=100`, { headers })
-        const roomsData = await roomsRes.json()
-        allRooms = allRooms.concat(roomsData.rooms || [])
-        const pages = roomsData.pagination?.pages || 1
-        if (page >= pages) break
-        page++
-      }
-      const activeRooms = allRooms.filter(r => !r.endedAt)
-
-      // Fetch all questions for teacher's rooms
-      let totalPolls = 0
-      let totalResponses = 0
-
-      for (const room of allRooms) {
-        const qRes = await fetch(`${API_URL}/questions?roomId=${room._id}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        })
-        const qData = await qRes.json()
-        totalPolls += (qData.questions || []).length
-
-        const rRes = await fetch(`${API_URL}/responses/stats/room/${room._id}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        })
-        const rData = await rRes.json()
-        totalResponses += (rData.stats?.totalResponses || 0)
-      }
-
-      setStats({
-        totalRooms: allRooms.length,
-        activeRooms: activeRooms.length,
-        totalPolls,
-        totalResponses
+      // One request for all four cards, totalled on the server across ALL the teacher's rooms.
+      // (This used to loop over every room with two requests each, one after the other, so it got
+      // slower with every room, and it counted at most 50 questions per room.)
+      const res = await fetch(`${API_URL}/rooms/stats/summary`, {
+        headers: { 'Authorization': `Bearer ${token}` }
       })
+      const data = await res.json()
+      if (!res.ok || !data.stats) throw new Error(data.error || `HTTP ${res.status}`)
+      setStats(data.stats)
     } catch (err) {
       console.error('Failed to fetch teacher stats:', err)
     }
@@ -108,10 +77,9 @@ function DashboardPage() {
     try {
       const settings = { mode }
       if (mode === 'video') settings.videoUrl = videoUrl.trim()
-      await createRoom(roomName.trim(), settings)
-      setRoomName('')
-      setVideoUrl('')
-      setMode('normal')
+      // Open the new room's console, the same as creating it from the Create Room page.
+      const room = await createRoom(roomName.trim(), settings)
+      navigate(`/teacher/room/${room._id}`)
     } catch (err) {
       console.error('Failed to create room:', err)
     } finally {
@@ -187,7 +155,7 @@ function DashboardPage() {
           </TileGrid>
 
           {/* Create Room Section */}
-          <SectionLabel>Start a session</SectionLabel>
+          <SectionLabel>Start a room</SectionLabel>
           <div data-tour="create-room" className="insight-card" style={cardStyle(isMobile)}>
             <SectionHeader icon={Plus} title="Create New Room" hint="Give it a name and pick how you will teach. Students join with the room code." />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -213,11 +181,18 @@ function DashboardPage() {
               <div role="radiogroup" aria-label="Room mode" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                 {[
                   { key: 'normal', icon: Mic, title: 'Normal', desc: 'Live mic + transcript', tint: 'var(--accent)' },
-                  { key: 'video', icon: Clapperboard, title: 'Video', desc: 'YouTube video or live link', tint: '#ec4899' }
+                  { key: 'video', icon: Clapperboard, title: 'Video', desc: 'YouTube video or live link', tint: '#ec4899' },
+                  { key: 'meeting', icon: MonitorSpeaker, title: 'Meeting', desc: 'Meeting in another tab', tint: '#0ea5e9' }
                 ].map((opt) => (
                   <ChoiceCard key={opt.key} icon={opt.icon} title={opt.title} description={opt.desc} tint={opt.tint} active={mode === opt.key} onClick={() => setMode(opt.key)} />
                 ))}
               </div>
+
+              {mode === 'meeting' && !isChromium && (
+                <div style={{ fontSize: '12px', color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '12px', padding: '10px 12px' }}>
+                  Meeting Mode needs Google Chrome or Microsoft Edge to capture the meeting tab's audio.
+                </div>
+              )}
 
               {/* Video URL (video mode only) */}
               {mode === 'video' && (
@@ -273,11 +248,11 @@ function DashboardPage() {
               {activeRooms.map((room) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
-                  tint={room.settings?.mode === 'video' ? '#ec4899' : 'var(--accent)'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)}
+                  tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : 'var(--accent)')}
                   title={room.name}
                   code={room.code}
-                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Active</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}</span>}
+                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Active</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}{room.settings?.mode === 'meeting' && <Pill tone="#0ea5e9">Meeting</Pill>}</span>}
                   meta={[`${room.questionCount || 0} question${room.questionCount === 1 ? '' : 's'}`]}
                   actionLabel="Manage →"
                   onOpen={() => navigate(`/teacher/room/${room._id}`)}

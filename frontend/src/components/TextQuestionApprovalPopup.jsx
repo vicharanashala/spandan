@@ -6,6 +6,7 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import RingClassButton from './RingClassButton'
 
 function TextQuestionApprovalPopup({
   questions,
@@ -14,7 +15,10 @@ function TextQuestionApprovalPopup({
   onSkip,
   onClose,
   onNext,
-  isLast
+  isLast,
+  // Question Bank mode only: Ring class in the header (omitted in Review mode, which chimes on its own)
+  onRing = null,
+  classChimeOn = true
 }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
@@ -56,6 +60,22 @@ function TextQuestionApprovalPopup({
     if (onNext) onNext()
     else onClose()
   }
+
+  // Close without deciding the rest: undecided questions are reported once as skipped (as the
+  // segment pop-up's X does), and a question already live keeps running for the students.
+  const handleClose = () => {
+    reportSkipped()
+    onClose()
+  }
+
+  // Escape: while editing it only leaves edit mode (the edit is kept); otherwise it closes, like the X.
+  const escapeRef = useRef(null)
+  escapeRef.current = () => { if (isEditing) setIsEditing(false); else handleClose() }
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') escapeRef.current?.() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // The next question still waiting for a decision after `from` (wrapping round), or -1 if none.
   const nextUnhandled = (from, st) => {
@@ -160,21 +180,22 @@ function TextQuestionApprovalPopup({
       <div style={{
         background: 'var(--bg-card)',
         borderRadius: '20px',
-        padding: '24px',
         width: '90%',
         maxWidth: '640px',
         maxHeight: '85vh',
-        overflow: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         boxShadow: '0 25px 80px rgba(0,0,0,0.4)',
         border: '1px solid var(--border-color)'
       }}>
-        {/* Header with progress and timer */}
+        {/* Header with progress and timer (fixed; only the question scrolls) */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px',
-          paddingBottom: '16px',
+          flexShrink: 0,
+          padding: '24px 24px 16px',
           borderBottom: '1px solid var(--border-color)'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
@@ -193,6 +214,7 @@ function TextQuestionApprovalPopup({
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
             {/* Timer in header - right side */}
             <LiveTimerChip liveIndex={timer.liveIndex} timeLeft={timer.timeLeft} isActive={timer.isActive} />
+            {onRing && <RingClassButton onRing={onRing} classChimeOn={classChimeOn} />}
             {!currentStatus && (
               <button
                 onClick={() => setIsEditing(e => !e)}
@@ -222,8 +244,24 @@ function TextQuestionApprovalPopup({
             }}>
               {currentIndex + 1} / {pendingQuestions.length}
             </span>
+            <button
+              onClick={handleClose}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                fontSize: '20px',
+                cursor: 'pointer',
+                color: 'var(--text-secondary)'
+              }}
+              aria-label="Close"
+              title="Close (Esc). Questions not launched are kept as skipped."
+            >
+              <Ico as={X} />
+            </button>
           </div>
         </div>
+
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
 
         {/* Question Navigation Pills */}
         <QuestionNavPills
@@ -356,7 +394,10 @@ function TextQuestionApprovalPopup({
         </div>
         )}
 
-        {/* Action Buttons */}
+        </div>
+
+        {/* Action Buttons (fixed at the bottom so they never scroll out of view) */}
+        <div style={{ flexShrink: 0, padding: '14px 24px 24px', borderTop: '1px solid var(--border-color)' }}>
         {currentStatus ? (
           // Already launched or rejected - show only "Next" button (blue)
           <button
@@ -420,10 +461,11 @@ function TextQuestionApprovalPopup({
                 gap: '8px'
               }}
             >
-              <Ico as={Play} /> Launch to Class
+              <Ico as={Play} /> Launch to students
             </button>
           </div>
         )}
+        </div>
       </div>
     </div>
   )

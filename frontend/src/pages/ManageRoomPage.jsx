@@ -6,8 +6,9 @@ import Sidebar from '../components/Sidebar'
 import useIsMobile from '../hooks/useIsMobile'
 import { PageHeader, pageWash, primaryButton, RoomCard, Pill, EmptyState, iconButton } from '../components/AppUI'
 import { SectionLabel } from '../components/InsightUI'
-import { Clapperboard, Inbox, Mic, Plus, Settings, Trash2 } from 'lucide-react'
+import { Clapperboard, Inbox, Mic, MonitorSpeaker, Plus, Settings, Trash2 } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { showConfirm } from '../lib/appDialog'
 
 function ManageRoomPage() {
   const navigate = useNavigate()
@@ -23,7 +24,8 @@ function ManageRoomPage() {
   }, [token])
 
   const handleDeleteRoom = async (roomId) => {
-    if (window.confirm('Are you sure you want to delete this room?')) {
+    const ok = await showConfirm('The room, its questions and all student answers will be removed. This can\'t be undone.', { title: 'Delete this room?', confirmLabel: 'Delete room', danger: true })
+    if (ok) {
       try {
         await deleteRoom(roomId)
       } catch (err) {
@@ -55,11 +57,11 @@ function ManageRoomPage() {
               {activeRooms.map((room, i) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
-                  tint={room.settings?.mode === 'video' ? '#ec4899' : 'var(--accent)'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)}
+                  tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : 'var(--accent)')}
                   title={room.name}
                   code={room.code}
-                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Active</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}</span>}
+                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Active</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}{room.settings?.mode === 'meeting' && <Pill tone="#0ea5e9">Meeting</Pill>}</span>}
                   meta={[`${room.questionCount || 0} question${room.questionCount === 1 ? '' : 's'}`]}
                   actionLabel="Manage →"
                   tourAction={i === 0 ? 'manage-button' : undefined}

@@ -1,5 +1,5 @@
 import express from 'express'
-import { createRoom, getRoomById, getRoomByCode, getRoomsByTeacher, getRoomsByStudent, getActiveRoomsByStudent, updateRoom, deleteRoom } from '../services/roomService.js'
+import { createRoom, getRoomById, getRoomByCode, getRoomsByTeacher, getRoomsByStudent, getActiveRoomsByStudent, getTeacherSummary, updateRoom, deleteRoom } from '../services/roomService.js'
 import { authenticate } from '../middleware/auth.js'
 import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
@@ -52,6 +52,16 @@ router.get('/', authenticate, async (req, res) => {
     } else {
       res.status(403).json({ error: 'Only teachers can view room list' })
     }
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+// Dashboard summary cards for the current teacher (registered before /:id so it isn't read as an id)
+router.get('/stats/summary', authenticate, authorize('teacher'), async (req, res) => {
+  try {
+    const stats = await getTeacherSummary(req.user._id)
+    res.json({ success: true, stats })
   } catch (error) {
     res.status(500).json({ error: error.message })
   }
@@ -137,21 +147,28 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
       return res.status(403).json({ error: 'Only the room owner can update the room' })
     }
 
-    // Prevent reactivating an ended room
-    if (room.endedAt && req.body.isActive === true) {
+    // Only the validated fields (settings / isActive / endedAt) reach the database. The raw body used to
+    // be $set as-is, so a teacher could change `teacher`, `code` or `currentQuestion`, or slip a dotted
+    // key like "settings.difficulty" past the settings validation.
+    const updates = req.validatedBody
+
+    // Prevent reactivating an ended room (isActive: true, or clearing endedAt with endedAt: null)
+    if (room.endedAt && (updates.isActive === true || updates.endedAt === null)) {
       return res.status(400).json({ error: 'Cannot reactivate an ended room' })
     }
 
-    const updatedRoom = await updateRoom(req.params.id, req.body)
+    const updatedRoom = await updateRoom(req.params.id, updates)
     const io = req.app.get('io')
 
-    // Notify connected room participants when room settings change (e.g. toggling Focus HUD)
-    if (io && req.body.settings) {
+    // A settings save may flip the class-wide chime switch or Focus HUD settings: tell everyone in
+    // the room so student bells lock / unlock and Focus HUD toggles at once (late joiners get it on room:join).
+    if (io && updates.settings && updatedRoom?.settings) {
+      io.to(room.code).emit('room:chime', { enabled: updatedRoom.settings.classChime !== false })
       io.to(room.code).emit('room:settings_updated', { settings: updatedRoom.settings })
     }
 
     // If room is being ended, emit socket event to notify all participants
-    if (req.body.isActive === false && updatedRoom.endedAt) {
+    if (updates.isActive === false && updatedRoom.endedAt) {
       if (io) io.to(room.code).emit('room:ended', { roomId: room._id, endedAt: updatedRoom.endedAt })
       // Force a final leaderboard recompute+broadcast so the settled board is complete — the live
       // board is otherwise deferred to the quiet-debounce window and may not have fired yet.

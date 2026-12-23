@@ -1,11 +1,11 @@
 // Single source of truth for in-app help. Rendered by the ⓘ help popup (components/HelpModal.jsx),
 // which replaced the old sidebar "Manual" page. Content follows the Spandan User Manual v1.0 (Sep 2026)
-// plus everything added since (Segment Time 1–15, anonymity percentage, chimes, tours).
+// plus everything added since (Make questions every 1–15 min, anonymity percentage, chimes, tours).
 //
 // Each section: { id, role: 'teacher' | 'student' | 'both', icon, title, ordered?, adminOnly?,
 //                 routes: [RegExp] (pathnames this section is the best match for), body: [string] }
 
-import { CircleCheck, CircleHelp, Clapperboard, ClipboardPaste, Hand, History as HistoryIcon, KeyRound, LayoutDashboard, Link as LinkIcon, Maximize, Mic, PenLine, Plus, Rocket, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, TrendingUp, Trophy, User as UserIcon, UserPlus } from 'lucide-react'
+import { CircleCheck, CircleHelp, Clapperboard, ClipboardPaste, Hand, History as HistoryIcon, KeyRound, LayoutDashboard, Library, Link as LinkIcon, Maximize, Mic, PenLine, Plus, Rocket, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, TrendingUp, Trophy, User as UserIcon, UserPlus } from 'lucide-react'
 
 const T = 'teacher', S = 'student', B = 'both', G = 'guest'  // G = signed-out landing page
 
@@ -16,7 +16,7 @@ export const HELP_SECTIONS = [
     routes: [/^\/?$/],
     body: [
       'Spandan is a live classroom polling platform. As a teacher lectures, it transcribes the lecture, turns each segment into poll questions, and sends the ones the teacher approves to every student\'s screen. Students answer against a timer and climb a live leaderboard.',
-      'Teachers sign in to run sessions and see analytics. Students join a session with a short code and answer questions.',
+      'Teachers sign in to run rooms and see analytics. Students join a room with a short code and answer questions.',
       'Everything runs in the browser. Google Chrome (or Microsoft Edge) is recommended; Video mode depends on it.',
     ],
   },
@@ -25,7 +25,7 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'On the Create Account card fill in your Full Name, Email Address and a Password (at least 8 characters with an upper-case letter, a lower-case letter, a digit and a symbol), then confirm the password.',
-      'Under "Want to…" choose your role: Learn if you will join sessions as a student, or Teach if you will run them.',
+      'Under "Want to…" choose your role: Learn if you will join rooms as a student, or Teach if you will run them.',
       'Click Create Account. A verification code is emailed to you; enter it on the next screen (you can request a new one after 60 seconds). Your account is created and you are signed in.',
       'Teach role: your account also needs admin approval before you can sign in and create rooms. Until an admin approves it, teacher features stay locked. The Learn role is active immediately.',
       'Prefer one click? Continue with Google creates the account from your Google identity (Teach accounts still need approval).',
@@ -47,10 +47,10 @@ export const HELP_SECTIONS = [
     id: 'getting-started', role: T, icon: Rocket, title: 'Getting started',
     routes: [],
     body: [
-      'Spandan listens to your lecture, transcribes it in real time, and turns each segment into poll questions. You approve them with one click, they appear on every student\'s screen, students answer against a timer, and a live leaderboard and end-of-session analytics follow.',
-      'The same flow works from your microphone (Normal mode), a YouTube video or live stream (Video mode), text you paste (Paste & Generate), or a question you type yourself (Create Q).',
+      'Spandan listens to your lecture, transcribes it in real time, and turns each segment into poll questions. You approve them with one click, they appear on every student\'s screen, students answer against a timer, and a live leaderboard and end-of-room analytics follow.',
+      'The same flow works from your microphone (Normal mode), a YouTube video or live stream (Video mode), a meeting open in another tab (Meeting mode), text you paste (Paste & Generate), or a question you type yourself (Create Q).',
       'Teacher accounts need admin approval before they can sign in; the Learn role is active immediately. You can sign in with email and password or with Google. Use the Dark / Light button top-right to switch theme.',
-      'Use Google Chrome (or Microsoft Edge) — Video mode depends on it. Nothing to install: everything runs in the browser.',
+      'Use Google Chrome (or Microsoft Edge) — Video and Meeting mode depend on it. Nothing to install: everything runs in the browser.',
       'Help is always one click away: the ⓘ button in the header opens this guide on the section for the page you are on, with search. Press ? on your keyboard to open it too. Every page has a short guided tour that runs on your first visit; replay it any time with "Take this page\'s tour" at the top of this popup.',
     ],
   },
@@ -59,39 +59,41 @@ export const HELP_SECTIONS = [
     routes: [/^\/teacher\/?$/, /^\/teacher\/manage-room\/?$/],
     body: [
       'After signing in you land on the dashboard. Four cards summarise your activity: Total Rooms, Active Rooms, Total Polls and Total Responses.',
-      'Create New Room is right below the cards (name + Normal / Video). My Active Rooms lists each open room with its join code and question count; Manage → jumps straight back into its live console.',
-      'Sidebar: Dashboard (home), Create Room, Manage Room (open and administer active rooms), Room History (ended sessions, results, CSV export). Admins also see Approvals.',
+      'Create New Room is right below the cards (name + Normal / Video / Meeting). My Active Rooms lists each open room with its join code and question count; Manage → jumps straight back into its live console.',
+      'Sidebar: Dashboard (home), Create Room, Manage Room (open and administer active rooms), Room History (ended rooms, results, CSV export). Admins also see Approvals.',
     ],
   },
   {
     id: 'creating-a-room', role: T, icon: Plus, title: 'Creating a room',
     routes: [/^\/teacher\/create-room\/?$/],
     body: [
-      'A room is one live session that students join. Create one from the dashboard panel or the Create Room page.',
-      'Type a Name (your lecture topic works well) and choose the content source: Normal — live mic + transcript, or Video — a YouTube video or live link (paste the URL; you can change it later with "Edit link").',
+      'A room is one live class that students join. Create one from the dashboard panel or the Create Room page.',
+      'Type a Name (your lecture topic works well) and choose the content source: Normal — live mic + transcript, Video — a YouTube video or live link (paste the URL; you can change it later with "Edit link"), or Meeting — run Spandan beside a Webex, Meet or Zoom meeting open in another tab.',
       'Click Create Room. Spandan generates a unique six-letter join Code and opens the live console. Share the code with students — that is how they join.',
       'Video mode needs Google Chrome or Microsoft Edge to capture the video\'s audio. Open Spandan in one of those before starting a video room.',
+      'Meeting mode is for a moderator running the room while someone else speaks in the meeting. In the console click Share meeting tab, pick the meeting\'s tab and keep "Also share tab audio" on. Spandan hears only the meeting; your own voice is added only while "Include my mic" is on (use headphones then, and note that muting in the meeting does not mute Spandan). Desktop meeting apps cannot be captured, only a meeting in a browser tab.',
     ],
   },
   {
-    id: 'live-console', role: T, icon: SlidersHorizontal, title: 'The live session console',
+    id: 'live-console', role: T, icon: SlidersHorizontal, title: 'The live room console',
     routes: [/^\/teacher\/room\/[^/]+\/?$/],
     body: [
-      'This is your control room during a session. Top row: the room Code with Copy, the live Participants count, then Paste & Generate, Create Q, the bell (chime on/off for this device), Settings and End Room.',
-      'Below: the green microphone (Start Recording) in Normal mode, or the embedded video with "Start Session (share this tab\'s audio)" in Video mode; the Current Segment Transcription panel with Generate Q; Session Questions (everything asked so far); and the live Leaderboard.',
-      'The small summary under the microphone (Provider, Time/Answer, Points, Segment Time, Questions/Segment, Difficulty) shows your current settings at a glance.',
-      'Adjust Settings before you start recording. End Room closes the session for everyone and compiles the results.',
+      'This is your control panel while a room is live. Top row: the room Code with Copy, the live Participants count, then Paste & Generate, Create Q, the bell (chimes on/off for the whole class: when you turn it off, no student hears a chime either), Settings and End Room.',
+      'Below: the green microphone (Start Recording) in Normal mode, the embedded video with "Share this tab\'s audio" in Video mode, or Share meeting tab with Pause listening, Stop sharing and Include my mic in Meeting mode; the Current Segment Transcription panel with Generate Q; Questions in this room (everything asked so far); and the live Leaderboard.',
+      'The line under the microphone sums up your settings in plain words, for example "2 questions every 2 minutes, 30 seconds to answer", with difficulty, points and the question generator below it. Change opens Settings.',
+      'Adjust Settings before you start recording. End Room closes the room for everyone and compiles the results.',
     ],
   },
   {
     id: 'room-settings', role: T, icon: SettingsIcon, title: 'Room settings (the "Settings" button)',
     routes: [],
     body: [
-      'Segment Time — how long each lecture/video segment runs before questions are generated from it (any whole number of minutes from 1 to 15; default 2). Shorter segments = more frequent polls.',
+      'Session Mode (at the top). Review mode (default): at the end of each segment capture pauses and its questions open for review. Question Bank: capture keeps running and each segment\'s questions are saved to the Question Bank, to launch whenever you choose. It can be changed only while capture is stopped.',
+      'Make questions every — how often Spandan makes questions from what you said (any whole number of minutes from 1 to 15; default 2). A shorter time = more frequent polls.',
       'Questions / Segment — how many questions to generate each segment (1 to 10; default 2).',
       'Difficulty Level — easy, medium, or hard (default medium).',
       'Question Type Mix — the percentage split across MCQ (one correct answer), True/False, and MSQ (multiple correct answers); applied when generating 4+ questions. The three must add up to 100% (default: 100% True/False).',
-      'Time to Answer (TTA) — seconds students get per poll (0 to 300; default 30).',
+      'Time to answer — seconds students get per poll (1 to 300; default 30).',
       'Points per Question — maximum points for a correct answer (1 to 500; default 100). Faster correct answers earn more.',
       'Question Generator — the AI engine used to write questions (a default is preselected).',
       'Anonymous Leaderboard — hide student names on the public board. With it on, Anonymity Percentage (default 20) sets the share of lowest scorers whose real names YOU still see; "Reveal bottom to students" shows that same slice by name to students too.',
@@ -113,9 +115,22 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Create the room in Video mode and paste a YouTube video or live-stream link — or change it later with "Edit link" on the console.',
-      'Click "Start Session (share this tab\'s audio)" and, when the browser asks, share THIS tab and keep "Share tab audio" ticked — otherwise there is no audio to transcribe. The prompt appears once per session.',
+      'Click "Share this tab\'s audio" and, when the browser asks, share THIS tab and keep "Share tab audio" ticked — otherwise there is no audio to transcribe. The prompt appears once per room.',
       'Play the video. Spandan transcribes the spoken audio and generates questions from it, segment by segment, exactly like a spoken lecture.',
       'The video pauses automatically on every student\'s screen while your approval popup is open and resumes afterwards (live streams jump back to the live edge). Requires Google Chrome or Microsoft Edge.',
+    ],
+  },
+  {
+    id: 'question-bank', role: T, icon: Library, title: 'Question Bank mode', ordered: true,
+    routes: [],
+    body: [
+      'In Settings, set Session Mode to Question Bank. Recording or the video then never pauses at the end of a segment.',
+      'After each segment its questions are made in the background and saved. The Question Bank button shows how many are waiting. There is no chime when they arrive.',
+      'Open the Question Bank when the speaker reaches a natural pause. It lists every question of the room, latest segment first, with that segment\'s transcript. In Video mode the video stays paused for everyone while it is open.',
+      'Press Ring class just before you launch: every student hears the chime (once every 10 seconds at most; not while the class chime is off). Ring class is also in the Paste & Generate and Create Q windows in this mode, and it is the only chime: nothing chimes on its own.',
+      'Generate Q is off in this mode, because every segment\'s questions already go to the bank. Paste & Generate and Create Q work as usual.',
+      'Edit, Reject or Launch each question, one at a time (a new launch replaces the question students are answering). Launched and rejected questions stay in the list, marked, and cannot be launched again.',
+      'Close the Question Bank when you are done. The video resumes and the leaderboard updates once the running poll has ended. If you stop recording partway through a segment, that part is sent to the bank too. Questions never launched are marked Not used when the room ends.',
     ],
   },
   {
@@ -125,7 +140,7 @@ export const HELP_SECTIONS = [
       'No question reaches students until you approve it. When a generated batch is ready, a five-second chime rings, students hear their own chime at the same moment, and the Question Approval dialog opens. If you are on another tab, the browser tab title flashes "(!) Questions ready". The bell button mutes the chime on this device.',
       'In the dialog: read the question and options (the correct one is marked CORRECT), read the Explanation, click Edit to fix wording or the answer, Reject to discard a weak question, or Approve & Launch to push it to students instantly.',
       'Batch review: numbered tabs (Q1, Q2 …) step through each generated question; the progress bar tracks how far through the batch you are.',
-      'Launched questions appear on every student\'s screen with the Time to Answer countdown; answers arrive live and the leaderboard updates as they do.',
+      'Launched questions appear on every student\'s screen with the time-to-answer countdown; answers arrive live and the leaderboard updates as they do.',
     ],
   },
   {
@@ -134,8 +149,8 @@ export const HELP_SECTIONS = [
     body: [
       'Use Paste & Generate to create questions from text you already have — lecture notes, a textbook passage, an article — without lecturing live.',
       'Paste the content (at least 50 characters) and choose a Question Mode: True/False Only, or Mixed (MCQ + TF + MSQ).',
-      'Your room settings (difficulty, points, TTA, count) are applied automatically. Click Generate Questions.',
-      'A chime rings when the batch is ready (students hear theirs too); review each question just like the live flow — Reject, or Launch to Class, then Next Question.',
+      'Your room settings (difficulty, points, time to answer, count) are applied automatically. Click Generate Questions.',
+      'A chime rings when the batch is ready (students hear theirs too); review each question just like the live flow — Reject, or Launch to students, then Next Question.',
     ],
   },
   {
@@ -143,8 +158,8 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Use Create Q when you want full control and no AI — you write the question yourself. (No chime for this one; it is your own typing.)',
-      'Pick a Question Type: Single Answer (MCQ), True/False, or Multi Answer (MSQ).',
-      'Type the question, add the options with + Add Option, mark the correct one(s), set Time to Answer and Points.',
+      'Pick a Question Type: MCQ, True/False, or MSQ.',
+      'Type the question, add the options with + Add Option, mark the correct one(s), set Time to answer and Points.',
       'Click Launch Question to send it straight to students with the answer timer.',
     ],
   },
@@ -161,9 +176,9 @@ export const HELP_SECTIONS = [
     id: 'results', role: T, icon: TrendingUp, title: 'Results & analytics',
     routes: [/^\/teacher\/room\/[^/]+\/results\/?$/],
     body: [
-      'When you click End Room, Spandan compiles the session results. Reopen them any time from Room History → View Results.',
-      'Summary tiles: Students (everyone who joined or answered), Questions, Responses, Participation, Class correct rate, Median response time, Score spread (median / mean points) and Session length.',
-      'Session timeline: one column per poll at the minute it was launched, height = students who answered, colour = correct-rate band; below it the cumulative join curve shows late joiners.',
+      'When you click End Room, Spandan compiles the room\'s results. Reopen them any time from Room History → View Results.',
+      'Summary tiles: Students (everyone who joined or answered), Questions, Responses, Participation, Correct rate, Median response time, Score spread (median / mean points) and Room length.',
+      'Room timeline: one column per poll at the minute it was launched, height = students who answered, colour = correct-rate band; below it the cumulative join curve shows late joiners.',
       'Participation funnel (joined → answered one → answered half → answered all) and the score distribution (two humps = two groups in the room).',
       'Correct rate per question (sorted) and Speed vs accuracy (median response time against correct rate: slow-and-wrong = the class struggled, fast-and-wrong = a misconception). By lecture segment shows where the class got lost.',
       'Question-wise analysis: every question with difficulty (share correct), discrimination (point-biserial — above 0.3 good, below 0.2 weak), median time and flags (too easy, hard, low discrimination, dead distractor). Click a row for the answer distribution, the explanation and who got it wrong.',
@@ -176,9 +191,9 @@ export const HELP_SECTIONS = [
     id: 'history-export', role: T, icon: HistoryIcon, title: 'Room history & exporting data',
     routes: [/^\/teacher\/room-history\/?$/],
     body: [
-      'Room History lists every ended session as a card, newest first, with its code and end date.',
-      'View Results → reopens the full analytics for that session. CSV downloads the session\'s responses as a spreadsheet for your own records or grading.',
-      'Tip: use the CSV export to keep an offline gradebook or to analyse participation across many sessions.',
+      'Room History lists every ended room as a card, newest first, with its code and end date.',
+      'View Results → reopens the full analytics for that room. CSV downloads the room\'s responses as a spreadsheet for your own records or grading.',
+      'Tip: use the CSV export to keep an offline gradebook or to analyse participation across many rooms.',
     ],
   },
   {
@@ -195,7 +210,7 @@ export const HELP_SECTIONS = [
     id: 's-getting-started', role: S, icon: Rocket, title: 'Getting started',
     routes: [],
     body: [
-      'Spandan is where your teacher\'s live poll questions appear. You join a session with a short code, answer each question against a timer, and watch your place on the leaderboard.',
+      'Spandan is where your teacher\'s live poll questions appear. You join a room with a short code, answer each question against a timer, and watch your place on the leaderboard.',
       'Create an account with the Learn role (active immediately) or sign in with Google. Use the Dark / Light button top-right to switch theme.',
       'Help is always one click away: the ⓘ button in the header opens this guide on the section for the page you are on, with search. Press ? to open it too. Every page has a short guided tour that runs on your first visit; replay it with "Take this page\'s tour" at the top of this popup.',
     ],
@@ -204,8 +219,8 @@ export const HELP_SECTIONS = [
     id: 's-dashboard', role: S, icon: LayoutDashboard, title: 'Your dashboard',
     routes: [/^\/student\/?$/],
     body: [
-      'The Quick Join box on your dashboard takes a room code and drops you straight into the session.',
-      'Sidebar: Dashboard (home), Join Room (same thing on its own page), Room History (your past sessions and personal results).',
+      'The Quick Join box on your dashboard takes a room code and drops you straight into the room.',
+      'Sidebar: Dashboard (home), Join Room (same thing on its own page), Room History (your past rooms and personal results).',
     ],
   },
   {
@@ -214,15 +229,15 @@ export const HELP_SECTIONS = [
     body: [
       'Get the six-letter room code from your teacher.',
       'Enter it in Quick Join on your Dashboard or on the Join Room page and press Join.',
-      'You land in the live session — wait there for the teacher\'s first question. Keep this tab open.',
+      'You land in the live room — wait there for the teacher\'s first question. Keep this tab open.',
     ],
   },
   {
     id: 'answering', role: S, icon: CircleHelp, title: 'Answering questions', ordered: true,
     routes: [/^\/student\/session\/[^/]+\/?$/],
     body: [
-      'When the teacher\'s questions are ready, a five-second chime rings so you know it is question time (once per segment). If your browser blocked the sound, tap "Enable sound" once; the bell button next to Leave mutes it on this device.',
-      'When the teacher launches a poll, the question takes over your screen with a large countdown (the teacher\'s Time to Answer).',
+      'When the teacher\'s questions are ready, a five-second chime rings so you know it is question time (once per segment). If your browser blocked the sound, tap "Enable sound" once; the bell button next to Leave mutes it on this device. If your teacher turns chimes off for the class, the bell is greyed out and there is no chime.',
+      'When the teacher launches a poll, the question takes over your screen with a large countdown (the teacher\'s time to answer).',
       'Pick your answer: MCQ and True/False want one choice; MSQ (multiple-select) wants every correct option — select all that apply. It locks in and Answer Submitted appears.',
       'Answer before the timer runs out — points reward both correctness and speed. Between questions you see Waiting for Next Question with your Past Questions and the Leaderboard.',
     ],
@@ -250,7 +265,7 @@ export const HELP_SECTIONS = [
     id: 's-leaderboard', role: S, icon: Trophy, title: 'Leaderboard',
     routes: [],
     body: [
-      'Your score builds up across the whole session from your correct answers and how quickly you answer.',
+      'Your score builds up across the whole room from your correct answers and how quickly you answer.',
       'Your teacher may run an anonymous leaderboard — then rows show "Anonymous #rank" instead of names.',
       'The final leaderboard appears once the teacher ends the room.',
     ],
@@ -261,14 +276,14 @@ export const HELP_SECTIONS = [
     body: [
       'When the teacher ends the room you are taken to your personal results. The tiles at the top show your rank (hidden if the leaderboard is anonymous), points, correct rate, median time, best streak and how many questions you answered, each next to the class figure.',
       'Below the tiles: your points through the session; you vs the class per question; the Question-wise analysis (your result, time and points next to the class figures for every question, filterable to Wrong or Not answered; click a row for the correct answer, your pick, how the class answered and the explanation); and where you sit in the class score distribution. No other student is named.',
-      'Reopen any past session\'s results from Room History.',
+      'Reopen any past room\'s results from Room History.',
     ],
   },
   {
     id: 's-history', role: S, icon: HistoryIcon, title: 'Room history',
     routes: [/^\/student\/room-history\/?$/],
     body: [
-      'Room History lists the sessions you have taken part in, newest first. View Results reopens your personal results for that session.',
+      'Room History lists the rooms you have taken part in, newest first. View Results reopens your personal results for that room.',
     ],
   },
 

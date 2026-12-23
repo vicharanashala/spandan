@@ -7,8 +7,9 @@ import useIsMobile from '../hooks/useIsMobile'
 import { PageHeader, pageWash, inputStyle, RoomCard, Pill, EmptyState, iconButton } from '../components/AppUI'
 import { SectionLabel } from '../components/InsightUI'
 import { API_URL } from '../config.js'
-import { Clapperboard, Download, History as HistoryIcon, Mic, Search as SearchIcon } from 'lucide-react'
+import { Clapperboard, Download, History as HistoryIcon, Mic, MonitorSpeaker, Search as SearchIcon } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { showAlert } from '../lib/appDialog'
 
 function RoomHistoryPage() {
   const navigate = useNavigate()
@@ -37,7 +38,7 @@ function RoomHistoryPage() {
       document.body.appendChild(a); a.click(); a.remove()
       URL.revokeObjectURL(url)
     } catch (e) {
-      alert('Could not download the results CSV. Please try again.')
+      showAlert('Could not download the results CSV. Please try again.', { title: 'Download failed' })
     } finally {
       setDownloadingId(null)
     }
@@ -66,7 +67,7 @@ function RoomHistoryPage() {
       <Sidebar user={user} />
 
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', maxWidth: '100%', boxSizing: 'border-box' }}>
-        <PageHeader isMobile={isMobile} icon={HistoryIcon} title="Room History" subtitle="View past classroom sessions" />
+        <PageHeader isMobile={isMobile} icon={HistoryIcon} title="Room History" subtitle="View your past rooms" />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '28px 32px 32px', maxWidth: '100%', boxSizing: 'border-box', background: pageWash }}>
@@ -84,8 +85,8 @@ function RoomHistoryPage() {
               {shown.map((room, i) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
-                  tint={room.settings?.mode === 'video' ? '#ec4899' : '#64748b'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)}
+                  tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : '#64748b')}
                   title={room.name}
                   code={room.code}
                   status={<Pill tone="#64748b">{`Ended ${room.endedAt ? new Date(room.endedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}`}</Pill>}

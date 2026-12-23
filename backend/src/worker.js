@@ -33,3 +33,8 @@ worker.on('failed', (job, err) => console.error(`[worker] job ${job?.id} failed:
 worker.on('error', (err) => console.error('[worker] error:', err?.message))
 
 console.log(`[worker] question-generation worker started (concurrency ${concurrency})`)
+
+// Question Bank batches run on their own queue in this same process (services/bankWorker.js).
+import('./services/bankWorker.js')
+  .then(({ startBankWorker }) => startBankWorker())
+  .catch((err) => console.error('[worker] question-bank worker failed to start:', err?.message))

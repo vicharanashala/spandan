@@ -12,7 +12,7 @@ export const TOURS = {
       { target: 'sidebar', title: 'Your menu',
         body: 'Dashboard, Create Room, Manage Room and Room History live here (admins also see Approvals). On a phone, open it with the ☰ button.' },
       { target: 'create-room', title: 'Create your first room',
-        body: 'Give the room a name and pick Normal (your microphone) or Video (a YouTube video or live stream). You get a six-letter join code to share with students.' },
+        body: 'Give the room a name and pick Normal (your microphone), Video (a YouTube video or live stream) or Meeting (a Webex, Meet or Zoom meeting in another tab). You get a six-letter join code to share with students.' },
       { target: 'active-rooms', title: 'Your active rooms',
         body: 'Every open room appears here with its code and question count. Manage → takes you back into its live console at any time.' },
       { target: 'help-button', title: 'Help is one click away',
@@ -20,13 +20,13 @@ export const TOURS = {
     ],
   },
   'create-room': {
-    role: 'teacher', path: /^\/teacher\/create-room\/?$/,
+    role: 'teacher', path: /^\/teacher\/create-room\/?$/, autoStart: false, // from Help only
     steps: [
       { target: 'room-name', title: 'Name the room', body: 'Your lecture topic works well. Students see this name when they join.' },
       { target: 'room-mode', title: 'Pick the content source',
-        body: 'Normal listens to your microphone. Video plays a YouTube video or live stream and listens to its audio (needs Chrome or Edge). You can change the video link later from the console.' },
+        body: 'Normal listens to your microphone. Video plays a YouTube video or live stream and listens to its audio (needs Chrome or Edge). You can change the video link later from the console. Meeting listens to a meeting open in another tab, with your own mic added only if you turn it on (needs Chrome or Edge).' },
       { target: 'create-button', title: 'Create it',
-        body: 'Spandan generates the join code and opens the live console, where you set up and run the session.' },
+        body: 'Spandan generates the join code and opens the live console, where you set up and run the room.' },
     ],
   },
   'manage-room': {
@@ -39,9 +39,9 @@ export const TOURS = {
   'room-history': {
     role: 'teacher', path: /^\/teacher\/room-history\/?$/,
     steps: [
-      { target: 'history-list', title: 'Ended sessions', body: 'Every room you have ended, newest first, with its code and end date.' },
-      { target: 'view-results', title: 'Reopen the analytics', body: 'View Results → shows the summary cards and the question-by-question correct rates for that session.' },
-      { target: 'csv-button', title: 'Export the data', body: 'CSV downloads every response of the session as a spreadsheet — handy for an offline gradebook or your own analysis.' },
+      { target: 'history-list', title: 'Ended rooms', body: 'Every room you have ended, newest first, with its code and end date.' },
+      { target: 'view-results', title: 'Reopen the analytics', body: 'View Results → shows the summary cards and the question-by-question correct rates for that room.' },
+      { target: 'csv-button', title: 'Export the data', body: 'CSV downloads every response of the room as a spreadsheet — handy for an offline gradebook or your own analysis.' },
     ],
   },
   console: {
@@ -49,24 +49,24 @@ export const TOURS = {
     steps: [
       { target: 'room-code', title: 'Share the code',
         body: 'Students join with this code (Copy puts it on your clipboard). The Participants box next to it counts who is in the room right now.' },
-      { target: 'settings', title: 'Set up the session first',
+      { target: 'settings', title: 'Set up the room first',
         body: 'Segment time, questions per segment, difficulty, question-type mix, time to answer, points and the anonymous leaderboard all live here. Adjust them before you start recording.' },
       { target: 'start-capture', title: 'Start teaching',
-        body: 'Normal mode: click the microphone and talk. Video mode: Start Session, share this tab with its audio, and press play. Spandan transcribes as it goes.' },
+        body: 'Normal mode: click the microphone and talk. Video mode: Share this tab\'s audio, keep its audio ticked, and press play. Spandan transcribes as it goes.' },
       { target: 'transcript', title: 'Watch the transcript',
         body: 'Your words stream in here, segment by segment. When a segment ends, questions are generated automatically; Generate Q does it on demand.' },
       { target: 'paste-generate', title: 'Other ways to ask',
         body: 'Paste & Generate turns any text into questions. Create Q, next to it, lets you write a question yourself. A chime tells you (and students) when a generated batch is ready.' },
       { target: 'end-room', title: 'Finish up',
-        body: 'End Room closes the session for everyone, settles the leaderboard and opens the results. You can revisit them later in Room History.' },
+        body: 'End Room closes the room for everyone, settles the leaderboard and opens the results. You can revisit them later in Room History.' },
     ],
   },
   results: {
-    role: 'teacher', path: /^\/teacher\/room\/[^/]+\/results\/?$/,
+    role: 'teacher', path: /^\/teacher\/room\/[^/]+\/results\/?$/, autoStart: false, // from Help only
     steps: [
-      { target: 'results-stats', title: 'The session at a glance', body: 'Students, questions and responses, participation, the class correct rate, the median response time, the score spread and the session length.' },
+      { target: 'results-stats', title: 'The room at a glance', body: 'Students, questions and responses, participation, the correct rate, the median response time, the score spread and the room length.' },
       { target: 'results-download', title: 'Take the questions with you', body: 'Download every question with its options as a PDF or CSV — as an answer key with explanations, or as a student copy without answers. Responses CSV exports every answer.' },
-      { target: 'results-timeline', title: 'How the session unfolded', body: 'One column per poll at the minute it was launched; height is how many answered, colour is the correct-rate band. Below it, the join curve shows late joiners.' },
+      { target: 'results-timeline', title: 'How the room unfolded', body: 'One column per poll at the minute it was launched; height is how many answered, colour is the correct-rate band. Below it, the join curve shows late joiners.' },
       { target: 'item-analysis', title: 'Question by question', body: 'Difficulty, discrimination, median time and flags for each question. Click a row for the answer distribution, the explanation and who got it wrong.' },
       { target: 'results-heatmap', title: 'Every student, every question', body: 'One cell per student per question — correct, wrong or no answer — sorted by points. The quickest way to see who needs a word.' },
     ],
@@ -91,7 +91,7 @@ export const TOURS = {
     role: 'student', path: /^\/student\/?$/,
     steps: [
       { target: 'sidebar', title: 'Your menu', body: 'Dashboard, Join Room and Room History live here. On a phone, open it with the ☰ button.' },
-      { target: 'quick-join', title: 'Join a session', body: 'Type the six-letter code your teacher shared and press Join Room — you land straight in the live session.' },
+      { target: 'quick-join', title: 'Join a room', body: 'Type the six-letter code your teacher shared and press Join Room — you land straight in the live room.' },
       { target: 'help-button', title: 'Help is one click away', body: 'The ⓘ button opens the guide for the page you are on, with search, and lets you replay any page\'s tour. Press ? to open it anywhere.' },
     ],
   },
@@ -99,14 +99,14 @@ export const TOURS = {
     role: 'student', path: /^\/student\/join-room\/?$/,
     steps: [
       { target: 'join-code', title: 'Enter the room code', body: 'Six letters or digits from your teacher. Capitals do not matter.' },
-      { target: 'join-button', title: 'Join', body: 'You land in the live session and wait for the teacher\'s first question. Keep the tab open.' },
+      { target: 'join-button', title: 'Join', body: 'You land in the live room and wait for the teacher\'s first question. Keep the tab open.' },
     ],
   },
   's-session': {
     role: 'student', path: /^\/student\/session\/[^/]+\/?$/,
     steps: [
       { target: 'status-row', title: 'You are connected',
-        body: 'The green dot means you are live in the room. The bell button mutes the question-time chime on this device. Leave exits the session (not possible once you have answered).' },
+        body: 'The green dot means you are live in the room. The bell button mutes the question-time chime on this device. Leave exits the room (not possible once you have answered).' },
       { target: 'question-area', title: 'Questions appear here',
         body: 'When the teacher launches a poll it takes over this screen with a countdown. Pick your answer before the timer ends — points reward speed as well as correctness.' },
       { target: 'past-questions', title: 'What you have answered', body: 'Your earlier questions, your answer and whether it was correct.' },
@@ -116,8 +116,8 @@ export const TOURS = {
   's-room-history': {
     role: 'student', path: /^\/student\/room-history\/?$/,
     steps: [
-      { target: 'history-list', title: 'Your past sessions', body: 'Every session you took part in, newest first.' },
-      { target: 'view-results', title: 'Your results', body: 'View Results → reopens your rank, score and per-question breakdown for that session.' },
+      { target: 'history-list', title: 'Your past rooms', body: 'Every room you took part in, newest first.' },
+      { target: 'view-results', title: 'Your results', body: 'View Results → reopens your rank, score and per-question breakdown for that room.' },
     ],
   },
   's-results': {
