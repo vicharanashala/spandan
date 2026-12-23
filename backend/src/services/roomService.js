@@ -4,6 +4,8 @@ import RoomMember from '../models/RoomMember.js'
 import Response from '../models/Response.js'
 import Transcript from '../models/Transcript.js'
 import QuestionReview from '../models/QuestionReview.js'
+import QuestionDraft from '../models/QuestionDraft.js'
+import { markUnused } from './questionBankService.js'
 import { invalidateRoomLive } from './roomLiveCache.js'
 
 export const createRoom = async (name, teacherId, settings = {}) => {
@@ -72,6 +74,7 @@ export const updateRoom = async (roomId, updates) => {
   // isActive:false / endedAt). Non-fatal if Redis is unavailable.
   if (updates && (updates.isActive === false || updates.endedAt)) {
     await invalidateRoomLive(roomId)
+    markUnused(roomId) // Question Bank: questions still waiting become 'unused' (never throws, not awaited)
   }
 
   return room
@@ -107,18 +110,19 @@ export const deleteRoom = async (roomId) => {
   // Orphans (e.g. a Response whose room is gone) otherwise break student room-history and
   // skew per-room queries. The room doc is removed first (fail-fast on not-found); if a
   // cascade delete were to partially fail, the null-guards in the read paths still cope.
-  const [responses, members, questions, transcripts, reviews] = await Promise.all([
+  const [responses, members, questions, transcripts, reviews, drafts] = await Promise.all([
     Response.deleteMany({ roomId }),
     RoomMember.deleteMany({ roomId }),
     Question.deleteMany({ roomId }),
     Transcript.deleteMany({ roomId }),
-    QuestionReview.deleteMany({ roomId })
+    QuestionReview.deleteMany({ roomId }),
+    QuestionDraft.deleteMany({ roomId })
   ])
   console.log(
     `[rooms] deleted room ${roomId} + cascade: ` +
     `${responses.deletedCount} responses, ${members.deletedCount} members, ` +
     `${questions.deletedCount} questions, ${transcripts.deletedCount} transcripts, ` +
-    `${reviews.deletedCount} question reviews`
+    `${reviews.deletedCount} question reviews, ${drafts.deletedCount} question bank drafts`
   )
   return room
 }
@@ -151,6 +155,7 @@ export const deactivateRoom = async (roomId) => {
   // Drop the room-live cache so POST /responses re-reads Mongo and sees endedAt → refuses further
   // submits (Phase 3 response-window). Non-fatal if Redis is unavailable.
   await invalidateRoomLive(roomId)
+  markUnused(roomId) // Question Bank: questions still waiting become 'unused' (never throws, not awaited)
 
   return room
 }

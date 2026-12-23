@@ -36,6 +36,10 @@ const roomSchema = new mongoose.Schema({
     // 'meeting' = a moderator runs the room beside a meeting in another browser tab (that tab's audio,
     // optionally mixed with the moderator's mic)
     mode: { type: String, enum: ['normal', 'video', 'meeting'], default: 'normal' },
+    // Session Mode (top of the console's Settings): 'segment' = Review mode, today's flow (each segment's
+    // questions open in a review popup and capture pauses); 'bank' = Question Bank (capture never pauses,
+    // each segment's questions are saved in the background and the teacher launches from the bank popup).
+    questionFlow: { type: String, enum: ['segment', 'bank'], default: 'segment' },
     videoUrl: { type: String, default: '' },
     // Quiz settings
     timeToAnswer: { type: Number, default: 30 },

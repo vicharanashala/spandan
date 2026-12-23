@@ -6,6 +6,7 @@ import { stripObject } from '../utils/sanitize.js'
 import { checkRoomOwnership } from '../utils/roomOwnership.js'
 import { logApproval, logDecisions } from '../services/questionReviewService.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
+import { claimDraft, linkDraft, releaseDraft } from '../services/questionBankService.js'
 
 const router = express.Router()
 
@@ -152,7 +153,8 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
       points = 100,
       status = 'approved',
       segmentIndex = 0,
-      review = null
+      review = null,
+      draftId = null
     } = req.body
 
     if (!roomId || !type || !question || !options) {
@@ -178,9 +180,24 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
     // literally (e.g. &quot;) on the student side.
     const sanitizedData = stripObject({ roomId, type, question, options, explanation, timeToAnswer, points, status, segmentIndex })
 
+    // Launched from the Question Bank: claim the waiting draft first, so the same question can never be
+    // launched twice (two tabs, a double click). Released again if the save below fails.
+    if (draftId !== null) {
+      if (!isObjectIdString(draftId)) return res.status(400).json({ error: 'Invalid draftId' })
+      if (!(await claimDraft(room._id, draftId))) {
+        return res.status(409).json({ error: 'This question was already launched or rejected' })
+      }
+    }
+
     const newQuestion = new Question(sanitizedData)
 
-    await newQuestion.save()
+    try {
+      await newQuestion.save()
+    } catch (err) {
+      if (draftId !== null) await releaseDraft(draftId).catch(() => {})
+      throw err
+    }
+    if (draftId !== null) linkDraft(draftId, newQuestion._id).catch((e) => console.error('[bank] link draft failed:', e.message))
 
     // An AI-generated question launched from an approval pop-up carries its review metadata (the
     // generated original, batch and position). Log it without holding up the launch; logApproval

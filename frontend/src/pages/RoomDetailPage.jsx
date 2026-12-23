@@ -11,6 +11,8 @@ import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
+import { submitBankBatch, getQuestionBank, rejectBankQuestion, retryBankBatch } from '../services/questionBankService'
+import QuestionBankPopup from '../components/QuestionBankPopup'
 import { settingsSummary, settingsDetails } from '../lib/settingsSummary'
 import EndRoomDialog from '../components/EndRoomDialog'
 import SoundToggle from '../components/SoundToggle'
@@ -27,7 +29,7 @@ import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } 
 import { startMeetingCapture } from '../lib/meetingAudio'
 import { showAlert } from '../lib/appDialog'
 import { API_URL } from '../config.js'
-import { ArrowLeft, Check, Clapperboard, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Library, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
 function RoomDetailPage() {
@@ -124,8 +126,20 @@ function RoomDetailPage() {
     questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 },
     timeToAnswer: 30,
     points: 100,
-    classChime: true
+    classChime: true,
+    questionFlow: 'segment'
   })
+  // Session Mode "Question Bank": at the end of each segment its text goes to the bank in the background and
+  // capture keeps running (no review popup). The timer interval calls the latest tick handler through a ref.
+  const isBankFlow = roomSettings.questionFlow === 'bank'
+  const bankFlowRef = useRef(false)
+  bankFlowRef.current = isBankFlow
+  const bankTickRef = useRef(null)
+  const [bankTickCount, setBankTickCount] = useState(0) // bumps after each bank segment to re-arm the timer
+  const [showBank, setShowBank] = useState(false)
+  const [bankSegments, setBankSegments] = useState([])
+  const [bankLoading, setBankLoading] = useState(false)
+  const bankWaiting = bankSegments.reduce((n, seg) => n + seg.questions.filter(q => q.status === 'new').length, 0)
   const [totalParticipants, setTotalParticipants] = useState(0)
   const [answerCounts, setAnswerCounts] = useState({}) // questionId -> count
 
@@ -191,6 +205,29 @@ function RoomDetailPage() {
     return () => socket.off('counts:updated', handleCounts)
   }, [socket])
 
+  // Question Bank: load the room's bank, and reload whenever a segment's questions are ready (or failed)
+  // and after a socket reconnect (an event may have been missed while disconnected).
+  const loadBank = useCallback(async () => {
+    if (!room?._id) return
+    setBankLoading(true)
+    try {
+      const data = await getQuestionBank(room._id)
+      setBankSegments(data.segments || [])
+    } catch (err) {
+      console.error('[BANK] Failed to load the question bank:', err)
+    } finally {
+      setBankLoading(false)
+    }
+  }, [room?._id])
+  useEffect(() => {
+    if (!isBankFlow || !room?._id) return
+    loadBank()
+    if (!socket) return
+    socket.on('bank:updated', loadBank)
+    socket.on('connect', loadBank)
+    return () => { socket.off('bank:updated', loadBank); socket.off('connect', loadBank) }
+  }, [socket, isBankFlow, room?._id, loadBank])
+
   // Listen for question launch events to show timer to teacher
   useEffect(() => {
     if (!socket) return
@@ -251,7 +288,7 @@ function RoomDetailPage() {
         clearInterval(segmentTimerRef.current)
       }
     }
-  }, [isRecording, roomSettings.segmentTime, isPendingReview])
+  }, [isRecording, roomSettings.segmentTime, isPendingReview, bankTickCount])
 
   // Close settings dropdown when clicking outside
   useEffect(() => {
@@ -317,6 +354,7 @@ function RoomDetailPage() {
 
         console.log('[TIMER] Calling handleSegmentComplete')
         try {
+          if (bankFlowRef.current) { bankTickRef.current?.(); return }
           handleSegmentComplete()
           console.log('[TIMER] handleSegmentComplete called successfully')
         } catch (e) {
@@ -418,6 +456,43 @@ function RoomDetailPage() {
         .catch((err) => console.error('[SEGMENT] Failed to save transcript (questions already generated):', err))
     }
   }
+
+  // Question Bank: the segment ends WITHOUT stopping capture. Its text is cut off here (anything transcribed
+  // from now on belongs to the next segment, including a chunk still at the server), sent to the bank, and
+  // the next segment starts at once. No popup, no video pause, no chime: the teacher opens the bank to launch.
+  // stop: capture was stopped partway through the segment (room still open). That partial segment is sent
+  // too (same 50-character rule on the server); nothing is sent if nothing was heard since the last segment.
+  const handleBatchTick = async ({ stop = false } = {}) => {
+    const segmentIndex = currentSegment
+    const text = segmentTranscriptRef.current.trim()
+    if (stop && !text) return
+    segmentTranscriptRef.current = ''
+    setSegmentTranscript('')
+    setTranscript('')
+    finalTranscriptRef.current = ''
+    accumulatedTranscriptRef.current = ''
+    markSegmentUsed(segmentIndex)
+    setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: false }))
+    if (!stop) setBankTickCount(c => c + 1)
+
+    const duration = stop ? Math.max(0, roomSettings.segmentTime * 60 - segmentTimeLeft) : roomSettings.segmentTime * 60
+    const batch = { segmentIndex, text, duration }
+    try {
+      await submitBankBatch(room._id, batch)
+    } catch (err) {
+      try {
+        await submitBankBatch(room._id, batch) // one retry; the server keeps the first copy of a segment
+      } catch (retryErr) {
+        console.error('[BANK] Failed to send segment', segmentIndex, retryErr)
+        showAlert(`Segment ${segmentIndex} could not be sent to the Question Bank (${retryErr.message}). Capture continues with the next segment.`, { title: 'Segment not saved', tone: 'warning' })
+      }
+    }
+  }
+  bankTickRef.current = handleBatchTick
+  // Called right after a teacher STOP (mic Stop, meeting Stop sharing, video tab share ended), once the last
+  // chunk is transcribed. Not on End Room / leaving the page (that partial segment is discarded), and not on
+  // a video pause (that only freezes the segment timer).
+  const sendPartialBankSegment = () => { if (bankFlowRef.current) return bankTickRef.current?.({ stop: true }) }
 
   const generateQuestionsFromText = async (text, segmentIndex) => {
     setIsGeneratingQuestions(true)
@@ -824,9 +899,10 @@ function RoomDetailPage() {
     setModelStatus('Ready')
   }
 
-  const toggleRecording = () => {
+  const toggleRecording = async () => {
     if (isRecording) {
-      stopRecording()
+      await stopRecording()
+      sendPartialBankSegment()
     } else {
       startRecording()
     }
@@ -926,7 +1002,8 @@ function RoomDetailPage() {
       setRoomSettings(prev => ({ ...prev, classChime: !next }))
     }
   }
-  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code, classChimeOn)
+  // Question Bank mode: no automatic chime at all (D5); Ring class is the only one.
+  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code, classChimeOn && !isBankFlow)
 
   const resumeTeacherVideo = () => {
     // Tell students the popup window is over so they resume + jump to the live edge (fire even if the
@@ -978,9 +1055,10 @@ function RoomDetailPage() {
       display.getVideoTracks().forEach(t => t.stop()) // only the audio is needed
       const stream = new MediaStream(audioTracks)
       // If the teacher stops sharing via the browser UI, end the capture session.
-      audioTracks[0].addEventListener('ended', () => {
+      audioTracks[0].addEventListener('ended', async () => {
         setVideoSessionActive(false)
-        stopRecording()
+        await stopRecording()
+        sendPartialBankSegment()
       })
       streamRef.current = stream
 
@@ -1057,6 +1135,7 @@ function RoomDetailPage() {
     setVideoSessionActive(false)
     setMeetingMicOn(false)
     await stopRecording() // flushes the last window, stops the timer
+    sendPartialBankSegment()
     meetingCaptureRef.current?.stop()
     meetingCaptureRef.current = null
     setModelStatus('Sharing stopped')
@@ -1220,6 +1299,75 @@ function RoomDetailPage() {
     } catch (error) {
       console.error('Failed to save question:', error)
     }
+  }
+
+  // Question Bank popup actions. A launch claims its draft on the server (draftId), so the same question is
+  // never launched twice; the popup reloads the bank after every action so its flags stay true.
+  const handleBankLaunch = async (question, meta) => {
+    try {
+      const response = await fetch(`${API_URL}/questions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({
+          roomId: room._id,
+          type: question.type,
+          question: question.question,
+          options: question.options,
+          explanation: question.explanation,
+          segmentIndex: question.segmentIndex,
+          timeToAnswer: question.timeToAnswer || roomSettings.timeToAnswer || 30,
+          points: question.points || roomSettings.points || 100,
+          status: 'approved',
+          draftId: question.draftId,
+          review: reviewEntry(question, meta, 'bank')
+        })
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) { loadBank(); return { ok: false, error: data.error || 'The question could not be launched' } }
+      setGeneratedQuestions(prev => [data.question, ...prev])
+      if (socket && isConnected) socket.emit('new_question', { roomCode: room.code, question: data.question })
+      loadBank()
+      return { ok: true }
+    } catch (error) {
+      console.error('[BANK] Launch failed:', error)
+      return { ok: false, error: 'The question could not be launched. Check the connection and try again.' }
+    }
+  }
+  const handleBankReject = async (draft) => {
+    try {
+      await rejectBankQuestion(room._id, draft._id)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    } finally {
+      loadBank()
+    }
+  }
+  const handleBankRetry = async (segmentIndex) => {
+    try { await retryBankBatch(room._id, segmentIndex) } catch (error) { showAlert(error.message, { title: "Couldn't retry", tone: 'warning' }) }
+    loadBank()
+  }
+  // Ring class: the chime on every student's device (server: owner only, class chime on, once per 10 s).
+  const ringClass = () => new Promise((resolve) => {
+    if (!socket || !isConnected) return resolve({ ok: false, error: 'Not connected to the class' })
+    socket.timeout(5000).emit('class:ring', { roomCode: room.code }, (err, res) => resolve(err ? { ok: false, error: 'No answer from the server, try again' } : res))
+  })
+  // D6: while the bank popup is open the video stays paused for the teacher and every student; closing it
+  // resumes (live streams jump to the live edge). Closing also asks for the leaderboard update; the server
+  // waits until a poll that is still running has ended.
+  const openBank = () => {
+    setShowBank(true)
+    loadBank()
+    if (isVideoMode && !room.endedAt) {
+      ytPlayerRef.current?.pauseVideo?.()
+      if (socket && room?.code) socket.emit('video:pause', { roomCode: room.code })
+    }
+  }
+  const closeBank = () => {
+    setShowBank(false)
+    if (room.endedAt) return
+    emitSegmentDone()
+    if (isVideoMode) resumeTeacherVideo()
   }
 
   const handleRejectQuestion = (question, meta) => {
@@ -1528,6 +1676,29 @@ function RoomDetailPage() {
               </div>
             )}
 
+            {/* Question Bank (Session Mode "Question Bank") */}
+            {isBankFlow && (
+              <button
+                data-tour="question-bank"
+                onClick={openBank}
+                style={{
+                  padding: '8px 16px',
+                  background: 'var(--accent-gradient)',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontSize: '14px',
+                  fontWeight: '500',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Ico as={Library} /> Question Bank{bankWaiting ? ` (${bankWaiting})` : ''}
+              </button>
+            )}
+
             {/* Paste & Generate Button */}
             {!isEnded && (
               <button
@@ -1606,6 +1777,7 @@ function RoomDetailPage() {
                 isOpen={showSettings}
                 onClose={() => setShowSettings(false)}
                 settings={roomSettings}
+                sessionModeLocked={isRecording || isPendingReview}
                 onSave={async (newSettings) => {
                   setRoomSettings(newSettings)
                   // Persist settings to backend
@@ -2025,9 +2197,13 @@ function RoomDetailPage() {
                       <Ico as={X} /> Clear
                     </button>
                   )}
+                  {/* Question Bank mode: off (every segment's questions already go to the bank, and its review popup
+                      would reset the running segment's text). aria-disabled, not disabled, so the hover text shows. */}
                   <button
-                    onClick={handleManualGenerateQuestions}
-                    disabled={isGeneratingQuestions || !transcript || !generateQEnabled}
+                    onClick={isBankFlow ? undefined : handleManualGenerateQuestions}
+                    disabled={!isBankFlow && (isGeneratingQuestions || !transcript || !generateQEnabled)}
+                    aria-disabled={isBankFlow || undefined}
+                    title={isBankFlow ? 'Not needed in Question Bank mode: every segment\'s questions go to the bank automatically' : undefined}
                     style={{
                       padding: '4px 12px',
                       background: 'var(--accent-solid)',
@@ -2036,8 +2212,8 @@ function RoomDetailPage() {
                       borderRadius: '6px',
                       fontSize: '12px',
                       fontWeight: '500',
-                      cursor: isGeneratingQuestions || !transcript || !generateQEnabled ? 'not-allowed' : 'pointer',
-                      opacity: isGeneratingQuestions || !transcript || !generateQEnabled ? 0.6 : 1,
+                      cursor: isBankFlow || isGeneratingQuestions || !transcript || !generateQEnabled ? 'not-allowed' : 'pointer',
+                      opacity: isBankFlow || isGeneratingQuestions || !transcript || !generateQEnabled ? 0.6 : 1,
                       display: 'flex',
                       alignItems: 'center',
                       gap: '4px'
@@ -2047,6 +2223,11 @@ function RoomDetailPage() {
                   </button>
                 </div>
               </div>
+              {isBankFlow && (
+                <p data-testid="bank-genq-hint" style={{ margin: '-4px 0 10px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Question Bank mode: each segment's questions go to the Question Bank automatically, so Generate Q is off.
+                </p>
+              )}
 
               <div ref={transcriptRef} style={{
                 flex: 1,
@@ -2234,6 +2415,22 @@ function RoomDetailPage() {
         </div>
       </div>
 
+      {/* Question Bank Popup (Session Mode "Question Bank") */}
+      {showBank && (
+        <QuestionBankPopup
+          segments={bankSegments}
+          loading={bankLoading}
+          readOnly={isEnded}
+          onClose={closeBank}
+          onLaunch={handleBankLaunch}
+          onReject={handleBankReject}
+          onRetry={handleBankRetry}
+          onRing={ringClass}
+          classChimeOn={classChimeOn}
+          defaults={{ timeToAnswer: roomSettings.timeToAnswer, points: roomSettings.points }}
+        />
+      )}
+
       {/* Question Approval Popup */}
       {showQuestionPopup && pendingQuestions.length > 0 && (
         <QuestionApprovalPopup
@@ -2290,6 +2487,8 @@ function RoomDetailPage() {
           isOpen={showCreateQuestion}
           onClose={() => setShowCreateQuestion(false)}
           onLaunch={handleCreateQuestion}
+          onRing={isBankFlow ? ringClass : null}
+          classChimeOn={classChimeOn}
         />
       )}
 
@@ -2359,6 +2558,8 @@ function RoomDetailPage() {
           onClose={handleTextQuestionClose}
           onNext={handleTextQuestionClose}
           isLast={true}
+          onRing={isBankFlow ? ringClass : null}
+          classChimeOn={classChimeOn}
         />
       )}
 

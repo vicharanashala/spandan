@@ -37,6 +37,17 @@ const transcriptSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  // Question Bank only: the batch this segment's text was generated into, and how that went
+  // (the bank popup shows 'Generating…' / 'Couldn't generate · Retry'). null for review-mode transcripts.
+  batchId: {
+    type: String,
+    default: null
+  },
+  generation: {
+    type: String,
+    enum: ['pending', 'done', 'failed', 'skipped', null],
+    default: null
+  },
   createdAt: {
     type: Date,
     default: Date.now

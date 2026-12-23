@@ -6,6 +6,7 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import RingClassButton from './RingClassButton'
 
 function TextQuestionApprovalPopup({
   questions,
@@ -14,7 +15,10 @@ function TextQuestionApprovalPopup({
   onSkip,
   onClose,
   onNext,
-  isLast
+  isLast,
+  // Question Bank mode only: Ring class in the header (omitted in Review mode, which chimes on its own)
+  onRing = null,
+  classChimeOn = true
 }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
@@ -210,6 +214,7 @@ function TextQuestionApprovalPopup({
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
             {/* Timer in header - right side */}
             <LiveTimerChip liveIndex={timer.liveIndex} timeLeft={timer.timeLeft} isActive={timer.isActive} />
+            {onRing && <RingClassButton onRing={onRing} classChimeOn={classChimeOn} />}
             {!currentStatus && (
               <button
                 onClick={() => setIsEditing(e => !e)}

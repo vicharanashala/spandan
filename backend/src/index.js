@@ -22,6 +22,8 @@ import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
 // Import routes
 import authRoutes from './routes/auth.js'
 import roomRoutes from './routes/rooms.js'
+import questionBankRoutes from './routes/questionBank.js'
+import { startBankEvents } from './services/questionBankService.js'
 import questionRoutes from './routes/questions.js'
 import transcriptionRoutes from './routes/transcription.js'
 import transcriptRoutes from './routes/transcripts.js'
@@ -274,14 +276,44 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
 // calls this. We coalesce a short delay so a second segment closing quickly folds together and to
 // absorb late stragglers, then fold ONLY that segment's answers into the shared running total and
 // broadcast once (the per-segment socket push students consume). The 15s timer is per-instance.
+// If the popup closes while a poll is still running (possible in Question Bank mode, where the teacher
+// closes the bank popup when they choose), the fold also waits for that poll's timer to end, so its
+// answers are not left out of the board until room end.
 function scheduleSegmentFold(roomId) {
   const id = String(roomId)
   const s = getRoomState(id)
   if (s.segmentFoldTimer) clearTimeout(s.segmentFoldTimer) // coalesce — a new segment resets the window
-  s.segmentFoldTimer = setTimeout(() => {
-    const st = roomLive.get(id); if (st) st.segmentFoldTimer = null
-    broadcastLeaderboard(id, { incremental: true })
-  }, LEADERBOARD_SEGMENT_DELAY_MS)
+  s.segmentFoldTimer = null
+  const token = (s.segmentFoldToken || 0) + 1
+  s.segmentFoldToken = token
+  pollRemainingMs(id).then((remaining) => {
+    if (s.segmentFoldToken !== token) return // a newer call (or the room-end refresh) took over
+    s.segmentFoldTimer = setTimeout(() => {
+      const st = roomLive.get(id); if (st) st.segmentFoldTimer = null
+      broadcastLeaderboard(id, { incremental: true })
+    }, remaining + LEADERBOARD_SEGMENT_DELAY_MS)
+  })
+}
+
+// When the room's live poll stops taking answers: set on every launch (new_question) from the question's
+// own timer. Shared through Redis because the launch socket and the segment-done request can reach
+// different backend instances.
+const pollEndsAtLocal = new Map() // roomId -> ms epoch (no-Redis fallback)
+async function recordPollEnd(roomId, timeToAnswerSec) {
+  const id = String(roomId)
+  const secs = Number(timeToAnswerSec)
+  const endsAt = Date.now() + (Number.isFinite(secs) && secs > 0 ? Math.min(secs, 600) * 1000 : 0)
+  pollEndsAtLocal.set(id, endsAt)
+  if (isRedisReady()) {
+    try { await redis.client.set(`live:pollEnds:${id}`, String(endsAt), { PX: 15 * 60 * 1000 }) } catch { /* local value stands */ }
+  }
+}
+async function pollRemainingMs(id) {
+  let endsAt = pollEndsAtLocal.get(id) || 0
+  if (isRedisReady()) {
+    try { endsAt = Math.max(endsAt, Number(await redis.client.get(`live:pollEnds:${id}`)) || 0) } catch { /* use local */ }
+  }
+  return Math.max(0, endsAt - Date.now())
 }
 
 // Force a FULL (non-incremental) recompute + broadcast and drop the incremental cache, so the board
@@ -289,6 +321,7 @@ function scheduleSegmentFold(roomId) {
 async function refreshLeaderboardNow(roomId) {
   const id = String(roomId)
   const s = roomLive.get(id)
+  if (s) s.segmentFoldToken = (s.segmentFoldToken || 0) + 1 // cancels a fold still waiting for its poll to end
   if (s?.segmentFoldTimer) { clearTimeout(s.segmentFoldTimer); s.segmentFoldTimer = null }
   try { await invalidateLeaderboardCache(id) } catch (e) { /* non-fatal */ }
   await broadcastLeaderboard(id) // full recompute
@@ -408,6 +441,7 @@ app.use(requestTimeout)
 
 // API Routes
 app.use('/api/auth', authRoutes)
+app.use('/api/rooms/:id/bank', questionBankRoutes)
 app.use('/api/rooms', roomRoutes)
 app.use('/api/questions', questionRoutes)
 app.use('/api/transcription', transcriptionRoutes)
@@ -490,6 +524,19 @@ function scheduleSocketExpiry(socket) {
 // Returns the room doc when the socket is the room's teacher-owner, else null. Returning the room
 // (not just a bool) lets callers use room._id (e.g. to mark the current question) without re-looking
 // it up; truthiness of the result is still a valid owner check.
+// Ring class (Question Bank) rate limit: one ring per room per RING_COOLDOWN_MS, across instances.
+const RING_COOLDOWN_MS = 10000
+const lastRingLocal = new Map() // roomId -> ms epoch (no-Redis fallback)
+async function claimRing(roomId) {
+  if (isRedisReady()) {
+    try { return (await redis.client.set(`live:ring:${roomId}`, '1', { NX: true, PX: RING_COOLDOWN_MS })) === 'OK' } catch { /* fall back */ }
+  }
+  const last = lastRingLocal.get(roomId) || 0
+  if (Date.now() - last < RING_COOLDOWN_MS) return false
+  lastRingLocal.set(roomId, Date.now())
+  return true
+}
+
 async function verifyRoomOwner(socket, roomCode) {
   if (socket.data?.role !== 'teacher' || !roomCode) return null
   try {
@@ -720,6 +767,7 @@ io.on('connection', (socket) => {
     if (data.question) {
       const qId = data.question._id || data.question.id
       if (qId) setLiveQuestion(room._id, qId)
+      recordPollEnd(room._id, data.question.timeToAnswer)
       io.to(data.roomCode).emit('new_question', sanitizeQuestionForStudents(data.question))
     }
   })
@@ -756,7 +804,22 @@ io.on('connection', (socket) => {
     const room = await verifyRoomOwner(socket, data?.roomCode)
     if (!room) return
     if (room.settings?.classChime === false) return // teacher turned the chime off for the whole class
+    if (room.settings?.questionFlow === 'bank') return // Question Bank mode: only Ring class chimes (class:ring)
     socket.to(data.roomCode).emit('questions:ready')
+  })
+
+  // Question Bank: the teacher's "Ring class" button (about to launch) plays the chime on every student's
+  // device, through the students' usual 'questions:ready' handler (their own mute still applies). Owner
+  // only, Question Bank rooms only, not while the class chime is off, at most once per 10 s per room.
+  socket.on('class:ring', async (data, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {}
+    const room = await verifyRoomOwner(socket, data?.roomCode)
+    if (!room) return reply({ ok: false, error: 'Not allowed' })
+    if (room.settings?.questionFlow !== 'bank') return reply({ ok: false, error: 'Only in Question Bank mode' })
+    if (room.settings?.classChime === false) return reply({ ok: false, error: 'The class chime is off' })
+    if (!(await claimRing(String(room._id)))) return reply({ ok: false, error: 'Rang a moment ago', cooldown: true })
+    socket.to(data.roomCode).emit('questions:ready')
+    reply({ ok: true, cooldownMs: RING_COOLDOWN_MS })
   })
 
   socket.on('disconnect', () => {
@@ -809,6 +872,9 @@ const PORT = process.env.PORT || 3001
 const startServer = async () => {
   await connectDB()
   
+  // Question Bank: relay finished background batches to the teacher (no-op without Redis).
+  startBankEvents(io).catch((err) => console.error('[bank] queue events failed to start:', err.message))
+
   httpServer.listen(PORT, () => {
     console.log(`Spandan backend v0.5 running on port ${PORT}`)
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`)

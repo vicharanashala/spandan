@@ -2,8 +2,10 @@ import React, { useState, useEffect, useRef } from 'react'
 import { PenLine, Timer, X, Check, Rocket } from 'lucide-react'
 import { Ico } from './icons'
 import { showAlert } from '../lib/appDialog'
+import RingClassButton from './RingClassButton'
 
-function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' }) {
+// onRing / classChimeOn: Question Bank mode only (Ring class in the header); omitted in Review mode.
+function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ', onRing = null, classChimeOn = true }) {
   const [questionType, setQuestionType] = useState(defaultType)
   const [question, setQuestion] = useState('')
   const [options, setOptions] = useState([
@@ -197,6 +199,7 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ' 
             <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--accent)' }}>
               <Ico as={PenLine} /> Create Question
             </h2>
+            {onRing && <RingClassButton onRing={onRing} classChimeOn={classChimeOn} />}
             {isLaunched && (
               <div style={{
                 display: 'flex',

@@ -5,7 +5,7 @@
 // Each section: { id, role: 'teacher' | 'student' | 'both', icon, title, ordered?, adminOnly?,
 //                 routes: [RegExp] (pathnames this section is the best match for), body: [string] }
 
-import { CircleCheck, CircleHelp, Clapperboard, ClipboardPaste, Hand, History as HistoryIcon, KeyRound, LayoutDashboard, Link as LinkIcon, Maximize, Mic, PenLine, Plus, Rocket, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, TrendingUp, Trophy, User as UserIcon, UserPlus } from 'lucide-react'
+import { CircleCheck, CircleHelp, Clapperboard, ClipboardPaste, Hand, History as HistoryIcon, KeyRound, LayoutDashboard, Library, Link as LinkIcon, Maximize, Mic, PenLine, Plus, Rocket, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, TrendingUp, Trophy, User as UserIcon, UserPlus } from 'lucide-react'
 
 const T = 'teacher', S = 'student', B = 'both', G = 'guest'  // G = signed-out landing page
 
@@ -88,6 +88,7 @@ export const HELP_SECTIONS = [
     id: 'room-settings', role: T, icon: SettingsIcon, title: 'Room settings (the "Settings" button)',
     routes: [],
     body: [
+      'Session Mode (at the top). Review mode (default): at the end of each segment capture pauses and its questions open for review. Question Bank: capture keeps running and each segment\'s questions are saved to the Question Bank, to launch whenever you choose. It can be changed only while capture is stopped.',
       'Make questions every — how often Spandan makes questions from what you said (any whole number of minutes from 1 to 15; default 2). A shorter time = more frequent polls.',
       'Questions / Segment — how many questions to generate each segment (1 to 10; default 2).',
       'Difficulty Level — easy, medium, or hard (default medium).',
@@ -117,6 +118,19 @@ export const HELP_SECTIONS = [
       'Click "Share this tab\'s audio" and, when the browser asks, share THIS tab and keep "Share tab audio" ticked — otherwise there is no audio to transcribe. The prompt appears once per room.',
       'Play the video. Spandan transcribes the spoken audio and generates questions from it, segment by segment, exactly like a spoken lecture.',
       'The video pauses automatically on every student\'s screen while your approval popup is open and resumes afterwards (live streams jump back to the live edge). Requires Google Chrome or Microsoft Edge.',
+    ],
+  },
+  {
+    id: 'question-bank', role: T, icon: Library, title: 'Question Bank mode', ordered: true,
+    routes: [],
+    body: [
+      'In Settings, set Session Mode to Question Bank. Recording or the video then never pauses at the end of a segment.',
+      'After each segment its questions are made in the background and saved. The Question Bank button shows how many are waiting. There is no chime when they arrive.',
+      'Open the Question Bank when the speaker reaches a natural pause. It lists every question of the room, latest segment first, with that segment\'s transcript. In Video mode the video stays paused for everyone while it is open.',
+      'Press Ring class just before you launch: every student hears the chime (once every 10 seconds at most; not while the class chime is off). Ring class is also in the Paste & Generate and Create Q windows in this mode, and it is the only chime: nothing chimes on its own.',
+      'Generate Q is off in this mode, because every segment\'s questions already go to the bank. Paste & Generate and Create Q work as usual.',
+      'Edit, Reject or Launch each question, one at a time (a new launch replaces the question students are answering). Launched and rejected questions stay in the list, marked, and cannot be launched again.',
+      'Close the Question Bank when you are done. The video resumes and the leaderboard updates once the running poll has ended. If you stop recording partway through a segment, that part is sent to the bank too. Questions never launched are marked Not used when the room ends.',
     ],
   },
   {

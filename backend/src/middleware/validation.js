@@ -57,6 +57,7 @@ export const roomSettingsSchema = z.object({
   requireCorrectAnswer: z.boolean().optional(),
   mode: z.enum(['normal', 'video', 'meeting']).optional(),
   videoUrl: z.string().max(500).optional(),
+  questionFlow: z.enum(['segment', 'bank']).optional(),
   timeToAnswer: z.number().int().min(0).max(300).optional(),       // seconds; dialog 0-300
   points: z.number().int().min(1).max(500).optional(),             // dialog 1-500
   segmentTime: z.number().int().min(1).max(15).optional(),         // whole minutes; dialog 1-15

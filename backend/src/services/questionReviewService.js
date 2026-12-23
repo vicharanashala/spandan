@@ -6,7 +6,7 @@ import { stripHtml } from '../utils/sanitize.js'
 // POST /questions/reviews. Entries are built here so both paths store the same shape.
 
 const TYPES = ['MCQ', 'TF', 'MSQ']
-const SOURCES = ['segment', 'paste']
+const SOURCES = ['segment', 'paste', 'bank']
 const MAX_TEXT = 5000
 const MAX_OPTIONS = 10
 

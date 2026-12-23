@@ -14,10 +14,16 @@ const clampSegmentTime = (v) => {
   return Math.min(SEGMENT_MAX, Math.max(SEGMENT_MIN, n))
 }
 const DEFAULT_TYPE_MIX = { MCQ: 0, TF: 100, MSQ: 0 }
+// Session Mode: how each segment's questions reach the teacher (stored as settings.questionFlow).
+export const SESSION_MODES = [
+  { id: 'segment', label: 'Review mode', hint: 'Capture pauses at the end of each segment so you can review its questions.' },
+  { id: 'bank', label: 'Question Bank', hint: 'Capture keeps running. Each segment\'s questions are saved to the Question Bank; launch them when you choose.' }
+]
 // Sum of the question type percentages; Save is allowed only when it is exactly 100.
 export const typeMixTotal = (mix) => ['MCQ', 'TF', 'MSQ'].reduce((sum, t) => sum + (Number((mix || DEFAULT_TYPE_MIX)[t]) || 0), 0)
 
-function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
+// sessionModeLocked: capture is running, so the Session Mode cannot change until it stops.
+function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocked = false }) {
   const [localSettings, setLocalSettings] = useState(settings)
   const [providers, setProviders] = useState([])
   const [loadingProviders, setLoadingProviders] = useState(false)
@@ -126,6 +132,53 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
         </div>
 
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
+
+        {/* Session Mode */}
+        <div style={{ marginBottom: '20px' }}>
+          <label id="session-mode-label" style={{
+            display: 'block',
+            marginBottom: '8px',
+            fontSize: '14px',
+            fontWeight: '500',
+            color: 'var(--text-primary)'
+          }}>
+            Session Mode
+          </label>
+          <div role="radiogroup" aria-labelledby="session-mode-label" style={{ display: 'flex', gap: '8px' }}>
+            {SESSION_MODES.map(m => {
+              const on = (localSettings.questionFlow || 'segment') === m.id
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  disabled={sessionModeLocked}
+                  onClick={() => setLocalSettings(prev => ({ ...prev, questionFlow: m.id }))}
+                  style={{
+                    flex: 1,
+                    padding: '10px 16px',
+                    borderRadius: '8px',
+                    border: on ? '2px solid var(--accent)' : '1px solid var(--border-color)',
+                    background: on ? '#dbeafe' : 'transparent',
+                    color: on ? 'var(--accent)' : 'var(--text-primary)',
+                    cursor: sessionModeLocked ? 'not-allowed' : 'pointer',
+                    opacity: sessionModeLocked && !on ? 0.5 : 1,
+                    fontSize: '14px',
+                    fontWeight: on ? '600' : '400'
+                  }}
+                >
+                  {m.label}
+                </button>
+              )
+            })}
+          </div>
+          <p style={{ margin: '6px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {sessionModeLocked
+              ? 'Stop capture to change the Session Mode.'
+              : SESSION_MODES.find(m => m.id === (localSettings.questionFlow || 'segment')).hint}
+          </p>
+        </div>
 
         {/* Segment Time */}
         <div style={{ marginBottom: '20px' }}>
