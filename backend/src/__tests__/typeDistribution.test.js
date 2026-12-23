@@ -4,6 +4,8 @@
 import { generateMultiAgentQuestions, resolveQuestionTypes } from '../services/multiAgentService.js'
 import { evaluateCandidates, buildCandidates, scoreCandidate } from '../services/questionEvaluator.js'
 import agentEvaluator from '../agents/agent_evaluator.js'
+import agentAdvanced from '../agents/agent90.js'
+import { buildQuestionPrompt, parseQuestions, normalizeType, fitToTypes } from '../services/questionService.js'
 
 const transcript = 'TCP uses a three-way handshake before sending data. UDP has no handshake and no retransmission. ' +
   'Congestion control cuts the window after packet loss. Flow control protects the receiver buffer. ' +
@@ -39,6 +41,74 @@ const stubModel = () => {
   }
   return { callModel, state }
 }
+
+describe('only the requested question types are ever returned', () => {
+  // The Advanced agent answers True/False requests with an MCQ (always, or only the first time).
+  const run = async ({ always, n = 1, mix = { MCQ: 0, TF: 100, MSQ: 0 } }) => {
+    const { callModel } = stubModel()
+    let advancedCalls = 0
+    const prompts = []
+    const res = await generateMultiAgentQuestions(transcript, { numQuestions: n, questionTypeMix: mix, provider: 'google' }, {
+      callModel: async (opts) => {
+        const text = await callModel(opts)
+        if (opts.systemInstruction !== agentAdvanced.systemInstruction) return text
+        prompts.push(opts.userPrompt)
+        if (!always && advancedCalls++ > 0) return text
+        return JSON.stringify({ questions: Array.from({ length: n }, (_, i) => makeQuestion('MCQ', 'wrong' + prompts.length, i)) })
+      }
+    })
+    return { res, prompts }
+  }
+  const shownTypes = (res) => Object.values(res.agentResults).flatMap(r => r.questions.filter(Boolean).map(q => q.type))
+
+  it('asks the agent again and shows the True/False question', async () => {
+    const { res, prompts } = await run({ always: false })
+    expect(shownTypes(res)).toEqual(['TF', 'TF', 'TF'])
+    expect(prompts[1]).toContain('type should be TF')
+  })
+
+  it.each([1, 3])('never shows the MCQ when the agent keeps writing one (%i question(s))', async (n) => {
+    const { res } = await run({ always: true, n })
+    expect(shownTypes(res)).toEqual(Array(2 * n).fill('TF'))
+    expect(res.agentResults.agent_3.questions).toEqual([])
+    expect(res.agentResults.agent_3.error).toMatch(/MCQ .* instead of TF/)
+    expect(res.evaluatorResults).toHaveLength(n)
+    expect(res.evaluatorResults.every(r => ['agent_1', 'agent_2'].includes(r.recommendedAgentId))).toBe(true)
+  })
+
+  it('keeps the right questions of a mixed set and leaves the wrong slot empty', async () => {
+    const { res } = await run({ always: true, n: 2, mix: { MCQ: 50, TF: 50, MSQ: 0 } })
+    const adv = res.agentResults.agent_3.questions
+    expect(adv.filter(Boolean).map(q => q.type)).toEqual(['MCQ'])
+    const slot = adv.findIndex(Boolean)
+    expect(res.agentResults.agent_1.questions[slot].type).toBe('MCQ') // same slot as the other agents
+    expect(res.evaluatorResults.map(r => r.questionIndex)).toEqual([0, 1])
+  })
+
+  it('shows the model only the formats that were requested', () => {
+    const prompt = buildQuestionPrompt(transcript, ['TF'], 'medium', 'advanced')
+    expect(prompt).toContain('"type": "TF"')
+    expect(prompt).not.toContain('"type": "MCQ"')
+    expect(prompt).not.toContain('"type": "MSQ"')
+  })
+
+  it('goes by the options when the label is wrong, and understands other spellings', () => {
+    const four = ['a', 'b', 'c', 'd'].map((text, i) => ({ text, isCorrect: i === 2 }))
+    const [q] = parseQuestions(JSON.stringify({ questions: [{ type: 'TF', question: 'Q?', options: four }] }), ['TF'])
+    expect(q.type).toBe('MCQ')
+    expect(q.options[2].isCorrect).toBe(true) // the answer key is kept, not replaced by "True"
+    const tf = [{ text: 'True', isCorrect: false }, { text: 'False', isCorrect: true }]
+    for (const type of ['T/F', 'True/False', 'MCQ', undefined]) {
+      expect(parseQuestions(JSON.stringify({ questions: [{ type, question: 'Q.', options: tf }] }), ['TF'])[0]).toMatchObject({ type: 'TF', options: tf })
+    }
+    expect(normalizeType({ type: 'multiple choice', options: four }, 'MCQ')).toBe('MCQ')
+  })
+
+  it('puts questions returned in another order into the matching slots', () => {
+    expect(fitToTypes([{ type: 'MCQ' }, { type: 'TF' }], ['TF', 'MCQ'])).toEqual([{ type: 'TF' }, { type: 'MCQ' }])
+    expect(fitToTypes([{ type: 'MCQ' }], ['TF', 'MCQ'])).toEqual([null, { type: 'MCQ' }])
+  })
+})
 
 describe('resolveQuestionTypes', () => {
   it.each([

@@ -36,6 +36,21 @@ describe('MultiAgentQuestionPopup evaluator states', () => {
     expect(screen.getByText(/question selected/)).toBeTruthy()
   })
 
+  it('shows which AI wrote each question and which one evaluated them', () => {
+    const source = (name, model, smaller = false) => ({ name, icon: '', model, smaller })
+    const results = {
+      agent_1: { ...agentResults.agent_1, questions: [{ ...q('Basic question?'), generatedBy: source('Gemini', 'gemini-3.5-flash-lite', true) }] },
+      agent_3: { ...agentResults.agent_3, questions: [{ ...q('Advanced question?'), generatedBy: source('Groq', 'openai/gpt-oss-120b') }] }
+    }
+    const { container } = renderPopup([{
+      questionIndex: 0, status: 'recommended', recommendedAgentId: 'agent_3', score: 90, reasoning: 'Deeper.', agentLabel: 'Advanced',
+      evaluatedBy: source('Groq', 'openai/gpt-oss-120b'), candidates: []
+    }], { agentResults: results })
+    expect(container.textContent).toMatch(/By\s+Gemini · gemini-3.5-flash-lite \(smaller model\)/)
+    expect(container.textContent).toMatch(/By\s+Groq · gpt-oss-120b/)
+    expect(container.textContent).toMatch(/Evaluated by\s+Groq · gpt-oss-120b/)
+  })
+
   it('shows no recommendation (and no star) when no candidate is good enough', () => {
     renderPopup([{
       questionIndex: 0, status: 'no_good_candidate', recommendedAgentId: null, score: null,

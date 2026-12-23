@@ -96,6 +96,32 @@ describe('approval rules 3, 5 and 6: selection', () => {
     expect(recs[0].recommendedAgentId).toBe('agent_2')
   })
 
+  it('picks the conceptually deeper question among equally good ones, not the simplest (rule 5)', async () => {
+    const results = { agent_1: agent('Basic', [mcq('What does TCP do first?')]), agent_3: agent('Advanced', [mcq('Why would removing congestion control hurt all senders?')]) }
+    const scores = {
+      'What does TCP do first?': { educationalValue: 4, actualLevel: 'basic' },
+      'Why would removing congestion control hurt all senders?': { clarity: 4, actualLevel: 'advanced' }
+    }
+    expect((await run(results, scores, { difficulty: 'medium' })).results[0].recommendedAgentId).toBe('agent_3')
+  })
+
+  it('never calls a question "already asked" when nothing was asked in the room yet (rule 4)', async () => {
+    const results = { agent_2: agent('Intermediate', [mcq('Why does UDP skip the handshake?')]) }
+    const { results: recs } = await run(results, { 'Why does UDP skip the handshake?': { repeatsEarlier: true } })
+    expect(recs[0].status).toBe('recommended')
+    expect(recs[0].candidates[0].flags).not.toContain('repeats_earlier_question')
+    // With real earlier questions the rule still applies.
+    const later = await run(results, { 'Why does UDP skip the handshake?': { repeatsEarlier: true } }, { previousQuestions: ['What is a handshake?'] })
+    expect(later.results[0].candidates[0].flags).toContain('repeats_earlier_question')
+  })
+
+  it('labels a clash with another question of the same run as that, not as "already asked"', async () => {
+    const text = 'Why does UDP skip the handshake?'
+    const { results: recs } = await run({ agent_2: agent('Intermediate', [mcq(text)]) }, {}, { sameSetQuestions: [text] })
+    expect(recs[0].candidates[0].flags).toContain('overlaps_this_set')
+    expect(recs[0].candidates[0].flags).not.toContain('repeats_earlier_question')
+  })
+
   it('still picks the clearly better question when scores are not close (rule 5)', async () => {
     const results = { agent_1: agent('Basic', [mcq('Why does UDP skip the handshake?')]), agent_3: agent('Advanced', [mcq('How does TCP react to loss?')]) }
     const { results: recs } = await run(results, { 'How does TCP react to loss?': { clarity: 2, educationalValue: 3 } })

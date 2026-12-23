@@ -7,7 +7,7 @@
 // if it is slow and has not answered once since the server started (e.g. MiniMax being unreachable).
 import { callGemini, isProviderUsable, noteProviderFailure, PROVIDER_KEYS } from './geminiClient.js'
 
-const HEDGE_AFTER_MS = Number(process.env.PROVIDER_HEDGE_AFTER_MS) || 8000
+const HEDGE_AFTER_MS = Number(process.env.PROVIDER_HEDGE_AFTER_MS) || 5000
 // A provider that has not worked yet since the server started gets less patience.
 const UNPROVEN_HEDGE_AFTER_MS = 4000
 // What "Auto" uses together when both keys are present.
@@ -43,9 +43,12 @@ export const fastestProvider = (providers) =>
  * @param {string}   [opts.first]    — which of them to start with
  * @param {number}   [opts.hedgeAfterMs]
  * @param {AbortSignal} [opts.signal]
+ * @param {Function} [opts.isReadable] — (text) => boolean; an unreadable answer counts as a failure, so the
+ *   next provider is asked. If nobody gives a readable one, the unreadable text is returned.
+ * @param {Function} [opts.onAnswer] — called with { provider, model } of the answer that is used
  * @param {Function} [call]          — injectable (tests)
  */
-export function callProviders({ providers, first = providers[0], hedgeAfterMs = HEDGE_AFTER_MS, signal = null, ...opts }, call = callGemini) {
+export function callProviders({ providers, first = providers[0], hedgeAfterMs = HEDGE_AFTER_MS, signal = null, onAnswer = null, isReadable = null, ...opts }, call = callGemini) {
   if (providers.length === 0) return call({ ...opts, signal, provider: 'auto' }) // reports "no API keys"
   const queue = [first, ...providers.filter(id => id !== first)]
   // Any other provider with a key, for when the chosen ones fail or seem to be unreachable.
@@ -53,6 +56,7 @@ export function callProviders({ providers, first = providers[0], hedgeAfterMs = 
 
   return new Promise((resolve, reject) => {
     const errors = []
+    let unreadable = null // last answer that could not be read
     const smallerLeft = [] // providers that only have smaller models available now
     let mainOnly = true
     const running = new Map() // provider -> { controller, started }
@@ -85,19 +89,31 @@ export function callProviders({ providers, first = providers[0], hedgeAfterMs = 
       }
       const id = queue.shift() || (allowBackup ? backups.shift() : null)
       if (!id) {
+        if (running.size === 0 && unreadable) finish(unreadable)
         if (running.size === 0) finish(() => reject(new Error(`All available AI providers failed:\n${errors.join('\n')}`)))
         return
       }
       const controller = new AbortController()
       const started = Date.now()
       running.set(id, { controller, started })
-      call({ ...opts, provider: id, mainOnly, signal: controller.signal })
+      const used = {}
+      call({ ...opts, provider: id, mainOnly, used, signal: controller.signal })
         .then(text => {
           running.delete(id)
           if (settled) return
           noteLatency(id, Date.now() - started)
           hasAnswered.add(id)
-          finish(() => resolve(text))
+          const answer = () => {
+            onAnswer?.({ provider: id, model: used.model || null })
+            resolve(text)
+          }
+          if (isReadable && !isReadable(text)) {
+            console.warn(`[aiClient] ${id} sent an answer that could not be read`)
+            unreadable = answer
+            errors.push(`${id}: unreadable answer`)
+            return launch()
+          }
+          finish(answer)
         })
         .catch(err => {
           running.delete(id)

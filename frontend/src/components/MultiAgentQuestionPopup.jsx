@@ -37,6 +37,7 @@ const FLAG_LABELS = {
   evidence_not_found: 'No supporting quote found',
   correct_option_longest: 'Correct option stands out (much longer)',
   repeats_earlier_question: 'Repeats a question already asked',
+  overlaps_this_set: 'Too similar to another question in this set',
   recall_only: 'Only tests sentence recall',
   weak_distractors: 'No conceptually close wrong option',
   answer_clue: 'Wording gives the answer away',
@@ -49,6 +50,17 @@ const VERDICT_STYLE = {
   acceptable: { label: 'Good', color: '#10b981' },
   needs_review: { label: 'Review', color: '#f97316' },
   rejected: { label: 'Not recommended', color: '#ef4444' }
+}
+
+// Which AI wrote or judged a question, e.g. "By 🔴 Gemini · gemini-3.8-flash".
+function SourceBadge({ label, source }) {
+  if (!source?.name) return null
+  return (
+    <div style={{ fontSize: '11px', color: 'var(--text-secondary, #999)', overflowWrap: 'anywhere' }}>
+      {label} <strong style={{ color: 'var(--text-primary, #fff)' }}>{source.icon} {source.name}</strong>
+      {source.model ? ` · ${source.model.split('/').pop()}` : ''}{source.smaller ? ' (smaller model)' : ''}
+    </div>
+  )
 }
 
 // Auto-launch: seconds the teacher has to cancel before Agent 4's pick is launched.
@@ -593,6 +605,7 @@ function MultiAgentQuestionPopup({
               <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary, #bbb)', lineHeight: '1.5' }}>
                 {currentRecommendation.reasoning}
               </p>
+              <SourceBadge label="Evaluated by" source={currentRecommendation.evaluatedBy} />
             </div>
           </div>
         )}
@@ -657,6 +670,7 @@ function MultiAgentQuestionPopup({
               }}>
                 {currentRecommendation.reasoning}
               </p>
+              <SourceBadge label="Evaluated by" source={currentRecommendation.evaluatedBy} />
             </div>
 
             {/* Use Recommendation button */}
@@ -763,8 +777,9 @@ function MultiAgentQuestionPopup({
                         fontSize: '11px',
                         color: 'var(--text-secondary, #999)'
                       }}>
-                        {result.elapsed ? `${result.elapsed}s` : ''} {result.questions.length > 0 ? `• ${result.questions.length} Q` : ''}
+                        {result.elapsed ? `${result.elapsed}s` : ''} {result.questions.length > 0 ? `• ${result.questions.filter(Boolean).length} Q` : ''}
                       </div>
+                      <SourceBadge label="By" source={question?.generatedBy} />
                     </div>
                   </div>
                   {/* Evaluator verdict for this candidate */}

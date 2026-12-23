@@ -134,7 +134,7 @@ describe('callProviders', () => {
     await expect(callGemini({ userPrompt: 'q', provider: 'groq', mainOnly: true })).resolves.toBe('from big')
     expect(used).toEqual(['big', 'mid', 'big'])
   })
-  it('asks Lite models to think harder, and leaves full-size ones as they are', async () => {
+  it('asks Lite models to think more, and leaves full-size ones as they are', async () => {
     const levels = {}
     global.fetch = async (url, { body }) => {
       const model = /models\/([^:]+):/.exec(url)[1]
@@ -144,7 +144,7 @@ describe('callProviders', () => {
         : fail(503, 'high demand')
     }
     await callGemini({ userPrompt: 'q', provider: 'google', liteBackupAfterMs: 14000 })
-    for (const [m, level] of Object.entries(levels)) expect(level).toBe(m.includes('lite') ? 'high' : undefined)
+    for (const [m, level] of Object.entries(levels)) expect(level).toBe(m.includes('lite') ? 'medium' : undefined)
     expect(Object.keys(levels).some(m => m.includes('lite'))).toBe(true)
   })
   it('still falls back to a smaller model when no full-size one is available', async () => {
@@ -171,6 +171,30 @@ it('single-agent generation uses both chosen providers', async () => {
   const qs = await generateQuestions('Chlorophyll absorbs light.', { numQuestions: 1, provider: 'google', secondProvider: 'groq', questionTypeMix: { TF: 100 } })
   expect(qs).toHaveLength(1)
   expect(hosts).toContain('api.groq.com')
+})
+
+it('asks the other provider when an answer cannot be read', async () => {
+  const seen = []
+  const call = async ({ provider }) => (provider === 'groq' ? 'Sorry, no JSON' : '{"ok":true}')
+  const text = await callProviders({ providers: ['groq', 'google'], isReadable: (t) => t.startsWith('{'), onAnswer: (s) => seen.push(s.provider) }, call)
+  expect(text).toBe('{"ok":true}')
+  expect(seen).toEqual(['google'])
+})
+
+it('reports which AI wrote each question and which one evaluated them', async () => {
+  global.fetch = async (url, { body }) => {
+    const isGroq = url.includes('groq')
+    const text = body.includes('You are the Question Evaluator')
+      ? JSON.stringify({ evaluations: [...body.matchAll(/\[(C\d+)\] type/g)].map(m => ({ id: m[1], relevance: 5, correctness: 5, answerValidity: 5, clarity: 5, educationalValue: 5, difficultyFit: 5, answerValid: true, grounded: true, evidence: 'Chlorophyll absorbs light' })) })
+      : JSON.stringify({ questions: [{ type: 'MCQ', question: `Question from ${isGroq ? 'groq' : 'gemini'}?`, options: ['a1', 'b2', 'c3', 'd4'].map((t, i) => ({ text: t, isCorrect: i === 0 })), explanation: 'x' }] })
+    return isGroq ? groqOk(text) : { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) }
+  }
+  const res = await generateMultiAgentQuestions('Chlorophyll absorbs light in leaves.', { numQuestions: 1, questionTypeMix: { MCQ: 100 }, provider: 'google', secondProvider: 'groq' })
+  const by = (a) => res.agentResults[a].questions[0].generatedBy
+  expect([by('agent_1').name, by('agent_2').name, by('agent_3').name]).toEqual(['Gemini', 'Groq', 'Gemini'])
+  expect(by('agent_2').model).toBe('big')
+  expect(res.agentResults.agent_2.questions[0].question).toMatch(/groq/)
+  expect(['Gemini', 'Groq']).toContain(res.evaluatorResults[0].evaluatedBy.name)
 })
 
 describe('time budget', () => {

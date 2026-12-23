@@ -236,6 +236,43 @@ function generateFromMix(questionTypeMix, numQuestions) {
 // How many earlier questions from the room are shown to the model so it does not repeat them.
 export const MAX_PREVIOUS_QUESTIONS = 30
 
+export const TYPE_NAMES = { MCQ: 'MCQ (multiple choice)', TF: 'TF (True/False)', MSQ: 'MSQ (multiple select)' }
+
+// The JSON shape of each question type, shown to the model.
+const FORMAT_EXAMPLES = {
+  MCQ: `    {
+      "type": "MCQ",
+      "question": "The question text here?",
+      "options": [
+        { "text": "Option A", "isCorrect": true },
+        { "text": "Option B", "isCorrect": false },
+        { "text": "Option C", "isCorrect": false },
+        { "text": "Option D", "isCorrect": false }
+      ],
+      "explanation": "Brief explanation of the answer"
+    }`,
+  TF: `    {
+      "type": "TF",
+      "question": "The statement here?",
+      "options": [
+        { "text": "True", "isCorrect": true },
+        { "text": "False", "isCorrect": false }
+      ],
+      "explanation": "Brief explanation"
+    }`,
+  MSQ: `    {
+      "type": "MSQ",
+      "question": "The question here?",
+      "options": [
+        { "text": "Option A", "isCorrect": true },
+        { "text": "Option B", "isCorrect": false },
+        { "text": "Option C", "isCorrect": true },
+        { "text": "Option D", "isCorrect": false }
+      ],
+      "explanation": "Brief explanation of which options are correct"
+    }`
+}
+
 // Build prompt for question generation.
 // options.previousQuestions — question texts already asked in this room (rule 7: no repetition).
 export function buildQuestionPrompt(transcript, questionTypes, difficulty, agentProfile = null, options = {}) {
@@ -311,6 +348,11 @@ export function buildQuestionPrompt(transcript, questionTypes, difficulty, agent
     }
   }).join('\n')
 
+  // Show only the requested formats: an MCQ example in a True/False-only request invites an MCQ answer.
+  const usedTypes = Object.keys(FORMAT_EXAMPLES).filter(t => questionTypes.includes(t))
+  const formatExamples = usedTypes.map(t => FORMAT_EXAMPLES[t]).join(',\n')
+  const onlyTypes = `The teacher fixed these types. Use ONLY ${usedTypes.map(t => TYPE_NAMES[t]).join(' and ')} questions, whatever the difficulty level; a question of any other type is discarded.`
+
   const previousBlock = previousQuestions.length > 0
     ? `\nALREADY ASKED IN THIS ROOM (do NOT repeat these questions, and do not re-test the same concept with different wording):\n${previousQuestions.map(q => `- ${q}`).join('\n')}\n`
     : ''
@@ -324,6 +366,7 @@ ${agentProfile ? `${relativeHierarchy}` : `DIFFICULTY: ${difficulty.toUpperCase(
 
 QUESTION TYPES (produce exactly these, in this order):
 ${typeInstructions}
+${onlyTypes}
 
 HOW TO WRITE GOOD QUESTIONS:
 ${sentenceLengthRule}
@@ -346,37 +389,7 @@ WORDING:
 OUTPUT FORMAT (respond ONLY with valid JSON):
 {
   "questions": [
-    {
-      "type": "MCQ",
-      "question": "The question text here?",
-      "options": [
-        { "text": "Option A", "isCorrect": true },
-        { "text": "Option B", "isCorrect": false },
-        { "text": "Option C", "isCorrect": false },
-        { "text": "Option D", "isCorrect": false }
-      ],
-      "explanation": "Brief explanation of the answer"
-    },
-    {
-      "type": "TF",
-      "question": "The statement here?",
-      "options": [
-        { "text": "True", "isCorrect": true },
-        { "text": "False", "isCorrect": false }
-      ],
-      "explanation": "Brief explanation"
-    },
-    {
-      "type": "MSQ",
-      "question": "The question here?",
-      "options": [
-        { "text": "Option A", "isCorrect": true },
-        { "text": "Option B", "isCorrect": false },
-        { "text": "Option C", "isCorrect": true },
-        { "text": "Option D", "isCorrect": false }
-      ],
-      "explanation": "Brief explanation of which options are correct"
-    }
+${formatExamples}
   ]
 }
 
@@ -388,6 +401,34 @@ IMPORTANT:
 - For MSQ, ensure at least 2 options are correct
 - Ensure all options are distinct and that ONLY the marked option(s) are correct; every unmarked option must be a plausible but genuinely incorrect distractor, with no option that could be argued as an alternative correct answer
 - For True/False questions, balance the correct answers across the set — roughly half should be correct "True" and half correct "False"; do not make most statements True (or most False)`
+}
+
+// The type a question really is. Models write "T/F", "True/False" or "multiple choice", and sometimes
+// label a four-option question as True/False, so the options decide when they contradict the label.
+export function normalizeType(q, expectedType) {
+  const options = Array.isArray(q?.options) ? q.options : []
+  const texts = options.map(o => String(o?.text ?? o?.option ?? o ?? '').trim().toLowerCase().replace(/[.]$/, ''))
+  if (texts.length === 2 && texts.includes('true') && texts.includes('false')) return 'TF'
+  const label = String(q?.type || '').toUpperCase().replace(/[^A-Z]/g, '')
+  const type = /^(TF|TRUEFALSE|TRUEORFALSE|BOOLEAN)$/.test(label) ? 'TF'
+    : /^(MSQ|MULTISELECT|MULTIPLESELECT)/.test(label) ? 'MSQ'
+      : /^(MCQ|MULTIPLECHOICE|SINGLECHOICE)/.test(label) ? 'MCQ'
+        : expectedType || 'MCQ'
+  if (type === 'TF' && options.length > 2) return options.filter(o => o?.isCorrect || o?.correct).length > 1 ? 'MSQ' : 'MCQ'
+  return type
+}
+
+// Put each question in a slot of its own type (models sometimes change the order). Questions that fit
+// no slot fill the gaps, so the caller can see they have the wrong type; a missing one is null.
+export function fitToTypes(questions, questionTypes) {
+  const left = [...questions]
+  const slots = questionTypes.map(type => {
+    const at = left.findIndex(q => q.type === type)
+    return at >= 0 ? left.splice(at, 1)[0] : null
+  })
+  const filled = slots.map(q => q || left.shift() || null)
+  while (filled.length > 0 && !filled[filled.length - 1]) filled.pop()
+  return filled
 }
 
 // Parse questions from AI response
@@ -413,9 +454,9 @@ export function parseQuestions(responseText, expectedTypes) {
     const parsed = JSON.parse(rawJson)
     const questions = Array.isArray(parsed) ? parsed : (parsed.questions || [])
     
-    return questions.map((q, index) => ({
+    return questions.map((q, index) => ({ ...q, type: normalizeType(q, expectedTypes?.[index]) })).map((q, index) => ({
       id: `q_${Date.now()}_${index}`,
-      type: q.type || expectedTypes[index] || 'MCQ',
+      type: q.type,
       question: q.question || 'Question text missing',
       options: parseOptions(q.options || [], q.type),
       explanation: q.explanation || '',
@@ -661,7 +702,7 @@ async function generateWithSharedClient(prompt, provider) {
 
 // Two providers at once (or Auto): the first answer wins, so one slow provider doesn't hold us up.
 async function generateWithProviders(prompt, providers, numQuestions) {
-  return callProviders({ userPrompt: prompt, providers, liteBackupAfterMs: 14000, maxTokens: 2000 + 200 * numQuestions })
+  return callProviders({ userPrompt: prompt, providers, liteBackupAfterMs: 10000, maxTokens: 2000 + 200 * numQuestions })
 }
 
 // Main question generation function
@@ -676,59 +717,73 @@ export async function generateQuestions(transcript, cfg) {
   const questionTypes = questionTypeMix 
     ? generateFromMix(questionTypeMix, numQuestions)
     : getQuestionTypeMix(numQuestions)
-  const prompt = buildQuestionPrompt(transcript, questionTypes, difficulty, null, { previousQuestions })
 
   console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
 
-  let responseText
   const providers = resolveProviders(provider, secondProvider)
   const together = provider === 'auto' || (secondProvider && providers.length > 1)
 
-  try {
-    switch (together ? 'auto' : provider) {
-      case 'minimax':
-        if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-        responseText = await generateWithMiniMax(prompt)
-        break
-      case 'openai':
-        if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
-        responseText = await generateWithOpenAI(prompt)
-        break
-      case 'anthropic':
-        if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
-        responseText = await generateWithAnthropic(prompt)
-        break
-      case 'google':
-        if (!config.googleApiKey) throw new Error('Google API key not configured')
-        responseText = await generateWithSharedClient(prompt, 'google')
-        break
-      case 'groq':
-        if (!config.groqApiKey) throw new Error('Groq API key not configured')
-        responseText = await generateWithSharedClient(prompt, 'groq')
-        break
-      case 'auto':
-        responseText = await generateWithProviders(prompt, providers, numQuestions)
-        break
-      default:
-        throw new Error(`Unknown provider: ${provider}`)
-    }
-  } catch (err) {
-    // The room's chosen provider failed (e.g. the Samagama MiniMax gateway now answers 404, or
-    // OpenAI has no credits). Rather than fail the teacher's request, fall back to the shared client
-    // (Gemini first, then any other working provider). 'google'/'auto' already used that client.
-    if (provider === 'google' || together) throw err
-    console.warn(`[gen] ${provider} failed (${err.message.split('\n')[0].slice(0, 160)}); falling back to Gemini/auto`)
+  const ask = async (types) => {
+    const prompt = buildQuestionPrompt(transcript, types, difficulty, null, { previousQuestions })
+    let responseText
     try {
-      responseText = await generateWithSharedClient(prompt, 'auto')
-    } catch (fallbackErr) {
-      throw new Error(`${provider} failed: ${err.message.split('\n')[0].slice(0, 200)}. Fallback also failed: ${fallbackErr.message}`)
+      switch (together ? 'auto' : provider) {
+        case 'minimax':
+          if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
+          responseText = await generateWithMiniMax(prompt)
+          break
+        case 'openai':
+          if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
+          responseText = await generateWithOpenAI(prompt)
+          break
+        case 'anthropic':
+          if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
+          responseText = await generateWithAnthropic(prompt)
+          break
+        case 'google':
+          if (!config.googleApiKey) throw new Error('Google API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'google')
+          break
+        case 'groq':
+          if (!config.groqApiKey) throw new Error('Groq API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'groq')
+          break
+        case 'auto':
+          responseText = await generateWithProviders(prompt, providers, numQuestions)
+          break
+        default:
+          throw new Error(`Unknown provider: ${provider}`)
+      }
+    } catch (err) {
+      // The room's chosen provider failed (e.g. the Samagama MiniMax gateway now answers 404, or
+      // OpenAI has no credits). Rather than fail the teacher's request, fall back to the shared client
+      // (Gemini first, then any other working provider). 'google'/'auto' already used that client.
+      if (provider === 'google' || together) throw err
+      console.warn(`[gen] ${provider} failed (${err.message.split('\n')[0].slice(0, 160)}); falling back to Gemini/auto`)
+      try {
+        responseText = await generateWithSharedClient(prompt, 'auto')
+      } catch (fallbackErr) {
+        throw new Error(`${provider} failed: ${err.message.split('\n')[0].slice(0, 200)}. Fallback also failed: ${fallbackErr.message}`)
+      }
     }
+
+    console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
+    return fitToTypes(parseQuestions(responseText, types), types)
   }
 
-  console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
-  const questions = balanceAnswerPositions(parseQuestions(responseText, questionTypes))
+  // Only the teacher's question types are returned: a slot answered with another type is asked for
+  // once more, then left out.
+  let slots = await ask(questionTypes)
+  const wrong = slots.map((q, i) => (q?.type === questionTypes[i] ? -1 : i)).filter(i => i >= 0)
+  if (wrong.length > 0) {
+    console.warn(`[gen] ${wrong.length} question(s) missing or of a type that was not requested; asking again for those`)
+    const again = await ask(wrong.map(i => questionTypes[i])).catch(() => [])
+    const wanted = (q, i) => (q?.type === questionTypes[i] ? q : null)
+    slots = slots.map((q, i) => wanted(q, i) || wanted(again[wrong.indexOf(i)], i)).filter(Boolean)
+  }
+  const questions = balanceAnswerPositions(slots)
   if (questions.length === 0) {
-    console.error(`[gen] parsed 0 questions from a ${responseText?.length || 0}-char ${provider} response (numQuestions=${numQuestions}, transcript=${transcript.length} chars) — see [gen:parse-fail] above for the raw text`)
+    console.error(`[gen] no usable questions from ${provider} (numQuestions=${numQuestions}, transcript=${transcript.length} chars) — see any [gen:parse-fail] above for the raw text`)
   } else {
     console.log(`Generated ${questions.length} questions successfully`)
   }

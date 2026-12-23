@@ -239,7 +239,7 @@ const groqCooldownUntil = new Map()
 const groqInFlight = new Map()
 // With `mainOnly`, wait up to this long for a rate-limited full-size model to free up, rather than
 // dropping to a smaller model at once.
-const GROQ_MAIN_WAIT_MS = Number(process.env.GROQ_MAIN_WAIT_MS ?? 8000)
+const GROQ_MAIN_WAIT_MS = Number(process.env.GROQ_MAIN_WAIT_MS ?? 3000)
 const groqReasoningUnsupported = new Set() // models that rejected reasoning_effort
 
 // "Please try again in 7.66s" / "2m59.56s" / "850ms" → ms
@@ -254,7 +254,7 @@ function parseGroqWaitMs(text) {
 // provider's full-size model is used before any small one (see providerRace.js).
 const onlySmallerModels = (message) => Object.assign(new Error(message), { kind: 'onlySmaller' })
 
-async function callGroq({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, thinking = null, mainOnly = false, maxTokens = 4000, stats = null, signal = null }) {
+async function callGroq({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, thinking = null, mainOnly = false, maxTokens = 4000, used = null, stats = null, signal = null }) {
   if (!config.groqApiKey) throw new Error('Groq API key not configured. Set GROQ_API_KEY in your .env file.')
   const messages = []
   if (systemInstruction && systemInstruction.trim()) messages.push({ role: 'system', content: systemInstruction })
@@ -327,6 +327,7 @@ async function callGroq({ userPrompt, systemInstruction, temperature = 0.7, json
       recordUsage(stats, data.usage?.prompt_tokens, data.usage?.completion_tokens)
       const text = (data.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
       if (!text) throw new Error(`Groq returned an empty response (${model}, finish_reason: ${data.choices?.[0]?.finish_reason})`)
+      if (used) used.model = model
       console.log(`[aiClient] Groq ${model} answered in ${((Date.now() - started) / 1000).toFixed(1)}s`)
       return text
     } catch (err) {
@@ -403,7 +404,7 @@ export function _resetGeminiClientState() {
  * @param {string} [thinking] — 'low' asks thinking models to reason less (faster); ignored by
  *                              models that don't support it.
  */
-async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = 'gemini-2.0-flash', temperature = 0.7, jsonMode = false, thinking = null, liteBackupAfterMs = null, mainOnly = false, stats = null, signal = null }) {
+async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = 'gemini-2.0-flash', temperature = 0.7, jsonMode = false, thinking = null, liteBackupAfterMs = null, mainOnly = false, used = null, stats = null, signal = null }) {
   if (!config.googleApiKey) {
     throw new Error('Google API key not configured.')
   }
@@ -459,7 +460,7 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
   const lateAt = liteBackupAfterMs ? Date.now() + liteBackupAfterMs - 20 : 0
   const buildBody = (targetModel) => {
     const thinkHarder = !thinking && LITE_GEMINI_MODELS.includes(targetModel) && Date.now() < lateAt
-    const level = thinking || (thinkHarder ? 'high' : null)
+    const level = thinking || (thinkHarder ? 'medium' : null)
     const body = {
       contents: [{ parts: [{ text: userPrompt }] }],
       generationConfig: { temperature, maxOutputTokens: thinkHarder ? 16000 : 8000 }
@@ -615,7 +616,10 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
       controllers.add(controller)
 
       runAttempt(t, controller)
-        .then(text => finish(() => resolve(text)))
+        .then(text => finish(() => {
+          if (used) used.model = t.model
+          resolve(text)
+        }))
         .catch(err => {
           controllers.delete(controller)
           inFlight--
@@ -707,6 +711,7 @@ async function callAnthropic({ userPrompt, systemInstruction, temperature = 0.7,
  *   liteBackupAfterMs — Gemini: back up a slow model with a Lite one after this long
  *   mainOnly    — reject (kind 'onlySmaller') instead of falling back to a smaller model
  *   maxTokens   — Groq: output limit (it counts towards Groq's tokens-per-minute)
+ *   used        — object whose .model is set to the model that answered (Gemini, Groq)
  *   signal      — AbortSignal; cancels the request(s)
  *   stats       — object that accumulates { requests, inputTokens, outputTokens } for measurement
  */
@@ -721,13 +726,14 @@ export async function callGemini({
   liteBackupAfterMs = null,
   mainOnly = false,
   maxTokens,
+  used = null,
   signal = null,
   stats = null
 }) {
   if (!userPrompt || userPrompt.trim().length === 0) {
     throw new Error('userPrompt is required')
   }
-  const opts = { userPrompt, systemInstruction, temperature, jsonMode, thinking, liteBackupAfterMs, mainOnly, maxTokens, signal, stats }
+  const opts = { userPrompt, systemInstruction, temperature, jsonMode, thinking, liteBackupAfterMs, mainOnly, maxTokens, used, signal, stats }
 
   // Explicit provider requested
   if (provider === 'minimax') return callMiniMax(opts)
