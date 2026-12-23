@@ -53,6 +53,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, async (re
       numQuestions = 2, 
       difficulty = 'medium',
       provider = 'minimax',
+      secondProvider = null,
       questionTypeMix = null,
       previousQuestions = []
     } = config || {}
@@ -64,7 +65,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, async (re
       })
     }
 
-    const jobConfig = { numQuestions, difficulty, provider, questionTypeMix, previousQuestions: cleanPreviousQuestions(previousQuestions) }
+    const jobConfig = { numQuestions, difficulty, provider, secondProvider, questionTypeMix, previousQuestions: cleanPreviousQuestions(previousQuestions) }
 
     // Async path (Redis/BullMQ): enqueue and return a jobId immediately, freeing the connection.
     // The client polls GET /questions/jobs/:jobId for the result.
@@ -98,7 +99,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, async (re
 })
 
 // POST /api/questions/generate-multi - Multi-agent question generation
-// Runs 1–3 agents sequentially, each with a different efficiency profile, all using Gemini.
+// Runs 1–3 agents in parallel, each with a different efficiency profile, on the room's provider(s).
 // Returns grouped results so the teacher can compare and select.
 // Authorization: teacher only
 router.post('/generate-multi', authorize('teacher'), requireApprovedTeacher, async (req, res) => {
@@ -110,6 +111,7 @@ router.post('/generate-multi', authorize('teacher'), requireApprovedTeacher, asy
       questionTypeMix = null,
       agents = ['agent_1', 'agent_2', 'agent_3'],  // which agents to run
       provider = 'auto',
+      secondProvider = null,     // optional second AI provider, used in parallel for speed
       previousQuestions = []
     } = config || {}
 
@@ -135,6 +137,7 @@ router.post('/generate-multi', authorize('teacher'), requireApprovedTeacher, asy
       questionTypeMix,
       agents,
       provider,
+      secondProvider,
       previousQuestions: cleanPreviousQuestions(previousQuestions)
     })
 

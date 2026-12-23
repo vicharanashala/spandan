@@ -5,6 +5,7 @@ import Response from '../models/Response.js'
 import Room from '../models/Room.js'
 import { config, AI_PROVIDERS } from '../config.js'
 import { callGemini } from '../agents/geminiClient.js'
+import { callProviders, resolveProviders } from '../agents/providerRace.js'
 import { TEACHER_QUESTION_RULES } from '../agents/questionRules.js'
 
 // Re-export for convenience
@@ -658,9 +659,14 @@ async function generateWithSharedClient(prompt, provider) {
   return callGemini({ userPrompt: prompt, provider })
 }
 
+// Two providers at once (or Auto): the first answer wins, so one slow provider doesn't hold us up.
+async function generateWithProviders(prompt, providers, numQuestions) {
+  return callProviders({ userPrompt: prompt, providers, liteBackupAfterMs: 14000, maxTokens: 2000 + 200 * numQuestions })
+}
+
 // Main question generation function
 export async function generateQuestions(transcript, cfg) {
-  const { numQuestions = 2, difficulty = 'medium', provider = 'minimax', questionTypeMix = null, previousQuestions = [] } = cfg || {}
+  const { numQuestions = 2, difficulty = 'medium', provider = 'minimax', secondProvider = null, questionTypeMix = null, previousQuestions = [] } = cfg || {}
 
   if (!transcript || transcript.trim().length === 0) {
     throw new Error('Transcript is required')
@@ -675,9 +681,11 @@ export async function generateQuestions(transcript, cfg) {
   console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
 
   let responseText
+  const providers = resolveProviders(provider, secondProvider)
+  const together = provider === 'auto' || (secondProvider && providers.length > 1)
 
   try {
-    switch (provider) {
+    switch (together ? 'auto' : provider) {
       case 'minimax':
         if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
         responseText = await generateWithMiniMax(prompt)
@@ -694,9 +702,12 @@ export async function generateQuestions(transcript, cfg) {
         if (!config.googleApiKey) throw new Error('Google API key not configured')
         responseText = await generateWithSharedClient(prompt, 'google')
         break
+      case 'groq':
+        if (!config.groqApiKey) throw new Error('Groq API key not configured')
+        responseText = await generateWithSharedClient(prompt, 'groq')
+        break
       case 'auto':
-        // The teacher UI's default provider: Gemini first, then the other configured providers.
-        responseText = await generateWithSharedClient(prompt, 'auto')
+        responseText = await generateWithProviders(prompt, providers, numQuestions)
         break
       default:
         throw new Error(`Unknown provider: ${provider}`)
@@ -705,7 +716,7 @@ export async function generateQuestions(transcript, cfg) {
     // The room's chosen provider failed (e.g. the Samagama MiniMax gateway now answers 404, or
     // OpenAI has no credits). Rather than fail the teacher's request, fall back to the shared client
     // (Gemini first, then any other working provider). 'google'/'auto' already used that client.
-    if (provider === 'google' || provider === 'auto') throw err
+    if (provider === 'google' || together) throw err
     console.warn(`[gen] ${provider} failed (${err.message.split('\n')[0].slice(0, 160)}); falling back to Gemini/auto`)
     try {
       responseText = await generateWithSharedClient(prompt, 'auto')

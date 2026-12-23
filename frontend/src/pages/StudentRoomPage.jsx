@@ -168,7 +168,8 @@ function StudentRoomPage() {
       setCurrentQuestion(question)
       setSelectedOptions([])
       setSubmitted(false)
-      setTimeLeft(question.timeToAnswer || 30)
+      // A question restored on refresh / reconnect carries the seconds really left (from the server).
+      setTimeLeft(question.secondsLeft || question.timeToAnswer || 30)
       
       timerIntervalRef.current = setInterval(() => {
         setTimeLeft(prev => {
@@ -255,7 +256,8 @@ function StudentRoomPage() {
       const roomData = await joinRoomByCode(roomCode)
       setRoom(roomData)
 
-      // If room has an active live question, show it immediately on join/reconnect!
+      // If a question is still running, show it immediately on join/refresh (the server sends null
+      // once its time is over).
       if (roomData?.currentQuestion && !roomData.endedAt) {
         newQuestionHandlerRef.current?.(roomData.currentQuestion)
       }

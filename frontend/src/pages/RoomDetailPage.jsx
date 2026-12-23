@@ -128,6 +128,7 @@ function RoomDetailPage() {
     questionsPerSegment: 2,
     difficulty: 'medium',
     questionProvider: 'auto',
+    secondQuestionProvider: '',
     questionTypeMix: { MCQ: 50, TF: 30, MSQ: 20 },
     timeToAnswer: 30,
     points: 100,
@@ -455,6 +456,7 @@ function RoomDetailPage() {
         numQuestions: roomSettings.questionsPerSegment,
         difficulty: roomSettings.difficulty,
         provider: roomSettings.questionProvider || 'auto',
+        secondProvider: roomSettings.secondQuestionProvider || null,
         questionTypeMix: roomSettings.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 },
         previousQuestions: previousQuestionTexts()
       }, { signal: genAbortRef.current.signal })
@@ -515,6 +517,7 @@ function RoomDetailPage() {
         numQuestions: roomSettings.questionsPerSegment,
         difficulty: roomSettings.difficulty,
         provider: roomSettings.questionProvider || 'auto',
+        secondProvider: roomSettings.secondQuestionProvider || null,
         questionTypeMix: typeMix,
         previousQuestions: previousQuestionTexts()
       }, { signal: genAbortRef.current.signal })
@@ -1115,6 +1118,8 @@ function RoomDetailPage() {
         difficulty: roomSettings.difficulty,
         questionTypeMix: questionTypeMixOverride || roomSettings.questionTypeMix || { MCQ: 50, TF: 30, MSQ: 20 },
         agents: roomSettings.activeAgents || ['agent_1', 'agent_2', 'agent_3'],
+        provider: roomSettings.questionProvider || 'auto',
+        secondProvider: roomSettings.secondQuestionProvider || null,
         previousQuestions: previousQuestionTexts()
       })
 
@@ -1915,7 +1920,7 @@ function RoomDetailPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>Provider:</span>
-                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{roomSettings.questionProvider || 'auto'}</span>
+                    <span style={{ color: 'var(--text-primary)', fontWeight: '600' }}>{[roomSettings.questionProvider || 'auto', roomSettings.secondQuestionProvider].filter(Boolean).join(' + ')}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>Time/Answer:</span>

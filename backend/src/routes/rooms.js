@@ -5,6 +5,7 @@ import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
 import { rebuildSnapshot } from '../services/resultsSnapshot.js'
 import { prewarmInsights } from '../services/insightsCache.js'
+import { roomForStudent } from '../services/pollWindow.js'
 
 const router = express.Router()
 
@@ -100,7 +101,7 @@ router.get('/join/:code', authenticate, authorize('student'), async (req, res) =
       { upsert: true, new: true }
     )
     
-    res.json({ room })
+    res.json({ room: roomForStudent(room.toObject()) })
   } catch (error) {
     const status = error.message === 'Room not found' ? 404 : 500
     res.status(status).json({ error: error.message })

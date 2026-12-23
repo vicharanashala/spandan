@@ -28,6 +28,12 @@ const roomSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Question'
   },
+  // When currentQuestion was launched (server clock). Gives a refreshing student the seconds really
+  // left and lets POST /responses refuse answers once the poll's time is over.
+  currentQuestionLaunchedAt: {
+    type: Date,
+    default: null
+  },
   settings: {
     allowLateJoin: { type: Boolean, default: true },
     showResultsImmediately: { type: Boolean, default: true },
@@ -42,6 +48,8 @@ const roomSchema = new mongoose.Schema({
     questionsPerSegment: { type: Number, default: 2 },
     difficulty: { type: String, default: 'medium' },
     questionProvider: { type: String, default: 'minimax' },
+    // Optional second AI provider used at the same time as the first, for speed ('' = one only).
+    secondQuestionProvider: { type: String, default: '' },
     questionTypeMix: {
       MCQ: { type: Number, default: 50 },
       TF: { type: Number, default: 30 },

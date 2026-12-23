@@ -1,7 +1,8 @@
 /**
  * Shared AI API client for multi-agent question generation.
  *
- * Supports Gemini, MiniMax, OpenAI, and Anthropic.
+ * Supports Gemini, Groq, MiniMax, OpenAI, and Anthropic. To use two providers at once see
+ * providerRace.js.
  * Automatically resolves Gemini model names and falls back to MiniMax/OpenAI if Google API fails or has no key.
  */
 
@@ -52,6 +53,31 @@ const PROVIDER_COOLDOWN_MS = 10 * 60 * 1000
 const isAccountError = (msg) =>
   /insufficient_quota|credit_balance_exhausted|invalid_api_key|incorrect api key|\(401\)|\(403\)/i.test(msg || '')
 
+// Is this provider configured and not skipped after an account error?
+export const PROVIDER_KEYS = {
+  google: 'googleApiKey', groq: 'groqApiKey', anthropic: 'anthropicApiKey', minimax: 'minimaxApiKey', openai: 'openaiApiKey'
+}
+export const isProviderUsable = (id) =>
+  !!config[PROVIDER_KEYS[id]] && !((providerCooldownUntil[id] || 0) > Date.now())
+
+// After a failed call: skip the provider for a while if the failure is not transient (no credits,
+// invalid key, or — for a backup provider — an endpoint that is gone). Returns the reason, or null.
+export function noteProviderFailure(id, message) {
+  const endpointGone = id !== 'google' && /\(404\)/.test(message || '')
+  if (!isAccountError(message) && !endpointGone) return null
+  providerCooldownUntil[id] = Date.now() + PROVIDER_COOLDOWN_MS
+  console.warn(`[aiClient] ${id} is unavailable (${endpointGone ? 'endpoint not found' : 'account error'}); skipping it for ${PROVIDER_COOLDOWN_MS / 60000} min`)
+  return endpointGone ? 'endpoint not found' : 'account error (no credits or invalid key)'
+}
+
+// Abort `controller` when the caller's signal aborts (a race was won elsewhere, or time is up).
+// Callers then see 'cancelled' rather than a timeout.
+function linkSignal(signal, controller) {
+  if (!signal) return
+  if (signal.aborted) controller.abort()
+  else signal.addEventListener('abort', () => controller.abort(), { once: true })
+}
+
 // Optional per-run usage accounting (request count + tokens when the provider reports them).
 function countRequest(stats) {
   if (stats) stats.requests = (stats.requests || 0) + 1
@@ -65,7 +91,7 @@ function recordUsage(stats, inputTokens, outputTokens) {
 /**
  * Call MiniMax API (supports Vicharanashala / Samagama gateway or official MiniMax)
  */
-async function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, stats = null }) {
+async function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, stats = null, signal = null }) {
   const apiKey = config.minimaxApiKey
   if (!apiKey) {
     throw new Error('MiniMax API key not configured. Set MINIMAX_API_KEY in your .env file.')
@@ -91,6 +117,7 @@ async function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, s
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), 60_000)
+  linkSignal(signal, controller)
 
   try {
     countRequest(stats)
@@ -137,6 +164,7 @@ async function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, s
   } catch (err) {
     clearTimeout(timeoutId)
     if (err.name === 'AbortError') {
+      if (signal?.aborted) throw new Error('cancelled')
       throw new Error('MiniMax API request timed out after 60s')
     }
     throw err
@@ -146,7 +174,7 @@ async function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, s
 /**
  * Call OpenAI API
  */
-async function callOpenAI({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, stats = null }) {
+async function callOpenAI({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, stats = null, signal = null }) {
   if (!config.openaiApiKey) {
     throw new Error('OpenAI API key not configured.')
   }
@@ -165,6 +193,7 @@ async function callOpenAI({ userPrompt, systemInstruction, temperature = 0.7, js
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), 60_000)
+  linkSignal(signal, controller)
 
   try {
     countRequest(stats)
@@ -190,10 +219,138 @@ async function callOpenAI({ userPrompt, systemInstruction, temperature = 0.7, js
   } catch (err) {
     clearTimeout(timeoutId)
     if (err.name === 'AbortError') {
+      if (signal?.aborted) throw new Error('cancelled')
       throw new Error('OpenAI API request timed out after 60s')
     }
     throw err
   }
+}
+
+// --- Groq ---------------------------------------------------------------------------------------
+// Groq's rate limits (requests and tokens per minute/day) are counted per model, so calls running at
+// the same time are spread over these models, and a limited model is skipped until it frees up.
+// The last one is smaller, so it is only used when the others are unavailable. (Qwen is left out: the
+// free plan allows it 1,000 output tokens a minute, less than one set of questions.)
+// Override with GROQ_MODELS (comma-separated, best first).
+const GROQ_MODELS = (process.env.GROQ_MODELS || 'openai/gpt-oss-120b,openai/gpt-oss-20b')
+  .split(',').map(m => m.trim()).filter(Boolean)
+const GROQ_TIMEOUT_MS = Number(process.env.GROQ_TIMEOUT_MS) || 15000
+const groqCooldownUntil = new Map()
+const groqInFlight = new Map()
+// With `mainOnly`, wait up to this long for a rate-limited full-size model to free up, rather than
+// dropping to a smaller model at once.
+const GROQ_MAIN_WAIT_MS = Number(process.env.GROQ_MAIN_WAIT_MS ?? 8000)
+const groqReasoningUnsupported = new Set() // models that rejected reasoning_effort
+
+// "Please try again in 7.66s" / "2m59.56s" / "850ms" → ms
+function parseGroqWaitMs(text) {
+  const m = /try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?/i.exec(text || '')
+  if (!m) return null
+  const ms = (Number(m[1]) || 0) * 3600e3 + (Number(m[2]) || 0) * 60e3 + (Number(m[3]) || 0) * 1000 + (Number(m[4]) || 0)
+  return ms > 0 ? Math.ceil(ms) : null
+}
+
+// With `mainOnly`, a provider gives up once only its smaller models are left, so that the other
+// provider's full-size model is used before any small one (see providerRace.js).
+const onlySmallerModels = (message) => Object.assign(new Error(message), { kind: 'onlySmaller' })
+
+async function callGroq({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, thinking = null, mainOnly = false, maxTokens = 4000, stats = null, signal = null }) {
+  if (!config.groqApiKey) throw new Error('Groq API key not configured. Set GROQ_API_KEY in your .env file.')
+  const messages = []
+  if (systemInstruction && systemInstruction.trim()) messages.push({ role: 'system', content: systemInstruction })
+  messages.push({ role: 'user', content: userPrompt })
+
+  const isLastResort = (m) => Number(GROQ_MODELS.length > 1 && m === GROQ_MODELS[GROQ_MODELS.length - 1])
+  const tried = new Set()
+  const waitUntil = Date.now() + GROQ_MAIN_WAIT_MS
+  let lastError = null
+  for (;;) {
+    if (signal?.aborted) throw new Error('cancelled')
+    const now = Date.now()
+    const model = GROQ_MODELS
+      .filter(m => !tried.has(m) && !((groqCooldownUntil.get(m) || 0) > now))
+      .sort((a, b) => isLastResort(a) - isLastResort(b) || (groqInFlight.get(a) || 0) - (groqInFlight.get(b) || 0))[0]
+    if (!model) break
+    if (mainOnly && isLastResort(model)) {
+      const freeAt = Math.min(...GROQ_MODELS.filter(m => !isLastResort(m)).map(m => groqCooldownUntil.get(m) || 0).filter(t => t > now)) + 100
+      if (freeAt <= waitUntil) {
+        console.log(`[aiClient] Waiting ${((freeAt - now) / 1000).toFixed(1)}s for Groq's full-size model`)
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, freeAt - now)
+          signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+        tried.clear()
+        continue
+      }
+    }
+    if (mainOnly && isLastResort(model)) throw onlySmallerModels(`Groq: ${lastError?.message || 'main model rate-limited'}`)
+    tried.add(model)
+
+    const body = { model, messages, temperature, max_completion_tokens: maxTokens }
+    if (jsonMode) body.response_format = { type: 'json_object' }
+    // Full quality by default; callers ask for 'low' where little deliberation is needed (Agent 4).
+    const reasoning = !groqReasoningUnsupported.has(model)
+    if (reasoning) body.reasoning_effort = isLastResort(model) ? 'low' : thinking || 'medium' // the small one overthinks and runs out of tokens
+
+    const controller = new AbortController()
+    linkSignal(signal, controller)
+    const timeoutId = setTimeout(() => controller.abort(), GROQ_TIMEOUT_MS)
+    const started = Date.now()
+    groqInFlight.set(model, (groqInFlight.get(model) || 0) + 1)
+    try {
+      countRequest(stats)
+      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${config.groqApiKey}` },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      })
+      if (!response.ok) {
+        const text = await response.text().catch(() => '')
+        if (response.status === 401 || response.status === 403) {
+          throw Object.assign(new Error(`Groq API error (${response.status}): invalid or blocked API key`), { fatal: true })
+        }
+        if (response.status === 400 && reasoning && /reasoning/i.test(text)) {
+          groqReasoningUnsupported.add(model)
+          tried.delete(model) // once more without the option
+        } else if (response.status === 429) {
+          groqCooldownUntil.set(model, Date.now() + Math.min(MAX_COOLDOWN_MS, parseGroqWaitMs(text) || DEFAULT_COOLDOWN_MS))
+        } else if (response.status === 404 || /decommissioned|model_not_found/i.test(text)) {
+          groqCooldownUntil.set(model, Date.now() + MAX_COOLDOWN_MS)
+        }
+        // 413 = this prompt is too big for the plan's per-minute tokens on this model. A retired
+        // model must not read as "(404)", which would mark the whole provider as gone.
+        const status = response.status === 404 ? 'model not available' : response.status
+        throw new Error(`Groq API error (${status}) on ${model}: ${text.slice(0, 200)}`)
+      }
+      const data = await response.json()
+      recordUsage(stats, data.usage?.prompt_tokens, data.usage?.completion_tokens)
+      const text = (data.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+      if (!text) throw new Error(`Groq returned an empty response (${model}, finish_reason: ${data.choices?.[0]?.finish_reason})`)
+      console.log(`[aiClient] Groq ${model} answered in ${((Date.now() - started) / 1000).toFixed(1)}s`)
+      return text
+    } catch (err) {
+      if (signal?.aborted) throw new Error('cancelled')
+      if (err.fatal) throw err
+      lastError = err.name === 'AbortError'
+        ? new Error(`Groq API request timed out after ${Math.round(GROQ_TIMEOUT_MS / 1000)}s (${model})`)
+        : err
+      console.warn(`[aiClient] ${lastError.message.slice(0, 200)}`)
+    } finally {
+      clearTimeout(timeoutId)
+      groqInFlight.set(model, groqInFlight.get(model) - 1)
+    }
+  }
+
+  // Every model is rate-limited: report when the first one frees up, in the wording the
+  // orchestrator's retry understands.
+  const waitMs = Math.min(...GROQ_MODELS.map(m => groqCooldownUntil.get(m) || 0).filter(t => t > Date.now())) - Date.now()
+  if (Number.isFinite(waitMs) && (!lastError || /\(429\)/.test(lastError.message))) {
+    throw new Error(waitMs <= RETRYABLE_WAIT_MS
+      ? `Groq API error (429): rate-limited (retry in ~${Math.max(1, Math.ceil(waitMs / 1000))}s)`
+      : `Groq quota exhausted on all models (next retry in ~${Math.ceil(waitMs / 1000)}s)`)
+  }
+  throw lastError || new Error('No Groq model is available')
 }
 
 // --- Latency-aware model order + hedged requests -----------------------------------------------
@@ -207,6 +364,10 @@ const UNKNOWN_LATENCY_MS = 20000       // neutral score for a model we haven't t
 const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 60000
 const HEDGE_AFTER_MS = Number(process.env.GEMINI_HEDGE_AFTER_MS) || 20000
 const MAX_IN_FLIGHT = 2
+// With `liteBackupAfterMs` (a live class is waiting) a slow model gets a second full model as backup at
+// half that time, and a Lite model at that time: Lite models answer in 2–4s even when the full ones
+// are overloaded, but write simpler questions.
+const FAST_MAX_IN_FLIGHT = 3
 // Fallbacks once the full Flash models are out of quota. The offset (larger than any latency
 // penalty) keeps them behind all full models in the try order.
 const LITE_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
@@ -219,12 +380,21 @@ function noteLatency(model, ms) {
   geminiLatencyMs.set(model, prev == null ? ms : Math.round(prev * 0.5 + ms * 0.5))
 }
 
+// A cancelled attempt took at least this long: without noting it, a hanging model would keep its
+// neutral score and be tried first again on every request.
+function noteSlow(model, ms) {
+  geminiLatencyMs.set(model, Math.max(geminiLatencyMs.get(model) ?? UNKNOWN_LATENCY_MS, ms + UNKNOWN_LATENCY_MS))
+}
+
 // Test hook: clear all per-process model state.
 export function _resetGeminiClientState() {
   unavailableGeminiModels.clear()
   geminiCooldownUntil.clear()
   geminiLatencyMs.clear()
   thinkingUnsupported.clear()
+  groqCooldownUntil.clear()
+  groqInFlight.clear()
+  groqReasoningUnsupported.clear()
   for (const k of Object.keys(providerCooldownUntil)) delete providerCooldownUntil[k]
 }
 
@@ -233,7 +403,7 @@ export function _resetGeminiClientState() {
  * @param {string} [thinking] — 'low' asks thinking models to reason less (faster); ignored by
  *                              models that don't support it.
  */
-async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = 'gemini-2.0-flash', temperature = 0.7, jsonMode = false, thinking = null, stats = null }) {
+async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = 'gemini-2.0-flash', temperature = 0.7, jsonMode = false, thinking = null, liteBackupAfterMs = null, mainOnly = false, stats = null, signal = null }) {
   if (!config.googleApiKey) {
     throw new Error('Google API key not configured.')
   }
@@ -285,14 +455,18 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
     }
   }
 
+  // Lite models are quick, so when time is limited but not yet short they are asked to think harder.
+  const lateAt = liteBackupAfterMs ? Date.now() + liteBackupAfterMs - 20 : 0
   const buildBody = (targetModel) => {
+    const thinkHarder = !thinking && LITE_GEMINI_MODELS.includes(targetModel) && Date.now() < lateAt
+    const level = thinking || (thinkHarder ? 'high' : null)
     const body = {
       contents: [{ parts: [{ text: userPrompt }] }],
-      generationConfig: { temperature, maxOutputTokens: 8000 }
+      generationConfig: { temperature, maxOutputTokens: thinkHarder ? 16000 : 8000 }
     }
     if (jsonMode) body.generationConfig.responseMimeType = 'application/json'
-    if (thinking && !thinkingUnsupported.has(targetModel)) {
-      body.generationConfig.thinkingConfig = { thinkingLevel: thinking }
+    if (level && !thinkingUnsupported.has(targetModel)) {
+      body.generationConfig.thinkingConfig = { thinkingLevel: level }
     }
     if (systemInstruction && systemInstruction.trim().length > 0) {
       body.systemInstruction = { parts: [{ text: systemInstruction }] }
@@ -325,7 +499,7 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
           const cd = { until: Date.now() + cooldownMs, kind }
           geminiCooldownUntil.set(t.pair, cd)
           noteCooldown(cd)
-          console.warn(`[geminiClient] ${t.model} ${kind === 'rate' ? 'per-minute rate-limited' : 'out of quota'} for key ${t.key.substring(0, 8)}...; skipping it for ${Math.round(cooldownMs / 1000)}s`)
+          console.warn(`[geminiClient] ${t.model} ${kind === 'rate' ? 'per-minute rate-limited' : 'out of quota'} for key #${apiKeys.indexOf(t.key) + 1}; skipping it for ${Math.round(cooldownMs / 1000)}s`)
           throw fail('quota', `Gemini API error (429): ${errorData.substring(0, 500)}`)
         }
         if (response.status === 400 && body.generationConfig.thinkingConfig && /thinking/i.test(errorData)) {
@@ -348,7 +522,10 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
       return text
     } catch (err) {
       if (err.name === 'AbortError') {
-        if (!timedOut) throw Object.assign(new Error('cancelled'), { kind: 'cancelled' })
+        if (!timedOut) {
+          if (liteBackupAfterMs && Date.now() - started >= liteBackupAfterMs / 2) noteSlow(t.model, Date.now() - started)
+          throw Object.assign(new Error('cancelled'), { kind: 'cancelled' })
+        }
         noteLatency(t.model, GEMINI_TIMEOUT_MS)
         throw Object.assign(new Error(`Gemini API request timed out after ${Math.round(GEMINI_TIMEOUT_MS / 1000)}s`), { kind: 'timeout' })
       }
@@ -383,6 +560,15 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
     let settled = false
     let hedgeTimer = null
     const controllers = new Set()
+    const callStarted = Date.now()
+    // Time until the next backup: half of liteBackupAfterMs, then all of it, then every half again.
+    const nextHedgeMs = () => {
+      if (!liteBackupAfterMs) return HEDGE_AFTER_MS
+      const elapsed = Date.now() - callStarted
+      const half = liteBackupAfterMs / 2
+      return elapsed < half - 20 ? half - elapsed : elapsed < liteBackupAfterMs - 20 ? liteBackupAfterMs - elapsed : half
+    }
+    const maxInFlight = liteBackupAfterMs ? FAST_MAX_IN_FLIGHT : MAX_IN_FLIGHT
 
     const finish = (fn) => {
       if (settled) return
@@ -392,6 +578,19 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
       fn()
     }
 
+    if (signal?.aborted) return finish(() => reject(new Error('cancelled')))
+    signal?.addEventListener('abort', () => finish(() => reject(new Error('cancelled'))), { once: true })
+
+    const armHedge = () => {
+      clearTimeout(hedgeTimer)
+      if (queue.length === 0) return
+      hedgeTimer = setTimeout(() => {
+        if (settled || queue.length === 0) return
+        console.log(`[geminiClient] still waiting after ${((Date.now() - callStarted) / 1000).toFixed(0)}s; starting a backup model`)
+        launchNext()
+      }, nextHedgeMs())
+    }
+
     const launchNext = () => {
       if (settled) return
       clearTimeout(hedgeTimer)
@@ -399,8 +598,17 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
         if (inFlight === 0) finish(() => reject(finalError()))
         return
       }
-      if (inFlight >= MAX_IN_FLIGHT) return
-      const t = queue.shift()
+      if (inFlight >= maxInFlight) return
+      // Time is running short: prefer a Lite model over the next full one.
+      const late = liteBackupAfterMs && Date.now() - callStarted >= liteBackupAfterMs - 20
+      const isLite = (q) => LITE_GEMINI_MODELS.includes(q.model)
+      if (mainOnly && !late && queue.every(isLite)) {
+        if (inFlight === 0) finish(() => reject(onlySmallerModels(`Gemini: only Lite models are available. ${finalError().message}`)))
+        else armHedge()
+        return
+      }
+      const lite = late ? queue.findIndex(isLite) : -1
+      const [t] = queue.splice(Math.max(0, lite), 1)
       inFlight++
       attempted++
       const controller = new AbortController()
@@ -432,15 +640,7 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
           launchNext()
         })
 
-      // Still waiting after HEDGE_AFTER_MS? Start a backup attempt on the next model.
-      if (queue.length > 0) {
-        hedgeTimer = setTimeout(() => {
-          if (!settled && queue.length > 0) {
-            console.log(`[geminiClient] ${t.model} slow (>${Math.round(HEDGE_AFTER_MS / 1000)}s); starting backup on ${queue[0].model}`)
-            launchNext()
-          }
-        }, HEDGE_AFTER_MS)
-      }
+      armHedge() // still waiting by then? start a backup on the next model
     }
 
     launchNext()
@@ -450,13 +650,14 @@ async function callGoogleGeminiDirect({ userPrompt, systemInstruction, model = '
 /**
  * Call Anthropic API
  */
-async function callAnthropic({ userPrompt, systemInstruction, temperature = 0.7, stats = null }) {
+async function callAnthropic({ userPrompt, systemInstruction, temperature = 0.7, stats = null, signal = null }) {
   if (!config.anthropicApiKey) {
     throw new Error('Anthropic API key not configured.')
   }
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), 60_000)
+  linkSignal(signal, controller)
 
   try {
     countRequest(stats)
@@ -489,6 +690,7 @@ async function callAnthropic({ userPrompt, systemInstruction, temperature = 0.7,
   } catch (err) {
     clearTimeout(timeoutId)
     if (err.name === 'AbortError') {
+      if (signal?.aborted) throw new Error('cancelled')
       throw new Error('Anthropic API request timed out after 60s')
     }
     throw err
@@ -502,6 +704,10 @@ async function callAnthropic({ userPrompt, systemInstruction, temperature = 0.7,
  *   temperature — defaults to 0.7 (unchanged); the evaluator uses a low value for consistency
  *   jsonMode    — ask providers that support it (Gemini, OpenAI) for a JSON-only response
  *   thinking    — 'low' asks Gemini thinking models to reason less (faster); others ignore it
+ *   liteBackupAfterMs — Gemini: back up a slow model with a Lite one after this long
+ *   mainOnly    — reject (kind 'onlySmaller') instead of falling back to a smaller model
+ *   maxTokens   — Groq: output limit (it counts towards Groq's tokens-per-minute)
+ *   signal      — AbortSignal; cancels the request(s)
  *   stats       — object that accumulates { requests, inputTokens, outputTokens } for measurement
  */
 export async function callGemini({
@@ -512,31 +718,37 @@ export async function callGemini({
   temperature = 0.7,
   jsonMode = false,
   thinking = null,
+  liteBackupAfterMs = null,
+  mainOnly = false,
+  maxTokens,
+  signal = null,
   stats = null
 }) {
   if (!userPrompt || userPrompt.trim().length === 0) {
     throw new Error('userPrompt is required')
   }
-  const opts = { userPrompt, systemInstruction, temperature, jsonMode, thinking, stats }
+  const opts = { userPrompt, systemInstruction, temperature, jsonMode, thinking, liteBackupAfterMs, mainOnly, maxTokens, signal, stats }
 
   // Explicit provider requested
   if (provider === 'minimax') return callMiniMax(opts)
   if (provider === 'openai') return callOpenAI(opts)
   if (provider === 'anthropic') return callAnthropic(opts)
+  if (provider === 'groq') return callGroq(opts)
   if (provider === 'google') return callGoogleGeminiDirect({ ...opts, model })
 
   // AUTO mode: systematically try providers in order
   const errors = []
   const chain = [
-    ['Google', config.googleApiKey, () => callGoogleGeminiDirect({ ...opts, model })],
-    ['Anthropic', config.anthropicApiKey, () => callAnthropic(opts)],
-    ['MiniMax', config.minimaxApiKey, () => callMiniMax(opts)],
-    ['OpenAI', config.openaiApiKey, () => callOpenAI(opts)]
+    ['google', 'Google', () => callGoogleGeminiDirect({ ...opts, model })],
+    ['groq', 'Groq', () => callGroq(opts)],
+    ['anthropic', 'Anthropic', () => callAnthropic(opts)],
+    ['minimax', 'MiniMax', () => callMiniMax(opts)],
+    ['openai', 'OpenAI', () => callOpenAI(opts)]
   ]
 
-  for (const [name, key, call] of chain) {
-    if (!key) continue
-    const until = providerCooldownUntil[name] || 0
+  for (const [id, name, call] of chain) {
+    if (!config[PROVIDER_KEYS[id]]) continue
+    const until = providerCooldownUntil[id] || 0
     if (until > Date.now()) {
       // Deliberately worded without a status code so it never triggers a rate-limit retry.
       errors.push(`${name}: skipped — unavailable earlier (no credits, invalid key or endpoint gone); retrying in ~${Math.ceil((until - Date.now()) / 60000)} min`)
@@ -546,13 +758,10 @@ export async function callGemini({
       return await call()
     } catch (err) {
       console.warn(`[aiClient] ${name} API failed: ${err.message}`)
-      // A backup provider whose endpoint is gone (404, e.g. the retired Samagama gateway) is as
-      // unusable as one with no credits: skip it for a while instead of calling it every time.
-      const endpointGone = name !== 'Google' && /\(404\)/.test(err.message)
-      if (isAccountError(err.message) || endpointGone) {
-        providerCooldownUntil[name] = Date.now() + PROVIDER_COOLDOWN_MS
-        console.warn(`[aiClient] ${name} is unavailable (${endpointGone ? 'endpoint not found' : 'account error'}); skipping it for ${PROVIDER_COOLDOWN_MS / 60000} min`)
-        errors.push(`${name}: ${endpointGone ? 'endpoint not found' : 'account error (no credits or invalid key)'} — ${err.message.slice(0, 200).replace(/\(\d{3}\)|\b(429|503)\b|UNAVAILABLE|high demand/g, '')}`)
+      if (signal?.aborted) throw err
+      const unavailable = noteProviderFailure(id, err.message)
+      if (unavailable) {
+        errors.push(`${name}: ${unavailable} — ${err.message.slice(0, 200).replace(/\(\d{3}\)|\b(429|503)\b|UNAVAILABLE|high demand/g, '')}`)
       } else {
         errors.push(`${name}: ${err.message}`)
       }
@@ -560,7 +769,7 @@ export async function callGemini({
   }
 
   if (errors.length === 0) {
-    throw new Error('No AI provider API keys configured. Please set GOOGLE_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or MINIMAX_API_KEY in backend/.env')
+    throw new Error('No AI provider API keys configured. Please set GOOGLE_API_KEY, GROQ_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or MINIMAX_API_KEY in backend/.env')
   }
 
   throw new Error(`All available AI providers failed:\n` + errors.join('\n'))

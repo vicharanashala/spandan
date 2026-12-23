@@ -471,7 +471,7 @@ source of truth.
 | `JWT_SECRET` | Secret for signing login tokens (use a strong random value) |
 | `FRONTEND_URL` / `CORS_ORIGINS` | Allowed origins and email/link base URL |
 | `REDIS_URL` | Enables the worker + multi-instance mode (leave empty for single instance) |
-| One of `MINIMAX_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | AI provider for question generation |
+| One of `GOOGLE_API_KEY` / `GROQ_API_KEY` / `MINIMAX_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | AI provider for question generation. Set two (e.g. Google and Groq) to use both at once for speed |
 | `EMAIL_PROVIDER` | Outbound email provider: `brevo` (default), `resend`, `sendgrid`, or `smtp` |
 | `EMAIL_API_KEY` / `MAIL_FROM` | API key for the chosen HTTP provider, and the verified sender address |
 | `SMTP_EMAIL` / `SMTP_PASSWORD` | Gmail credentials — used only when `EMAIL_PROVIDER=smtp` |

@@ -16,6 +16,7 @@ import { FailoverStore } from './middleware/rateLimitStore.js'
 // client queues commands, which would hang an answer submit until Redis returns.
 import { initRedis, isRedisReady } from './config/redis.js'
 import { canJoinRoom } from './services/roomJoinAuthz.js'
+import { sanitizeQuestionForStudents, supersededCloseAt } from './services/pollWindow.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
 import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
@@ -494,44 +495,30 @@ const videoPaused = new Map() // roomCode -> true while the teacher's question p
 // desync-safe "poll is live" signal — a per-student/teacher timer can't be, since each student runs
 // their own answering window. Fire-and-forget.
 async function setLiveQuestion(roomId, questionId) {
+  const launchedAt = new Date()
   try {
     const Room = (await import('./models/Room.js')).default
     const Question = (await import('./models/Question.js')).default
-    const GRACE = Number(process.env.POLL_RESPONSE_GRACE_MS) || 10000
-    // Close the OUTGOING poll (the one leaving the live slot) to new responses, GRACE ms from now.
+    // Close the OUTGOING poll (the one leaving the live slot) to new responses, a short grace from
+    // now (or at its own deadline, if that is earlier — see services/pollWindow.js).
     // The grace covers in-flight/late submits; once it passes, POST /responses refuses that poll, so
     // a bot can no longer back-fill answers to polls that have already moved on. (The last poll of a
-    // session is never superseded, so it stays open until the room ends — see the POST guard.)
-    const room = await Room.findById(roomId).select('currentQuestion')
+    // session is never superseded; the POST guard closes it once its own time is over.)
+    const room = await Room.findById(roomId).select('currentQuestion currentQuestionLaunchedAt')
     const outgoing = room?.currentQuestion
     if (outgoing && String(outgoing) !== String(questionId)) {
-      await Question.updateOne({ _id: outgoing }, { $set: { closeAt: new Date(Date.now() + GRACE) } })
+      const prev = await Question.findById(outgoing).select('timeToAnswer').lean()
+      const closeAt = supersededCloseAt(room.currentQuestionLaunchedAt, prev?.timeToAnswer)
+      await Question.updateOne({ _id: outgoing }, { $set: { closeAt } })
     }
     // The incoming poll is now live — clear any stale closeAt (e.g. if it is being re-launched).
     await Question.updateOne({ _id: questionId }, { $set: { closeAt: null } })
-    await Room.updateOne({ _id: roomId }, { currentQuestion: questionId })
+    await Room.updateOne({ _id: roomId }, { currentQuestion: questionId, currentQuestionLaunchedAt: launchedAt })
     // Refresh the shared room-live cache so POST /responses can check the live poll without a Mongo
     // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
     const { setRoomLive } = await import('./services/roomLiveCache.js')
-    await setRoomLive(roomId, questionId)
+    await setRoomLive(roomId, questionId, launchedAt)
   } catch { /* non-fatal */ }
-}
-
-// Remove answer-revealing fields (which option is correct, and the explanation) from a question
-// before it is broadcast to STUDENTS on launch. Students receive this over the socket, so leaving
-// the answer in it lets them read `isCorrect` straight from the browser's WS frames. Removing it
-// breaks nothing: the teacher renders from its own local copy, scoring is computed server-side from
-// the submitted option index, and the answer is revealed afterwards through the results path. Option
-// order/count are preserved (students submit answers by index).
-function sanitizeQuestionForStudents(q) {
-  if (!q || typeof q !== 'object') return q
-  const { explanation, ...rest } = q
-  if (Array.isArray(rest.options)) {
-    rest.options = rest.options.map(o =>
-      (o && typeof o === 'object') ? (({ isCorrect, ...opt }) => opt)(o) : o
-    )
-  }
-  return rest
 }
 
 // Authenticate at connection time from the handshake token (client already sends auth:{token}),

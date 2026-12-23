@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react'
 import { getAIProviders } from '../services/questionService'
-import { Settings, X } from 'lucide-react'
+import { ChevronDown, Settings, X } from 'lucide-react'
 import { Ico } from './icons'
 
+const MAX_GENERATORS = 2 // question generators that can be used together
 const DIFFICULTY_LEVELS = ['easy', 'medium', 'hard']
 // Segment Time is a free whole-minute input, 1–15 min (was a fixed 1/2/3/5/10/15/20/30 button list).
 const SEGMENT_MIN = 1
@@ -18,11 +19,13 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
   const [localSettings, setLocalSettings] = useState(settings)
   const [providers, setProviders] = useState([])
   const [loadingProviders, setLoadingProviders] = useState(false)
+  const [generatorsOpen, setGeneratorsOpen] = useState(false)
 
   useEffect(() => {
     if (isOpen) {
       // Clamp on open so a room saved under the old list (e.g. 20 or 30 min) shows an in-range value.
       setLocalSettings({ ...settings, segmentTime: clampSegmentTime(settings?.segmentTime) })
+      setGeneratorsOpen(false)
       loadProviders()
     }
   }, [isOpen, settings])
@@ -44,6 +47,31 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
     onSave(localSettings)
     onClose()
   }
+
+  // Question generators: Auto on its own, or up to MAX_GENERATORS chosen ones (used together for speed).
+  // Stored as questionProvider (first) + secondQuestionProvider (second, '' when there is none).
+  const selectedGenerators = [...new Set([localSettings?.questionProvider || 'auto', localSettings?.secondQuestionProvider])].filter(Boolean)
+  const isAuto = selectedGenerators[0] === 'auto'
+  const generatorLimitReached = !isAuto && selectedGenerators.length >= MAX_GENERATORS
+  const toggleGenerator = (id) => {
+    let next
+    if (id === 'auto') next = ['auto']
+    else if (selectedGenerators.includes(id)) next = selectedGenerators.filter(g => g !== id)
+    else next = [...selectedGenerators.filter(g => g !== 'auto'), id].slice(0, MAX_GENERATORS)
+    setLocalSettings(prev => ({ ...prev, questionProvider: next[0] || 'auto', secondQuestionProvider: next[1] || '' }))
+  }
+  const generatorLabel = (id) => {
+    const p = providers.find(x => x.id === id)
+    return p ? `${p.icon} ${p.name}` : id
+  }
+  const hasKey = (id) => providers.some(p => p.id === id && p.enabled)
+  const generatorHint = isAuto
+    ? (hasKey('google') && hasKey('groq') ? 'Auto uses Gemini and Groq together.' : 'Auto uses a generator that is available.')
+    : generatorLimitReached
+      ? 'Both generators share the work and the faster answer is used.'
+      : providers.filter(p => p.enabled && p.id !== 'auto').length > 1
+        ? 'You can select one more generator to get questions faster.'
+        : 'Only one generator has an API key, so questions are generated with that one.'
 
   if (!isOpen) return null
 
@@ -254,42 +282,72 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
 
         {/* Question Generator Model */}
         <div style={{ marginBottom: '20px' }}>
-          <label style={{
-            display: 'block',
+          <div id="question-generator-label" style={{
             marginBottom: '8px',
             fontSize: '14px',
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Question Generator
-          </label>
-          <select
-            value={localSettings.questionProvider || 'auto'}
-            onChange={(e) => setLocalSettings(prev => ({ ...prev, questionProvider: e.target.value }))}
+            Question Generator (select up to {MAX_GENERATORS})
+          </div>
+          <button
+            type="button"
+            id="question-generator"
+            aria-labelledby="question-generator-label question-generator"
+            aria-expanded={generatorsOpen}
+            onClick={() => setGeneratorsOpen(o => !o)}
             style={{
               width: '100%',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '8px',
               padding: '10px 12px',
               borderRadius: '8px',
               border: '1px solid var(--border-color)',
               background: 'var(--bg-primary)',
               color: 'var(--text-primary)',
               fontSize: '14px',
+              textAlign: 'left',
               cursor: 'pointer'
             }}
           >
-            {loadingProviders ? (
-              <option value="">Loading providers...</option>
-            ) : (
-              providers.map(p => (
-                <option key={p.id} value={p.id} disabled={!p.enabled}>
-                  {p.icon} {p.name} {!p.enabled && '(No API Key)'}
-                </option>
-              ))
-            )}
-          </select>
-          {localSettings.multiAgentEnabled && (
-            <div style={{ marginTop: '4px', fontSize: '12px', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-              ℹ️ Multi-Agent mode uses Gemini for all agents — provider above is ignored
+            <span>{loadingProviders ? 'Loading providers...' : selectedGenerators.map(generatorLabel).join('  +  ')}</span>
+            <ChevronDown size={16} aria-hidden="true" style={{ flexShrink: 0, transform: generatorsOpen ? 'rotate(180deg)' : 'none' }} />
+          </button>
+          {generatorsOpen && !loadingProviders && (
+            <div role="group" aria-labelledby="question-generator-label" style={{
+              marginTop: '4px',
+              padding: '4px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-color)',
+              background: 'var(--bg-primary)'
+            }}>
+              {providers.map(p => {
+                const checked = selectedGenerators.includes(p.id)
+                // A chosen generator can always be unticked, even if its key was removed since.
+                const disabled = !checked && (!p.enabled || (generatorLimitReached && p.id !== 'auto'))
+                return (
+                  <label key={p.id} style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '8px',
+                    fontSize: '14px',
+                    color: 'var(--text-primary)',
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    opacity: disabled ? 0.5 : 1
+                  }}>
+                    <input type="checkbox" checked={checked} disabled={disabled} onChange={() => toggleGenerator(p.id)} />
+                    <span>{p.icon} {p.name}{!p.enabled && ' (No API Key)'}</span>
+                  </label>
+                )
+              })}
+            </div>
+          )}
+          {!loadingProviders && (
+            <div style={{ marginTop: '4px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              {generatorHint}
             </div>
           )}
         </div>

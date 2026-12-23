@@ -93,7 +93,7 @@ export const HELP_SECTIONS = [
       'Question Type Mix — the percentage split across MCQ (one correct answer), True/False, and MSQ (multiple correct answers); applied when generating 4+ questions. The three must add up to 100% (default: 100% True/False).',
       'Time to Answer (TTA) — seconds students get per poll (0 to 300; default 30).',
       'Points per Question — maximum points for a correct answer (1 to 500; default 100). Faster correct answers earn more.',
-      'Question Generator — the AI engine used to write questions (a default is preselected).',
+      'Question Generator — the AI engine used to write questions (a default is preselected). Select two to use both at once and get questions faster.',
       'Anonymous Leaderboard — hide student names on the public board. With it on, Anonymity Percentage (default 20) sets the share of lowest scorers whose real names YOU still see; "Reveal bottom to students" shows that same slice by name to students too.',
       'Click Save Settings. These defaults apply to auto-generated, pasted-text and manually created questions alike. You can reopen Settings any time; changes apply to questions generated after that.',
     ],

@@ -6,6 +6,11 @@
  * in ONE call and recommends one question per slot based on quality — never on agent level
  * (see services/questionEvaluator.js).
  *
+ * With two AI providers (chosen in the room settings, or Auto with both keys set) the agents are
+ * split between them and whichever provider answers first is used (agents/providerRace.js).
+ *
+ * A live class is waiting, so parallel runs have a time budget: see GENERATION_BUDGET_MS.
+ *
  * Generators run concurrently by default. Set MULTI_AGENT_CONCURRENCY=1 to restore the previous
  * sequential behaviour (with inter-agent delays) if a provider key's request-per-minute limit is
  * hit. Each agent keeps its own rate-limit retry with backoff + jitter.
@@ -18,7 +23,7 @@
  *             → return { agentResults, evaluatorResults, timings, apiStats }
  */
 
-import { callGemini } from '../agents/geminiClient.js'
+import { callProviders, resolveProviders, fastestProvider } from '../agents/providerRace.js'
 import agent60 from '../agents/agent60.js'
 import agent75 from '../agents/agent75.js'
 import agent90 from '../agents/agent90.js'
@@ -75,7 +80,46 @@ const agentMeta = (agentConfig) => ({
 const isRateLimitError = (msg) =>
   !!msg && (msg.includes('503') || msg.includes('429') || msg.includes('high demand') || msg.includes('UNAVAILABLE'))
 
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+// Resolves after ms, or at once when the signal aborts.
+const sleep = (ms, signal = null) => new Promise(resolve => {
+  if (signal?.aborted) return resolve()
+  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
+  const timer = setTimeout(done, ms)
+  signal?.addEventListener('abort', done, { once: true })
+})
+
+// --- Time budget (parallel mode) ---
+// Stop waiting for slow agents after GENERATION_BUDGET_MS as soon as at least one agent has
+// questions; Agent 4 then has until TOTAL_BUDGET_MS (but always EVALUATOR_MIN_MS). Extra rounds
+// (regenerating a bad answer or a rejected slot) only start if they can still finish in time.
+const GENERATION_BUDGET_MS = Number(process.env.MULTI_AGENT_GENERATION_BUDGET_MS) || 19000
+const TOTAL_BUDGET_MS = Number(process.env.MULTI_AGENT_TOTAL_BUDGET_MS) || 25000
+const EVALUATOR_MIN_MS = 6000
+// Finished sooner than this? Use the spare time for a second set of questions and keep the better ones.
+// 0 turns it off (it roughly doubles the AI requests of a quick run).
+const minQualityMs = () => Number(process.env.MULTI_AGENT_MIN_QUALITY_MS ?? 10000)
+// When Gemini is slow, another full model is tried at half this time; a Lite model (simpler
+// questions) only as a last resort after all of it.
+const GENERATOR_LITE_BACKUP_MS = 14000
+const EVALUATOR_LITE_BACKUP_MS = 4000
+// Agent 4 is last, so it asks the second provider sooner than the generators do.
+const EVALUATOR_HEDGE_MS = 2000
+
+const timeUpError = () => new Error('Stopped waiting: this agent was too slow for the time limit')
+
+// Settle as soon as the signal aborts, even if the call itself ignores the signal.
+function untilAborted(signal, promise) {
+  if (!signal) return promise
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(timeUpError())
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
+// Output limit for N questions. Groq counts it towards its tokens-per-minute, so keep it tight.
+const maxTokensFor = (numQuestions) => 2000 + 200 * numQuestions // includes the model's reasoning
 
 // Rule 9 checks on one agent's output: missing questions, broken structure (option count, number
 // of correct answers, duplicate/placeholder options) and a type other than the one requested.
@@ -102,7 +146,7 @@ function findProblems(questions, questionTypes) {
  * @returns {Promise<Object>}  — { agentId, questions: [...], error: null } or { agentId, questions: [], error: '...' }
  */
 async function runSingleAgent(agentConfig, transcript, cfg) {
-  const { difficulty = 'medium', questionTypes, provider = 'auto', batchId, stats, callModel, previousQuestions = [], answerPositions = null } = cfg
+  const { difficulty = 'medium', questionTypes, provider = 'auto', batchId, stats, callModel, previousQuestions = [], answerPositions = null, providers, first, signal = null, deadline = Infinity, onUsable = () => {} } = cfg
   const startTime = Date.now()
 
   try {
@@ -114,12 +158,18 @@ async function runSingleAgent(agentConfig, transcript, cfg) {
     // One model call → parsed questions, capped to the configured count (an over-producing model
     // can never add extra slots), plus the rule-9 problems found in them.
     const generateOnce = async (prompt) => {
-      const responseText = await callModel({
+      const responseText = await untilAborted(signal, callModel({
         userPrompt: prompt,
         systemInstruction: agentConfig.systemInstruction,
         provider,
+        providers,
+        first,
+        // No `thinking` limit here: question quality matters more than a few seconds.
+        liteBackupAfterMs: deadline === Infinity ? null : GENERATOR_LITE_BACKUP_MS,
+        maxTokens: maxTokensFor(questionTypes.length),
+        signal,
         stats
-      })
+      }))
       console.log(`[multi-agent] ${agentConfig.agentId} returned ${responseText?.length || 0} chars in ${((Date.now() - startTime) / 1000).toFixed(1)}s`)
       const parsed = parseQuestions(responseText, questionTypes)
       const capped = parsed.slice(0, questionTypes.length)
@@ -130,10 +180,15 @@ async function runSingleAgent(agentConfig, transcript, cfg) {
     }
 
     let { questions, problems } = await generateOnce(userPrompt)
+    if (questions.length > 0) onUsable()
 
     // Rule 9: if any question fails the checks (or some are missing), regenerate ONCE, telling the
     // model what was wrong, and keep whichever attempt is better. A failed retry keeps the first.
-    if (problems.length > 0) {
+    // Skipped when another round of the same length would not fit in the time budget.
+    const roundMs = Date.now() - startTime
+    if (problems.length > 0 && questions.length > 0 && Date.now() + roundMs > deadline) {
+      console.warn(`[multi-agent] ${agentConfig.agentId} output failed checks (${problems.join('; ')}); no time left to regenerate`)
+    } else if (problems.length > 0) {
       console.warn(`[multi-agent] ${agentConfig.agentId} output failed checks (${problems.join('; ')}); regenerating once`)
       try {
         const retry = await generateOnce(`${userPrompt}\n\nYOUR PREVIOUS ANSWER FAILED THESE CHECKS — fix them and return the FULL set again:\n${problems.map(p => `- ${p}`).join('\n')}`)
@@ -204,9 +259,10 @@ const isTimeoutError = (msg) => /timed out/i.test(msg || '')
 const TIMEOUT_RETRY_DEADLINE_MS = Number(process.env.MULTI_AGENT_TIMEOUT_RETRY_DEADLINE_MS) || 150000
 
 async function runAgentWithRetry(agentConfig, transcript, cfg) {
+  const { signal = null } = cfg
   const startedAt = Date.now()
   let result = await runSingleAgent(agentConfig, transcript, cfg)
-  if (!isRateLimitError(result.error) && isTimeoutError(result.error)) {
+  if (!signal?.aborted && !isRateLimitError(result.error) && isTimeoutError(result.error)) {
     if (Date.now() - startedAt < TIMEOUT_RETRY_DEADLINE_MS) {
       console.log(`[multi-agent] ${agentConfig.agentId} timed out, retrying once...`)
       result = await runSingleAgent(agentConfig, transcript, cfg)
@@ -215,7 +271,7 @@ async function runAgentWithRetry(agentConfig, transcript, cfg) {
     }
   }
   let waited = 0
-  for (let retry = 0; retry < RETRY_DELAYS.length && isRateLimitError(result.error); retry++) {
+  for (let retry = 0; retry < RETRY_DELAYS.length && !signal?.aborted && isRateLimitError(result.error); retry++) {
     const schedule = isBusyError(result.error) ? BUSY_RETRY_DELAYS : RETRY_DELAYS
     const delay = retryDelayFor(result.error, schedule[retry])
     if (waited + delay > MAX_RETRY_WAIT_MS) {
@@ -223,7 +279,8 @@ async function runAgentWithRetry(agentConfig, transcript, cfg) {
       break
     }
     console.log(`[multi-agent] ${agentConfig.agentId} hit rate limit, retry ${retry + 1}/${RETRY_DELAYS.length} in ${delay}ms...`)
-    await sleep(delay)
+    await sleep(delay, signal)
+    if (signal?.aborted) return { ...result, error: timeUpError().message }
     waited += delay
     result = await runSingleAgent(agentConfig, transcript, cfg)
   }
@@ -294,7 +351,8 @@ const MAX_WORDS = 7500
  *   @param {Object}   [cfg.questionTypeMix]   — { MCQ, TF, MSQ } percentages
  *   @param {string[]} [cfg.agents]            — Which agents to run: ['agent_1','agent_2','agent_3']
  *   @param {string}   [cfg.provider='auto']
- * @param {Object} [deps] — { callModel } injectable AI call (tests); defaults to callGemini
+ *   @param {string}   [cfg.secondProvider]    — optional second provider to use in parallel
+ * @param {Object} [deps] — { callModel, budgets } injectable AI call and time limits (tests)
  * @returns {Promise<Object>} — { success, batchId, agentResults, evaluatorResults, errors, totalElapsed, ... }
  */
 export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {}) {
@@ -304,9 +362,11 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     questionTypeMix = null,
     agents: requestedAgents = ['agent_1', 'agent_2', 'agent_3'],
     provider = 'auto',
+    secondProvider = null,
     previousQuestions = [] // question texts already asked in this room (rule 7: no repetition)
   } = cfg
-  const callModel = deps.callModel || callGemini
+  const callModel = deps.callModel || callProviders
+  const providers = resolveProviders(provider, secondProvider)
 
   if (!transcript || transcript.trim().length === 0) {
     throw new Error('Transcript is required')
@@ -334,7 +394,7 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
   const envConcurrency = parseInt(process.env.MULTI_AGENT_CONCURRENCY, 10)
   const concurrency = Math.max(1, Math.min(validAgents.length, Number.isFinite(envConcurrency) ? envConcurrency : 3))
 
-  console.log(`[multi-agent] Starting generation with ${validAgents.length} agent(s): ${validAgents.join(', ')} (provider=${provider}, concurrency=${concurrency})`)
+  console.log(`[multi-agent] Starting generation with ${validAgents.length} agent(s): ${validAgents.join(', ')} (providers=${providers.join('+') || 'none'}, concurrency=${concurrency})`)
   console.log(`[multi-agent] Config: ${numQuestions} question(s) per agent, difficulty=${difficulty}, types=${questionTypes.join(',')}, words=${wordCount}`)
 
   const startTime = Date.now()
@@ -347,7 +407,11 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
 
   // One correct-answer position per MCQ slot, shared by every agent (rule 5).
   const answerPositions = planAnswerPositions(questionTypes)
-  const runCfg = { difficulty, questionTypes, provider, batchId, stats, callModel, previousQuestions, answerPositions }
+  // Sequential mode exists to go easy on rate limits, so it is not held to the live-class budget.
+  const budgets = concurrency === 1
+    ? { generation: Infinity, total: Infinity, evaluatorMin: EVALUATOR_MIN_MS, quality: 0 }
+    : { generation: GENERATION_BUDGET_MS, total: TOTAL_BUDGET_MS, evaluatorMin: EVALUATOR_MIN_MS, quality: minQualityMs(), ...deps.budgets }
+  const runCfg = { difficulty, questionTypes, provider, providers, batchId, stats, callModel, previousQuestions, answerPositions }
 
   // Sequential mode keeps the inter-agent buffer to avoid consecutive-request TPM spikes.
   const INTER_AGENT_DELAY_MS = wordCount > 3000 ? 3000 : wordCount > 1000 ? 2000 : 1000
@@ -355,7 +419,20 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
   const STAGGER_MS = 250
 
   // Run every agent (in parallel by default) with the given config; results in requested order.
-  const runAllAgents = async (cfgForRun) => {
+  // At `deadline` the agents still running are stopped, provided some agent already has questions;
+  // if none has, the run continues until the first one does.
+  const runAllAgents = async (cfgForRun, deadline, stopRegardless = false) => {
+    const controller = new AbortController()
+    let usable = false
+    let late = false
+    const timer = deadline === Infinity ? null : setTimeout(() => {
+      late = true
+      if (usable || stopRegardless) controller.abort()
+    }, Math.max(0, deadline - Date.now()))
+    const onUsable = () => {
+      usable = true
+      if (late) controller.abort()
+    }
     const results = new Array(validAgents.length)
     let next = 0
     const worker = async () => {
@@ -365,23 +442,31 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
           console.log(`[multi-agent] Waiting ${INTER_AGENT_DELAY_MS}ms before next agent...`)
           await sleep(INTER_AGENT_DELAY_MS)
         } else if (concurrency > 1 && i > 0) {
-          await sleep(STAGGER_MS * i)
+          await sleep(STAGGER_MS * i, controller.signal)
         }
-        results[i] = await runAgentWithRetry(AGENTS[validAgents[i]], trimmedTranscript, cfgForRun)
+        results[i] = await runAgentWithRetry(AGENTS[validAgents[i]], trimmedTranscript, {
+          ...cfgForRun,
+          first: providers[i % providers.length], // split the agents between the providers
+          signal: controller.signal,
+          deadline,
+          onUsable
+        })
       }
     }
     await Promise.all(Array.from({ length: concurrency }, worker))
+    clearTimeout(timer)
     return results
   }
 
-  const results = await runAllAgents(runCfg)
+  const results = await runAllAgents(runCfg, startTime + budgets.generation)
 
   // Insert in the requested order so the response shape is stable regardless of finish order.
   validAgents.forEach((agentId, i) => {
     agentResults[agentId] = results[i]
     if (results[i].error) errors.push({ agentId, error: results[i].error })
   })
-  const generationElapsed = ((Date.now() - startTime) / 1000).toFixed(1)
+  const firstGenerationMs = Date.now() - startTime
+  const generationElapsed = (firstGenerationMs / 1000).toFixed(1)
 
   // --- 4th Agent: Evaluator ---
   // Run evaluation only when at least one generator succeeded and produced questions.
@@ -397,7 +482,7 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
       await sleep(evalDelayMs)
     }
 
-    const evaluate = (resultsToJudge, typesToJudge, earlierQuestions) => evaluateCandidates({
+    const evaluate = (resultsToJudge, typesToJudge, earlierQuestions, minMs = budgets.evaluatorMin) => evaluateCandidates({
       agentResults: resultsToJudge,
       questionTypes: typesToJudge,
       transcript: trimmedTranscript,
@@ -406,27 +491,37 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
       // One retry on a transient rate-limit / high-demand error, so a momentary 503 doesn't
       // leave the teacher without recommendations.
       callModel: async (userPrompt) => {
-        const call = () => callModel({
+        const budgetMs = Math.max(minMs, startTime + budgets.total - Date.now())
+        const signal = budgetMs === Infinity ? null : AbortSignal.timeout(budgetMs)
+        const candidateCount = Object.values(resultsToJudge).reduce((n, r) => n + r.questions.length, 0)
+        const call = () => untilAborted(signal, callModel({
           userPrompt,
           systemInstruction: agentEvaluator.systemInstruction,
           provider,
+          providers,
+          first: fastestProvider(providers),
+          hedgeAfterMs: EVALUATOR_HEDGE_MS,
+          liteBackupAfterMs: signal ? EVALUATOR_LITE_BACKUP_MS : null,
+          maxTokens: 800 + 250 * candidateCount,
+          signal,
           temperature: 0.2,
           jsonMode: true,
           thinking: 'low', // scoring needs little deliberation; keeps Agent 4 fast
           stats
-        })
+        }))
         // Up to 2 quick retries for a 503 spike; 1 retry (honouring the provider's wait) for a 429.
         for (let attempt = 0; ; attempt++) {
           try {
             return await call()
           } catch (err) {
+            if (signal?.aborted) throw new Error('Agent 4 ran out of time')
             const busy = isBusyError(err.message)
             if (!isRateLimitError(err.message) || attempt >= (busy ? 2 : 1)) throw err
             const delay = busy
               ? BUSY_RETRY_DELAYS[attempt] + Math.floor(Math.random() * 500)
               : Math.min(retryDelayFor(err.message, EVALUATOR_RETRY_MS), MAX_RETRY_WAIT_MS)
             console.log(`[multi-agent] Evaluator ${busy ? 'got 503 (busy)' : 'hit rate limit'}, retry ${attempt + 1} in ${delay}ms...`)
-            await sleep(delay)
+            await sleep(delay, signal)
           }
         }
       }
@@ -435,6 +530,7 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     const { results: evalResults, meta } = await evaluate(agentResults, questionTypes, previousQuestions)
     evaluatorResults = evalResults
     evaluatorMeta = meta
+    const evaluatorMs = Number(meta.elapsed) * 1000
     if (meta.error) console.warn(`[multi-agent] Evaluator unavailable: ${meta.error}`)
     console.log(`[multi-agent] Evaluator returned ${evaluatorResults.length} slot result(s) in ${meta.elapsed}s ` +
       `on ${meta.contextWords} words${meta.excerpted ? ' (relevant excerpts)' : ''} ` +
@@ -450,7 +546,10 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
         .map(r => agentResults[r.recommendedAgentId]?.questions?.[r.questionIndex]?.question)
         .filter(Boolean)
       const rejectedTexts = slots.flatMap(i => validAgents.map(a => agentResults[a]?.questions?.[i]?.question)).filter(Boolean)
-      console.log(`[multi-agent] No candidate met the quality bar for slot(s) ${slots.map(i => i + 1).join(', ')}; regenerating once`)
+      // A single slot's new question replaces the old one, so it may cover the same idea.
+      const mustNotRepeat = slots.length === 1
+        ? approvedTexts.filter(t => !validAgents.some(a => agentResults[a]?.questions?.[slots[0]]?.question === t))
+        : approvedTexts
 
       const sub = await runAllAgents({
         ...runCfg,
@@ -459,12 +558,12 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
         batchId: `${batchId}_r`,
         // Avoid repeating approved questions AND the rejected ones.
         previousQuestions: [...previousQuestions, ...approvedTexts, ...rejectedTexts]
-      })
+      }, startTime + budgets.total - evaluatorMs, true)
       const subResults = Object.fromEntries(validAgents.map((id, k) => [id, sub[k]]))
       const done = (recovered) => ({ slots: slots.map(i => i + 1), recovered, elapsed: ((Date.now() - t0) / 1000).toFixed(1) })
       if (!Object.values(subResults).some(r => r.questions.length > 0)) return done(0)
 
-      const { results: subEval } = await evaluate(subResults, slotTypes, [...previousQuestions, ...approvedTexts])
+      const { results: subEval } = await evaluate(subResults, slotTypes, [...previousQuestions, ...mustNotRepeat], 0)
       let recovered = 0
       // recommended > best-usable fallback for review > nothing usable
       const rank = (r) => r?.status === 'recommended' ? 3 : r?.status === 'needs_review' ? 2 : r?.status === 'no_good_candidate' ? 1 : 0
@@ -473,9 +572,9 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
         const slot = slots[e.questionIndex]
         const old = evaluatorResults.find(r => r.questionIndex === slot)
         // Keep the original candidates unless the regenerated ones are better.
-        const better = rank(e) > rank(old) || (rank(e) === 2 && rank(old) === 2 && (e.score ?? -1) > (old.score ?? -1))
+        const better = rank(e) > rank(old) || (rank(e) >= 2 && rank(e) === rank(old) && (e.score ?? -1) > (old.score ?? -1))
         if (!better) {
-          if (old) {
+          if (old && old.status !== 'recommended') {
             old.regenerated = true
             if (old.status === 'no_good_candidate') old.reasoning = 'Every candidate was rejected again after regenerating once (weak, inaccurate, repetitive or ambiguous). Edit a question or regenerate.'
           }
@@ -491,13 +590,16 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
           regenerated: true,
           reasoning: e.status === 'no_good_candidate'
             ? 'Every candidate was rejected again after regenerating once (weak, inaccurate, repetitive or ambiguous). Edit a question or regenerate.'
-            : `Regenerated because no first candidate met the quality bar. ${e.reasoning}`
+            : rank(old) === 3
+              ? `Chosen over the first set because it scored higher. ${e.reasoning}`
+              : `Regenerated because no first candidate met the quality bar. ${e.reasoning}`
         }
         if (e.status === 'recommended') recovered++
+        console.log(`[multi-agent] Slot ${slot + 1}: second set is better (score ${old?.score ?? 'none'} → ${e.score})`)
         const pos = evaluatorResults.findIndex(r => r.questionIndex === slot)
         if (pos >= 0) evaluatorResults[pos] = merged
       }
-      console.log(`[multi-agent] Regeneration: ${recovered}/${slots.length} slot(s) now approved in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
+      console.log(`[multi-agent] Regeneration: ${recovered}/${slots.length} slot(s) improved in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
       return done(recovered)
     }
 
@@ -506,8 +608,20 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     // rejected ones) and Agent 4 judges them again. Skipped when time is short.
     // A slot offered only as a "best usable, needs review" fallback is regenerated too.
     const failedSlots = evaluatorResults.filter(r => r.status === 'no_good_candidate' || r.fallback).map(r => r.questionIndex)
-    if (failedSlots.length > 0 && REGENERATE_REJECTED_SLOTS && Date.now() - startTime < REGENERATE_DEADLINE_MS) {
-      regeneration = await regenerateSlots(failedSlots)
+    // It costs about as long as the first round, so it only starts if that still fits.
+    const roundMs = firstGenerationMs + evaluatorMs
+    const fits = Date.now() + roundMs <= startTime + budgets.total
+    // A quick run redoes every slot, not only the rejected ones, and keeps the better question.
+    const spareTime = Date.now() - startTime < budgets.quality
+    const slotsToRedo = spareTime ? evaluatorResults.map(r => r.questionIndex) : failedSlots
+    if (failedSlots.length > 0 && REGENERATE_REJECTED_SLOTS && !fits) {
+      console.log(`[multi-agent] Not regenerating ${failedSlots.length} rejected slot(s): another ~${(roundMs / 1000).toFixed(0)}s would exceed the time budget`)
+    } else if (failedSlots.length > 0 && REGENERATE_REJECTED_SLOTS && Date.now() - startTime < REGENERATE_DEADLINE_MS) {
+      console.log(`[multi-agent] No candidate met the quality bar for slot(s) ${failedSlots.map(i => i + 1).join(', ')}; regenerating once`)
+      regeneration = await regenerateSlots(slotsToRedo)
+    } else if (spareTime && fits && !evaluatorMeta.error) {
+      console.log(`[multi-agent] Done in ${((Date.now() - startTime) / 1000).toFixed(1)}s; using the spare time for a second set of questions`)
+      regeneration = await regenerateSlots(slotsToRedo)
     }
   } else {
     console.warn('[multi-agent] Skipping evaluator — all generator agents failed.')
@@ -532,6 +646,7 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     regeneration, // null, or { slots, recovered, elapsed } when rejected slots were regenerated
     errors,
     totalElapsed,
+    providers,
     timings: {
       generation: generationElapsed,
       evaluator: evaluatorMeta.elapsed,

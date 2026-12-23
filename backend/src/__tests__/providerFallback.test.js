@@ -23,6 +23,7 @@ beforeAll(async () => {
   process.env.MINIMAX_API_KEY = 'sk_live_TESTKEY'
   process.env.OPENAI_API_KEY = ''
   process.env.ANTHROPIC_API_KEY = ''
+  process.env.GROQ_API_KEY = ''
   ;({ generateQuestions } = await import('../services/questionService.js'))
   ;({ _resetGeminiClientState: resetState } = await import('../agents/geminiClient.js'))
 })
