@@ -664,6 +664,12 @@ io.on('connection', (socket) => {
       const room = await Room.findByCode(roomCode)
       const decision = canJoinRoom({ role, userId, room })
       if (!decision.ok) {
+        // A student coming back to a room that ended while they were offline (their reconnect re-joins
+        // automatically) missed the one-time 'room:ended'. Send it to this socket now, so their page moves
+        // to the results like everyone else's. Only for students who were in the room.
+        if (role === 'student' && room?.endedAt && await RoomMember.exists({ roomId: room._id, studentId: userId })) {
+          socket.emit('room:ended', { roomId: room._id, endedAt: room.endedAt })
+        }
         socket.emit('room:error', { error: decision.error })
         return
       }
