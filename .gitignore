@@ -30,3 +30,6 @@ coverage/
 *.tgz
 .cache/
 # Research plans (local only - stored at /home/spandan/RESEARCH_PLAN.md)
+
+# Browser transcription runtime + model (scripts/fetch-browser-whisper.sh), served at /spandan/models/
+/models/

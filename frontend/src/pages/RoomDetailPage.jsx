@@ -23,7 +23,9 @@ import { saveTranscript, getTranscripts } from '../services/transcriptService'
 import { lastSegmentInData, segmentToStart } from '../lib/segments'
 import { installUnlockOnInteraction, setSoundEnabled } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
-import { transcribeAudioWithRetry, getTranscriptionStatus, convertWebMToWav } from '../services/serverTranscriptionService'
+import { transcribeAudioWithRetry, getTranscriptionStatus, decodeToPcm16k, pcmToWavBlob } from '../services/serverTranscriptionService'
+import { startBrowserTranscriber, stopBrowserTranscriber, transcribeWindow } from '../services/browserTranscriber'
+import TranscriptionEngineNote from '../components/TranscriptionEngineNote'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
 import { startMeetingCapture } from '../lib/meetingAudio'
 import { showAlert } from '../lib/appDialog'
@@ -153,6 +155,10 @@ function RoomDetailPage() {
   const [generatedQuestions, setGeneratedQuestions] = useState([])
   // Segment pause/resume state
   const [isSegmentPaused, setIsSegmentPaused] = useState(false)
+  // Normal mode, Review flow: the teacher pressed Stop mid-segment. The transcript and the timer are
+  // kept and the microphone continues the same segment (Stop = pause, user decision 2026-12-24).
+  const [micPaused, setMicPaused] = useState(false)
+  const resumeSecondsRef = useRef(null)
   const [segmentTimerValue, setSegmentTimerValue] = useState(0) // frozen value when paused
   // Pending review state - when timer hits zero and questions auto-generated
   const [isPendingReview, setIsPendingReview] = useState(false)
@@ -321,7 +327,9 @@ function RoomDetailPage() {
     console.log('[EFFECT] Timer effect running, isRecording:', isRecording, 'segmentTime:', roomSettings.segmentTime)
     // Only start timer if recording AND not pending review (popup shown)
     if (isRecording && roomSettings.segmentTime > 0 && !isPendingReview) {
-      startSegmentTimer()
+      const resumeFrom = resumeSecondsRef.current
+      resumeSecondsRef.current = null
+      startSegmentTimer(resumeFrom)
     } else {
       if (segmentTimerRef.current) {
         clearInterval(segmentTimerRef.current)
@@ -347,16 +355,24 @@ function RoomDetailPage() {
   const checkServerTranscription = async () => {
     try {
       const status = await getTranscriptionStatus()
+      // Plain "Ready": the line below it says where the speech is transcribed (this device or server)
       if (status.status === 'ready') {
-        setModelStatus('Server Ready')
+        setModelStatus('Ready')
       } else {
-        setModelStatus('Server Loading...')
+        setModelStatus('Getting ready...')
       }
     } catch (error) {
       console.error('Failed to check transcription status:', error)
       setModelStatus('Server Error')
     }
   }
+
+  // On-device transcription: load the model while a live room's console is open (server until it is ready)
+  useEffect(() => {
+    if (!room?._id || room.endedAt) return
+    startBrowserTranscriber()
+    return () => stopBrowserTranscriber()
+  }, [room?._id, room?.endedAt])
 
   const startSegmentTimer = (startFromSeconds = null) => {
     console.log('[TIMER] startSegmentTimer called, segmentTime:', roomSettings.segmentTime, 'startFrom:', startFromSeconds)
@@ -756,16 +772,10 @@ function RoomDetailPage() {
     }
 
     try {
-      // Convert to WAV for Whisper
-      const wavBlob = await convertWebMToWav(audioBlob)
-
-      if (!wavBlob) {
-        console.log(`[TRANSCRIPTION] Sequence ${sequence} conversion failed, skipping`)
-        addToTranscriptionQueue(sequence, '')
-        return
-      }
-
-      const result = await transcribeAudioWithRetry(wavBlob)
+      // 16 kHz mono for Whisper: on this device when it can keep up, else the server (browserTranscriber)
+      const pcm = await decodeToPcm16k(audioBlob)
+      const wavBlob = pcmToWavBlob(pcm)
+      const result = await transcribeWindow(pcm, () => transcribeAudioWithRetry(wavBlob))
       addToTranscriptionQueue(sequence, result.text || '')
     } catch (error) {
       console.error(`[TRANSCRIPTION] Dropped sequence ${sequence} after retry:`, error.message)
@@ -829,8 +839,10 @@ function RoomDetailPage() {
   // be at the server when the final one is sent.
   const waitForPendingTranscriptions = () => Promise.all([...pendingWindowsRef.current])
   
-  const startRecording = async ({ resetSegment = true } = {}) => {
+  // resume: continue the paused segment (keep its transcript; the timer goes on from where it stopped)
+  const startRecording = async ({ resetSegment = true, resume = false } = {}) => {
     if (recordingActiveRef.current) return
+    setMicPaused(false)
 
     // Video / meeting mode: the tab-audio stream was acquired once by beginVideoSession /
     // beginMeetingSession and persists across segments (getDisplayMedia can't be re-prompted
@@ -876,13 +888,15 @@ function RoomDetailPage() {
       audioChunksRef.current = []
       selectedMimeTypeRef.current = selectedMimeType
 
-      // Initialize segment
-      setTranscript('')
-      finalTranscriptRef.current = ''
-      accumulatedTranscriptRef.current = ''
-      setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: resetSegment }))
-      setSegmentTranscript('')
-      segmentTranscriptRef.current = ''
+      // Initialize segment (unless continuing a paused one)
+      if (!resume) {
+        setTranscript('')
+        finalTranscriptRef.current = ''
+        accumulatedTranscriptRef.current = ''
+        setCurrentSegment(prev => segmentToStart({ prev, lastUsed: lastSegmentRef.current, fresh: resetSegment }))
+        setSegmentTranscript('')
+        segmentTranscriptRef.current = ''
+      }
 
       // Reset transcription queue
       transcriptionQueueRef.current = []
@@ -941,7 +955,16 @@ function RoomDetailPage() {
   const toggleRecording = async () => {
     if (isRecording) {
       await stopRecording()
-      sendPartialBankSegment()
+      if (bankFlowRef.current) {
+        sendPartialBankSegment()
+      } else {
+        // Review flow: Stop = pause. Nothing is lost; the segment still ends when its timer runs out.
+        setMicPaused(true)
+        setModelStatus('Paused. Press the microphone to continue this segment.')
+      }
+    } else if (micPaused) {
+      resumeSecondsRef.current = segmentTimeLeft > 0 ? segmentTimeLeft : null
+      startRecording({ resume: true })
     } else {
       startRecording()
     }
@@ -1655,15 +1678,15 @@ function RoomDetailPage() {
               <div style={consoleChip('red')}><Ico as={Timer} /> Time's up</div>
             )}
 
-            {/* Segment timer (while capturing) */}
-            {isRecording && (
-              <div role="timer" aria-label={`Segment ${currentSegment}, ${formatTime(segmentTimeLeft)} left`} style={consoleChip('red')}>
-                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 0 4px rgba(239,68,68,0.18)' }} />
-                <span className="seg-full">Segment</span><span className="seg-short">Seg</span> {currentSegment} · <b style={{ fontSize: 16 }}>{formatTime(segmentTimeLeft)}</b>
+            {/* Segment timer (while capturing, and frozen while the mic is paused) */}
+            {(isRecording || micPaused) && (
+              <div role="timer" aria-label={`Segment ${currentSegment}, ${formatTime(segmentTimeLeft)} left${micPaused ? ', paused' : ''}`} style={consoleChip('red')}>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: micPaused ? 'var(--text-secondary)' : '#ef4444', boxShadow: micPaused ? 'none' : '0 0 0 4px rgba(239,68,68,0.18)' }} />
+                <span className="seg-full">Segment</span><span className="seg-short">Seg</span> {currentSegment} · <b style={{ fontSize: 16 }}>{formatTime(segmentTimeLeft)}</b>{micPaused && <span> · paused</span>}
               </div>
             )}
 
-            {(isRecording || activeQuestion) && <span aria-hidden="true" style={consoleDivider} />}
+            {(isRecording || micPaused || activeQuestion) && <span aria-hidden="true" style={consoleDivider} />}
 
             {/* Chimes on/off for the whole class (teacher and every student) */}
             <span style={{ flexShrink: 0, display: 'inline-flex' }}>
@@ -1721,7 +1744,11 @@ function RoomDetailPage() {
           </div>
 
           {/* Microphone and Transcription Row - 30/70 Split */}
-          <div style={{ display: 'flex', gap: '20px', height: isMobile ? 'auto' : '470px', marginBottom: '20px', flexWrap: 'wrap', overflowX: 'hidden' }}>
+          {/* No fixed height: a fixed 470 px row with overflowX hidden became a hidden vertical scroll box
+              whenever a card was taller (video card; both cards wrapped at ~1100 px), clipping the card
+              and letting Chrome scroll it as text arrived, which moved the mic button (test 2026-12-24, #8).
+              The transcript card has the fixed height instead. */}
+          <div style={{ display: 'flex', gap: '20px', marginBottom: '20px', flexWrap: 'wrap', overflowX: 'hidden' }}>
             {/* Microphone / Video Card */}
             <div style={{
               flex: isMobile ? '1 1 100%' : (isVideoMode ? '1 1 calc(60% - 10px)' : '1 1 calc(30% - 10px)'),
@@ -1858,6 +1885,7 @@ function RoomDetailPage() {
                       ? (isTranscribing ? 'Listening to tab audio...' : 'Ready, press play to capture.')
                       : 'Share this tab’s audio, then play the video to capture the lecture.'}
                     {'  '}{modelStatus}
+                    <TranscriptionEngineNote />
                   </p>
                 </div>
               )}
@@ -1948,6 +1976,7 @@ function RoomDetailPage() {
                   )}
                   <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'center' }}>
                     {modelStatus}
+                    <TranscriptionEngineNote />
                   </p>
                 </div>
               )}
@@ -1959,6 +1988,7 @@ function RoomDetailPage() {
               <button data-tour="start-capture"
                 onClick={toggleRecording}
                 disabled={isEnded}
+                aria-label={isRecording ? 'Stop recording' : (micPaused ? 'Resume recording' : 'Start recording')}
                 style={{
                   width: '80px',
                   height: '80px',
@@ -1998,10 +2028,11 @@ function RoomDetailPage() {
               {/* Status Text */}
               <div style={{ textAlign: 'center' }}>
                 <p style={{ margin: 0, fontSize: '16px', fontWeight: '600', color: isRecording ? '#ef4444' : 'var(--text-primary)' }}>
-                  {isTranscribing ? 'Listening...' : (isRecording ? 'Recording...' : 'Start Recording')}
+                  {isTranscribing ? 'Listening...' : (isRecording ? 'Recording...' : (micPaused ? 'Resume Recording' : 'Start Recording'))}
                 </p>
                 <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
                   {modelStatus}
+                  <TranscriptionEngineNote />
                 </p>
               </div>
 
@@ -2050,7 +2081,9 @@ function RoomDetailPage() {
               flex: isMobile ? '1 1 100%' : (isVideoMode ? '1 1 calc(40% - 10px)' : '1 1 calc(70% - 10px)'),
               minWidth: isMobile ? 0 : '300px',
               maxWidth: '100%',
-              minHeight: isMobile ? '260px' : undefined,
+              // Desktop: at least 470 px, and as tall as the card next to it (the video card is taller),
+              // stretched by the row. Its text box does not grow it (contain: size below).
+              minHeight: isMobile ? '260px' : '470px',
               background: 'var(--bg-card)',
               borderRadius: 'var(--radius-lg)',
               border: '1px solid var(--border-color)',
@@ -2134,9 +2167,11 @@ function RoomDetailPage() {
                 color: transcript ? 'var(--text-primary)' : 'var(--text-secondary)',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
-                // Cap the height so a long transcript scrolls INSIDE this box instead of growing the
-                // card and forcing the whole page to scroll.
-                maxHeight: isMobile ? '220px' : '470px',
+                // A long transcript scrolls INSIDE this box. Desktop: the box takes what is left of the
+                // card and its text never sizes the card (contain: size), so the row never grows with it.
+                maxHeight: isMobile ? '220px' : undefined,
+                minHeight: 0,
+                contain: isMobile ? undefined : 'size',
                 overflowY: 'auto'
               }}>
                 {transcript ? transcript : (

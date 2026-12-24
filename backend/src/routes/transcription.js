@@ -37,6 +37,8 @@ router.post('/transcribe', authenticate, authorize('teacher'), requireApprovedTe
     const data = await r.json()
     res.status(r.status).json(data)
   } catch (err) {
+    // The reply may already be out (e.g. the request timed out at the HTTP layer); never send twice.
+    if (res.headersSent) return
     const timedOut = err.name === 'TimeoutError' || err.name === 'AbortError'
     console.error('Transcription proxy error:', err.message)
     res.status(502).json({ error: timedOut ? 'Transcription timed out' : 'Transcription service unavailable' })

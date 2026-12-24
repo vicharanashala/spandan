@@ -28,6 +28,13 @@ PORT = int(os.environ.get("TRANSCRIPTION_PORT", "3003"))
 MODEL_SIZE = os.environ.get("TRANSCRIPTION_MODEL", "base")
 COMPUTE_TYPE = os.environ.get("TRANSCRIPTION_COMPUTE", "int8")  # int8 = CPU-efficient
 DEVICE = os.environ.get("TRANSCRIPTION_DEVICE", "cpu")          # set "cuda" on a GPU box
+# Voice-activity filter (Silero VAD, bundled with faster-whisper): only the parts of a chunk with speech
+# are transcribed. Without it Whisper wrote fluent made-up sentences for silent or noisy chunks
+# ("I don't know how to do it, I don't know how to do it", 2026-12-24 silent-room test). It did not
+# change lecture accuracy (97.9 % with and without). Gentle settings keep pauses inside speech and pad
+# speech edges, so quiet starts of sentences are kept. TRANSCRIPTION_VAD=0 turns it off.
+VAD_FILTER = os.environ.get("TRANSCRIPTION_VAD", "1") != "0"
+VAD_PARAMETERS = {"min_silence_duration_ms": 1000, "speech_pad_ms": 400}
 
 # Model instance + lock (WhisperModel.transcribe is not concurrency-safe)
 model = None
@@ -37,7 +44,7 @@ model_lock = threading.Lock()
 def load_model():
     """Load Faster Whisper model once at startup."""
     global model
-    print(f"Loading Faster Whisper model '{MODEL_SIZE}' ({DEVICE}/{COMPUTE_TYPE})...")
+    print(f"Loading Faster Whisper model '{MODEL_SIZE}' ({DEVICE}/{COMPUTE_TYPE}), VAD {'on' if VAD_FILTER else 'off'}...")
     model = WhisperModel(
         MODEL_SIZE,
         device=DEVICE,
@@ -71,7 +78,8 @@ def transcribe_audio(audio_base64: str, sample_rate: int = 16000) -> dict:
                 audio_float32,
                 language="en",
                 beam_size=5,
-                vad_filter=False,  # keep all audio, including pauses
+                vad_filter=VAD_FILTER,
+                vad_parameters=VAD_PARAMETERS if VAD_FILTER else None,
             )
             # segments is a generator; materialize inside the lock.
             full_text = ""

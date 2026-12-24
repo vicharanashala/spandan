@@ -106,6 +106,8 @@ export const HELP_SECTIONS = [
     body: [
       'Click the green microphone to Start Recording and allow microphone access if prompted. The button turns into a red Listening… indicator with a LIVE badge and the segment timer starts counting down.',
       'As you speak, your words stream into Current Segment Transcription in real time.',
+      'Click the red button to pause, for example to take a question from the class. The transcript and the segment timer are kept; click the microphone again (Resume Recording) to continue the same segment. In Question Bank mode, stopping sends what was said so far to the Question Bank instead.',
+      'Where your device can keep up (Chrome or Edge on most recent laptops), the speech is transcribed on the device itself; the first time, the speech model (about 150 MB) downloads in the background while the server transcribes. Otherwise the server does it. The small line under the controls says which one is in use, in every mode.',
       'When the segment timer ends, Spandan automatically generates questions from that segment using your Settings (count, difficulty, type mix). Press Generate Q to do it on demand for the current segment.',
       'Speak clearly and let a full segment run before generating — the more coherent the transcript, the better the questions.',
     ],
