@@ -40,7 +40,10 @@ async function load({ runtimeUrl, modelBaseUrl, modelId }) {
   const files = new Map()
   transcriber = await pipeline('automatic-speech-recognition', modelId, {
     device: 'webgpu',
-    dtype: { encoder_model: 'fp16', decoder_model_merged: 'fp16' },
+    // One dtype for every part. A per-file map ({ encoder_model, decoder_model_merged }) works for loading,
+    // but the library's progress pre-check keys Whisper's encoder as 'model', missed it, fell back to fp32
+    // and asked for onnx/encoder_model.onnx (a 404 on every console open; prod logs 2026-12-24).
+    dtype: 'fp16',
     progress_callback: (p) => {
       if (p.status !== 'progress' || !p.total) return
       files.set(p.file, { loaded: p.loaded, total: p.total })
