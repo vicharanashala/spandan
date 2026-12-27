@@ -19,7 +19,7 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
-import { saveTranscript, getTranscripts } from '../services/transcriptService'
+import { saveTranscript, getTranscripts, sendLiveTranscriptChunk } from '../services/transcriptService'
 import { lastSegmentInData, segmentToStart } from '../lib/segments'
 import { installUnlockOnInteraction, setSoundEnabled } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
@@ -86,6 +86,8 @@ function RoomDetailPage() {
   })
 
   const [room, setRoom] = useState(null)
+  const roomIdRef = useRef(null)
+  roomIdRef.current = room?._id || null
   const [isLoading, setIsLoading] = useState(true)
   const [isRoomJoined, setIsRoomJoined] = useState(false)
   const [error, setError] = useState('')
@@ -741,6 +743,10 @@ function RoomDetailPage() {
         setTranscript(finalTranscriptRef.current)
         segmentTranscriptRef.current += ' ' + text
         setSegmentTranscript(segmentTranscriptRef.current)
+        // Fire-and-forget: translate & push live subtitles only if students in the room subscribed
+        if (roomIdRef.current) {
+          sendLiveTranscriptChunk(roomIdRef.current, nextItem.sequence, text)
+        }
       }
 
       pendingSequenceRef.current++

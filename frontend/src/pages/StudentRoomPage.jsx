@@ -9,6 +9,8 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import SoundToggle from '../components/SoundToggle'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
+import LiveCaptionsBar, { SUBTITLE_LANGUAGE_OPTIONS } from '../components/LiveCaptionsBar'
+import { setSubtitleLanguage, getVideoCaptions } from '../services/transcriptService'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
@@ -65,6 +67,134 @@ function StudentRoomPage() {
   // One-time hint for new students (per device). Dismissed with ✕; never shown again on this browser.
   const [showHint, setShowHint] = useState(() => { try { return localStorage.getItem('spandan.studentHintSeen') !== '1' } catch (e) { return true } })
   const dismissHint = () => { setShowHint(false); try { localStorage.setItem('spandan.studentHintSeen', '1') } catch (e) { /* ignore */ } }
+
+  // Live translated subtitles (per device in localStorage, off by default, display-only)
+  const [subtitleLang, setSubtitleLangState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('spandan.subtitleLang')
+      return SUBTITLE_LANGUAGE_OPTIONS.some(o => o.code === saved) ? saved : 'off'
+    } catch { return 'off' }
+  })
+  const subtitleLangRef = useRef(subtitleLang)
+  subtitleLangRef.current = subtitleLang
+  const [subtitleSize, setSubtitleSizeState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('spandan.subtitleSize')
+      return ['small', 'medium', 'large'].includes(saved) ? saved : 'medium'
+    } catch { return 'medium' }
+  })
+  const [showOriginalCaption, setShowOriginalCaptionState] = useState(() => {
+    try { return localStorage.getItem('spandan.subtitleOriginal') === '1' } catch { return false }
+  })
+  const [captions, setCaptions] = useState([])
+  const [videoCues, setVideoCues] = useState([])
+  const [captionStatus, setCaptionStatus] = useState('waiting') // 'waiting' | 'on' | 'unavailable'
+  const [roomSocketJoined, setRoomSocketJoined] = useState(false)
+
+  const handleSubtitleLangChange = (nextLang) => {
+    setSubtitleLangState(nextLang)
+    subtitleLangRef.current = nextLang
+    setCaptions([])
+    setVideoCues([])
+    setCaptionStatus('waiting')
+    try { localStorage.setItem('spandan.subtitleLang', nextLang) } catch { /* ignore */ }
+    if (room?._id && roomSocketJoined) {
+      setSubtitleLanguage(room._id, nextLang).catch(() => {})
+    }
+  }
+  const handleSubtitleSizeChange = (nextSize) => {
+    setSubtitleSizeState(nextSize)
+    try { localStorage.setItem('spandan.subtitleSize', nextSize) } catch { /* ignore */ }
+  }
+  const handleToggleOriginalCaption = (checked) => {
+    setShowOriginalCaptionState(checked)
+    try { localStorage.setItem('spandan.subtitleOriginal', checked ? '1' : '0') } catch { /* ignore */ }
+  }
+
+  // Sync language room membership ONLY after socket has joined the room (avoids racing socket.join('user:' + userId))
+  useEffect(() => {
+    if (!room?._id || !isConnected || !roomSocketJoined || subtitleLang === 'off') return
+    setSubtitleLanguage(room._id, subtitleLang).catch(() => {})
+  }, [room?._id, isConnected, roomSocketJoined, subtitleLang])
+
+  // Video Mode caption fallback chain:
+  // 1) Try YouTube's own caption track (server-side, cached, translated once per cue per language)
+  // 2) Fall back to live audio transcription chunks over Socket.IO (or live stream)
+  // 3) Show 'unavailable' if neither produces captions
+  useEffect(() => {
+    if (!room?._id || !roomSocketJoined || subtitleLang === 'off') return
+    if (!isVideoMode) {
+      setVideoCues([])
+      setCaptionStatus('waiting')
+      return
+    }
+
+    let cancelled = false
+    let fallbackTimer = null
+    let pollTimer = null
+    setCaptionStatus('waiting')
+    setVideoCues([])
+
+    const loadVideoCaptions = () => {
+      getVideoCaptions(room._id, subtitleLang)
+        .then((data) => {
+          if (cancelled) return
+          if (data?.source === 'youtube-track' && Array.isArray(data.cues) && data.cues.length > 0 && !isLiveStream) {
+            setVideoCues(data.cues)
+            if (data.status === 'translating') {
+              setCaptionStatus('translating')
+              pollTimer = setTimeout(loadVideoCaptions, 3000)
+            } else {
+              setCaptionStatus('on')
+            }
+            return
+          }
+          if (data?.source === 'unavailable') {
+            setCaptionStatus('unavailable')
+            return
+          }
+          // audio-fallback or live stream: wait for live Socket.IO caption:chunk events
+          fallbackTimer = setTimeout(() => {
+            if (cancelled) return
+            setCaptionStatus(prev => (prev === 'on' ? 'on' : 'unavailable'))
+          }, 20000)
+        })
+        .catch(() => {
+          if (!cancelled) setCaptionStatus('unavailable')
+        })
+    }
+
+    loadVideoCaptions()
+
+    return () => {
+      cancelled = true
+      if (fallbackTimer) clearTimeout(fallbackTimer)
+      if (pollTimer) clearTimeout(pollTimer)
+    }
+  }, [room?._id, room?.settings?.videoUrl, isVideoMode, isLiveStream, roomSocketJoined, subtitleLang])
+
+  // Sync recorded-video captions to YouTube playback time (handles play, pause, and rewind)
+  useEffect(() => {
+    if (!isVideoMode || isLiveStream || subtitleLang === 'off' || videoCues.length === 0) return
+
+    const syncToPlayer = () => {
+      const p = studentPlayerRef.current
+      if (!p || typeof p.getCurrentTime !== 'function') return
+      const sec = p.getCurrentTime()
+      if (!Number.isFinite(sec)) return
+      const timeMs = sec * 1000
+      const active = []
+      for (let i = 0; i < videoCues.length; i++) {
+        if (videoCues[i].startMs <= timeMs) active.push(videoCues[i])
+        else break
+      }
+      setCaptions(active.slice(-2))
+    }
+
+    syncToPlayer()
+    const timer = setInterval(syncToPlayer, 400)
+    return () => clearInterval(timer)
+  }, [isVideoMode, isLiveStream, subtitleLang, videoCues])
   useEffect(() => { installUnlockOnInteraction() }, [])
   const enableSound = async () => {
     await unlockAudio()
@@ -213,6 +343,14 @@ function StudentRoomPage() {
       if (r === 'blocked') setSoundBlocked(true)
     }
 
+    const handleCaptionChunk = (data) => {
+      if (!data || !data.text) return
+      if (subtitleLangRef.current === 'off' || data.lang !== subtitleLangRef.current) return
+      const id = `${data.at || Date.now()}-${data.sequence ?? Math.random()}`
+      setCaptionStatus('on')
+      setCaptions(prev => [...prev, { id, text: data.text, originalText: data.originalText }].slice(-2))
+    }
+
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
     socket.on('new_question', handleNewQuestion)
@@ -221,6 +359,7 @@ function StudentRoomPage() {
     socket.on('video:resume', handleVideoResume)
     socket.on('questions:ready', handleQuestionsReady)
     socket.on('room:chime', handleRoomChime)
+    socket.on('caption:chunk', handleCaptionChunk)
     socket.on('connect', handleReconnect)
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
@@ -241,6 +380,7 @@ function StudentRoomPage() {
       socket.off('video:resume', handleVideoResume)
       socket.off('questions:ready', handleQuestionsReady)
       socket.off('room:chime', handleRoomChime)
+      socket.off('caption:chunk', handleCaptionChunk)
       socket.off('connect', handleReconnect)
       socket.off('room:ended')
       if (resultsNavTimerRef.current) clearTimeout(resultsNavTimerRef.current)
@@ -259,6 +399,7 @@ function StudentRoomPage() {
           const timeout = setTimeout(() => {
             socket.off('room:joined', handleRoomJoined)
             // Still fetch even if timeout - RoomMember should already exist from HTTP join
+            setRoomSocketJoined(true)
             fetchPastResponses(roomData._id, user._id)
             resolve()
           }, 3000)
@@ -267,6 +408,7 @@ function StudentRoomPage() {
             if (data.roomCode === roomData.code) {
               clearTimeout(timeout)
               socket.off('room:joined', handleRoomJoined)
+              setRoomSocketJoined(true)
               fetchPastResponses(roomData._id, user._id)
               resolve()
             }
@@ -511,6 +653,8 @@ function StudentRoomPage() {
             border: '1px solid var(--border-color)',
             marginBottom: '24px',
             display: 'flex',
+            flexWrap: 'wrap',
+            gap: '12px',
             alignItems: 'center',
             justifyContent: 'space-between'
           }}>
@@ -525,7 +669,29 @@ function StudentRoomPage() {
                 {isConnected ? 'Connected' : 'Reconnecting...'}
               </span>
             </div>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', color: 'var(--text-secondary)' }}>
+              <span>Subtitles</span>
+              <select
+                aria-label="Subtitle language"
+                value={subtitleLang}
+                onChange={(e) => handleSubtitleLangChange(e.target.value)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--bg-card)',
+                  color: 'var(--text-primary)',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                  cursor: 'pointer'
+                }}
+              >
+                {SUBTITLE_LANGUAGE_OPTIONS.map(opt => (
+                  <option key={opt.code} value={opt.code}>{opt.label}</option>
+                ))}
+              </select>
+            </label>
             {/* Sound on/off for the question-time chime (per device; locked off when the teacher turns chimes off) */}
             <SoundToggle locked={!classChimeOn} lockedLabel="Your teacher has turned chimes off for this class" />
             {soundBlocked && classChimeOn && (
@@ -600,6 +766,20 @@ function StudentRoomPage() {
                   : 'You can pause and rewind, but not skip ahead. The video pauses automatically during a poll.'}
               </p>
             </div>
+          )}
+
+          {/* Live translated captions below the lecture video in Video Mode */}
+          {isVideoMode && !currentQuestion && (
+            <LiveCaptionsBar
+              captions={captions}
+              language={subtitleLang}
+              status={captionStatus}
+              fontSize={subtitleSize}
+              onFontSizeChange={handleSubtitleSizeChange}
+              showOriginal={showOriginalCaption}
+              onToggleOriginal={handleToggleOriginalCaption}
+              isMobile={isMobile}
+            />
           )}
 
           {/* Live Question — only mounted while a poll is live */}
@@ -792,6 +972,20 @@ function StudentRoomPage() {
                   The teacher will start a poll soon. Stay tuned!
                 </p>
               </div>
+              )}
+
+              {/* Live translated captions below the question area when not in Video Mode */}
+              {!isVideoMode && (
+                <LiveCaptionsBar
+                  captions={captions}
+                  language={subtitleLang}
+                  status={captionStatus}
+                  fontSize={subtitleSize}
+                  onFontSizeChange={handleSubtitleSizeChange}
+                  showOriginal={showOriginalCaption}
+                  onToggleOriginal={handleToggleOriginalCaption}
+                  isMobile={isMobile}
+                />
               )}
 
               {/* Past Questions (flex) + Leaderboard (flex) */}
