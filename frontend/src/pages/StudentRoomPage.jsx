@@ -9,6 +9,8 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import SoundToggle from '../components/SoundToggle'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
+import KeyTopicsPanel from '../components/KeyTopicsPanel'
+import { getRoomTopics } from '../services/transcriptService'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
@@ -65,6 +67,24 @@ function StudentRoomPage() {
   // One-time hint for new students (per device). Dismissed with ✕; never shown again on this browser.
   const [showHint, setShowHint] = useState(() => { try { return localStorage.getItem('spandan.studentHintSeen') !== '1' } catch (e) { return true } })
   const dismissHint = () => { setShowHint(false); try { localStorage.setItem('spandan.studentHintSeen', '1') } catch (e) { /* ignore */ } }
+
+  // Live Key Topics tab state (updated over Socket.IO without a page refresh)
+  const [topicsOpen, setTopicsOpen] = useState(false)
+  const [roomTopics, setRoomTopics] = useState([])
+  const [topicsLoading, setTopicsLoading] = useState(false)
+  const [topicsError, setTopicsError] = useState('')
+
+  useEffect(() => {
+    if (!room?._id || !token) return
+    let cancelled = false
+    setTopicsLoading(true)
+    setTopicsError('')
+    getRoomTopics(room._id)
+      .then((d) => { if (!cancelled) setRoomTopics(Array.isArray(d?.topics) ? d.topics : []) })
+      .catch(() => { if (!cancelled) setTopicsError('Could not load key topics. Please try again.') })
+      .finally(() => { if (!cancelled) setTopicsLoading(false) })
+    return () => { cancelled = true }
+  }, [room?._id, token])
   useEffect(() => { installUnlockOnInteraction() }, [])
   const enableSound = async () => {
     await unlockAudio()
@@ -213,6 +233,15 @@ function StudentRoomPage() {
       if (r === 'blocked') setSoundBlocked(true)
     }
 
+    const handleTopicsUpdated = (data) => {
+      const next = data?.topic
+      if (!next) return
+      setRoomTopics((prev) => {
+        const filtered = prev.filter(t => t.segmentNumber !== next.segmentNumber)
+        return [next, ...filtered].sort((a, b) => b.segmentNumber - a.segmentNumber)
+      })
+    }
+
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
     socket.on('new_question', handleNewQuestion)
@@ -221,6 +250,7 @@ function StudentRoomPage() {
     socket.on('video:resume', handleVideoResume)
     socket.on('questions:ready', handleQuestionsReady)
     socket.on('room:chime', handleRoomChime)
+    socket.on('topics:updated', handleTopicsUpdated)
     socket.on('connect', handleReconnect)
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
@@ -241,6 +271,7 @@ function StudentRoomPage() {
       socket.off('video:resume', handleVideoResume)
       socket.off('questions:ready', handleQuestionsReady)
       socket.off('room:chime', handleRoomChime)
+      socket.off('topics:updated', handleTopicsUpdated)
       socket.off('connect', handleReconnect)
       socket.off('room:ended')
       if (resultsNavTimerRef.current) clearTimeout(resultsNavTimerRef.current)
@@ -480,13 +511,22 @@ function StudentRoomPage() {
       maxWidth: '100vw',
       overflowX: 'hidden'
     }}>
-      <Sidebar user={user} />
+      <Sidebar user={user} onToggleTopics={() => setTopicsOpen(v => !v)} topicsOpen={topicsOpen} />
       
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
         <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)} eyebrow="Live room" title={room.name} subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room.code}</strong></>} />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
+          {topicsOpen && (
+            <KeyTopicsPanel
+              topics={roomTopics}
+              loading={topicsLoading}
+              error={topicsError}
+              isMobile={isMobile}
+              onClose={() => setTopicsOpen(false)}
+            />
+          )}
           {showHint && (
             <div role="note" style={{
               background: 'var(--bg-card)', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderLeft: '4px solid var(--accent)',

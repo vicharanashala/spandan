@@ -9,6 +9,8 @@ import { fetchAllRoomQuestions } from '../services/questionService'
 import useIsMobile from '../hooks/useIsMobile'
 import RoomInsights from '../components/RoomInsights'
 import StudentInsights from '../components/StudentInsights'
+import KeyTopicsPanel from '../components/KeyTopicsPanel'
+import { getRoomTopics } from '../services/transcriptService'
 import { downloadText, safeFilename } from '../lib/questionsExport'
 import { ArrowLeft, Award, ChartColumn, Check, CircleCheck, FileText, Inbox, Target, Users, X } from 'lucide-react'
 import { Ico, renderIcon } from '../components/icons'
@@ -27,6 +29,9 @@ function RoomResultsPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [insights, setInsights] = useState(null)   // GET /responses/insights/:roomId (teacher: full, student: own results vs class)
   const [insightsFailed, setInsightsFailed] = useState(false) // → show the plain summary cards + question list instead
+  const [topics, setTopics] = useState([])
+  const [topicsLoading, setTopicsLoading] = useState(false)
+  const [topicsError, setTopicsError] = useState('')
   const [stats, setStats] = useState({
     totalResponses: 0,
     totalCorrect: 0,
@@ -61,6 +66,14 @@ function RoomResultsPage() {
         .then(r => (r.ok ? r.json() : null))
         .then(d => { if (d?.success) setInsights(d); else setInsightsFailed(true) })
         .catch(() => setInsightsFailed(true))
+
+      // Concepts covered & (for students) Topics to review
+      setTopicsLoading(true)
+      setTopicsError('')
+      getRoomTopics(roomId)
+        .then(d => setTopics(Array.isArray(d?.topics) ? d.topics : []))
+        .catch(() => setTopicsError('Could not load key topics for this room.'))
+        .finally(() => setTopicsLoading(false))
 
       if (user?.role === 'student') {
         // Student: fetch their own responses (includes questions with answers)
@@ -212,6 +225,18 @@ function RoomResultsPage() {
     { icon: Target, value: stats.totalCorrect, label: 'Correct Answers', tint: 'var(--accent)', valueColor: 'var(--accent)' },
   ]
 
+  const reviewTopics = user?.role === 'student'
+    ? (() => {
+        const flagged = new Set()
+        questions.forEach((q) => {
+          const seg = q?.segmentIndex
+          if (!Number.isFinite(seg)) return
+          if (!q.answered || q.isCorrect === false) flagged.add(seg)
+        })
+        return topics.filter(t => flagged.has(t.segmentNumber))
+      })()
+    : []
+
   return (
     <div style={{
       display: 'flex',
@@ -323,6 +348,29 @@ function RoomResultsPage() {
           )}
           {insights && user?.role !== 'teacher' && (
             <StudentInsights insights={insights} isMobile={isMobile} />
+          )}
+
+          {/* Concepts covered (teachers and joined students) */}
+          <div style={{ marginTop: '24px' }}>
+            <KeyTopicsPanel
+              title="Concepts covered"
+              topics={topics}
+              loading={topicsLoading}
+              error={topicsError}
+              emptyMessage="No topics were captured for this room."
+              isMobile={isMobile}
+            />
+          </div>
+
+          {/* Student-only: Topics to review (based strictly on wrong or missed poll answers) */}
+          {user?.role === 'student' && reviewTopics.length > 0 && (
+            <KeyTopicsPanel
+              title="Topics to review"
+              subtitle="Based on your poll answers"
+              topics={reviewTopics}
+              emptyMessage="No topics flagged for review."
+              isMobile={isMobile}
+            />
           )}
 
           {/* Fallback question list — only if the insights call failed; both roles otherwise get the
