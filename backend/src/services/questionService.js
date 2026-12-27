@@ -397,7 +397,8 @@ export function parseOptions(options, type) {
 }
 
 // MiniMax API call
-async function generateWithMiniMax(prompt) {
+async function generateWithMiniMax(prompt, options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const response = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {
     method: 'POST',
     headers: {
@@ -412,9 +413,10 @@ async function generateWithMiniMax(prompt) {
           content: prompt
         }
       ],
-      temperature: 0.7,
-      max_tokens: 8000
-    })
+      temperature,
+      max_tokens: maxTokens
+    }),
+    signal
   })
 
 
@@ -444,7 +446,8 @@ async function generateWithMiniMax(prompt) {
 }
 
 // OpenAI API call
-async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
+async function generateWithOpenAI(prompt, model = 'gpt-4o-mini', options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -459,9 +462,10 @@ async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
           content: prompt
         }
       ],
-      temperature: 0.7,
-      max_tokens: 8000
-    })
+      temperature,
+      max_tokens: maxTokens
+    }),
+    signal
   })
 
   if (!response.ok) {
@@ -474,7 +478,8 @@ async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
 }
 
 // Anthropic (Claude) API call
-async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514') {
+async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514', options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -490,9 +495,10 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514')
           content: prompt
         }
       ],
-      max_tokens: 8000,
-      temperature: 0.7
-    })
+      max_tokens: maxTokens,
+      temperature
+    }),
+    signal
   })
 
   if (!response.ok) {
@@ -505,8 +511,10 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514')
 }
 
 // Google Gemini API call
-async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.googleApiKey}`, {
+async function generateWithGoogle(prompt, model = config.googleModel, options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
+  const activeModel = model || config.googleModel || 'gemini-3.5-flash-lite'
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${config.googleApiKey}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
@@ -522,19 +530,56 @@ async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
         }
       ],
       generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 8000
+        temperature,
+        maxOutputTokens: maxTokens
       }
-    })
+    }),
+    signal
   })
 
   if (!response.ok) {
     const errorData = await response.text()
+    if (response.status === 404) {
+      console.error(`[google] model "${activeModel}" returned 404 (not found or retired). Set GOOGLE_MODEL in .env to a current model.`)
+    }
     throw new Error(`Google API error: ${response.status} - ${errorData}`)
   }
 
   const data = await response.json()
   return data.candidates?.[0]?.content?.parts?.[0]?.text || ''
+}
+
+/**
+ * Pick an enabled LLM provider, preferring `preferred` if configured.
+ */
+export function pickAvailableProvider(preferred = 'minimax') {
+  if (preferred && AI_PROVIDERS[preferred]?.enabled) return preferred
+  for (const key of Object.keys(AI_PROVIDERS)) {
+    if (AI_PROVIDERS[key]?.enabled) return key
+  }
+  return preferred || 'minimax'
+}
+
+/**
+ * Call the configured pluggable LLM provider with a prompt.
+ */
+export async function callLLM(prompt, provider = 'minimax', options = {}) {
+  switch (provider) {
+    case 'minimax':
+      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
+      return generateWithMiniMax(prompt, options)
+    case 'openai':
+      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
+      return generateWithOpenAI(prompt, undefined, options)
+    case 'anthropic':
+      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
+      return generateWithAnthropic(prompt, undefined, options)
+    case 'google':
+      if (!config.googleApiKey) throw new Error('Google API key not configured')
+      return generateWithGoogle(prompt, undefined, options)
+    default:
+      throw new Error(`Unknown provider: ${provider}`)
+  }
 }
 
 // Main question generation function
@@ -553,28 +598,7 @@ export async function generateQuestions(transcript, cfg) {
 
   console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
 
-  let responseText
-
-  switch (provider) {
-    case 'minimax':
-      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-      responseText = await generateWithMiniMax(prompt)
-      break
-    case 'openai':
-      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
-      responseText = await generateWithOpenAI(prompt)
-      break
-    case 'anthropic':
-      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
-      responseText = await generateWithAnthropic(prompt)
-      break
-    case 'google':
-      if (!config.googleApiKey) throw new Error('Google API key not configured')
-      responseText = await generateWithGoogle(prompt)
-      break
-    default:
-      throw new Error(`Unknown provider: ${provider}`)
-  }
+  const responseText = await callLLM(prompt, provider)
 
   console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
   const questions = parseQuestions(responseText, questionTypes)
