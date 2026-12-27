@@ -51,7 +51,7 @@ export const createRoomSchema = z.object({
 // Room settings as saved from the Settings dialog (PUT /rooms/:id with { settings }). Ranges mirror
 // the dialog's own clamps (RoomSettingsModal.jsx) so a value the UI lets a teacher pick is never
 // rejected here; the schema exists to stop out-of-range values arriving by any other path.
-const AI_PROVIDER_IDS = ['minimax', 'openai', 'anthropic', 'google', 'groq']
+const AI_PROVIDER_IDS = ['minimax', 'openai', 'anthropic', 'google', 'groq', 'openrouter', 'nvidia']
 export const roomSettingsSchema = z.object({
   allowLateJoin: z.boolean().optional(),
   showResultsImmediately: z.boolean().optional(),

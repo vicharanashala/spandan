@@ -275,6 +275,7 @@ const FORMAT_EXAMPLES = {
 
 // Build prompt for question generation.
 // options.previousQuestions — question texts already asked in this room (rule 7: no repetition).
+// options.turnedDown — [{ question, reason }] this agent's own questions that Agent 4 rejected.
 export function buildQuestionPrompt(transcript, questionTypes, difficulty, agentProfile = null, options = {}) {
   const diff = String(difficulty || 'medium').toLowerCase()
   const previousQuestions = (Array.isArray(options.previousQuestions) ? options.previousQuestions : [])
@@ -356,6 +357,10 @@ export function buildQuestionPrompt(transcript, questionTypes, difficulty, agent
   const previousBlock = previousQuestions.length > 0
     ? `\nALREADY ASKED IN THIS ROOM (do NOT repeat these questions, and do not re-test the same concept with different wording):\n${previousQuestions.map(q => `- ${q}`).join('\n')}\n`
     : ''
+  const turnedDown = options.turnedDown || []
+  const turnedDownBlock = turnedDown.length > 0
+    ? `\nYOUR EARLIER QUESTIONS THAT THE REVIEWER TURNED DOWN (write about a different idea from the session, and do not make the same mistake):\n${turnedDown.map(t => `- "${t.question}" — ${t.reason}`).join('\n')}\n`
+    : ''
 
   return `You are an expert educational assessment designer. Using ONLY the session content below, write ${questionTypes.length} high-quality quiz questions.
 
@@ -377,7 +382,12 @@ ${comprehension}
 - Distractors and false statements must be plausible within the transcript's subject matter — never obviously wrong or completely out of context.
 - The "explanation" is a brief "why" that TEACHES: state what makes the answer correct and why the tempting alternative is wrong, in one or two sentences.
 
-${TEACHER_QUESTION_RULES}${previousBlock}
+${TEACHER_QUESTION_RULES}
+
+NO GIVEAWAYS: a question must not give away its own answer, or the answer to another question in the set. Leave out the numbers or facts that would let someone answer without having followed the session.
+  BAD:  "The number of schools (about 500) is larger than the number of colleges (about 800)."
+  GOOD: "The number of schools is larger than the number of colleges."
+${previousBlock}${turnedDownBlock}
 
 WORDING:
 - Write each question so it stands on its own as a direct subject-knowledge question.
@@ -561,77 +571,6 @@ export function balanceAnswerPositions(questions, rng = Math.random, plannedPosi
   })
 }
 
-// MiniMax API call
-async function generateWithMiniMax(prompt) {
-  const apiKey = config.minimaxApiKey
-  const isSamagamaKey = apiKey.startsWith('sk_live_')
-
-  // samagama.in keys use https://api.vicharanashala.ai/v1/chat/completions with model 'minimaxm27'
-  const url = isSamagamaKey
-    ? 'https://api.vicharanashala.ai/v1/chat/completions'
-    : 'https://api.minimax.io/v1/text/chatcompletion_v2'
-  const modelName = isSamagamaKey ? 'minimaxm27' : 'MiniMax-M2.7'
-
-  // Headers: Send both Authorization: Bearer and x-api-key for maximum compatibility
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${apiKey}`,
-    'x-api-key': apiKey
-  }
-
-  let response
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: modelName,
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.7,
-        max_tokens: 8000
-      })
-    })
-  } catch (err) {
-    throw new Error(`Samagama Gateway connection error: ${err.message}`)
-  }
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '')
-    if (response.status === 502) {
-      throw new Error(`Samagama Gateway Error (502 Bad Gateway): The LLM server at api.vicharanashala.ai is currently under maintenance or restarting. Please try again in a few minutes.`)
-    }
-    if (response.status === 404 && isSamagamaKey) {
-      throw new Error(`MiniMax API error (404): the Samagama gateway at api.vicharanashala.ai no longer serves chat completions. Choose another provider or use a direct MiniMax key.`)
-    }
-    throw new Error(`API Gateway error (${response.status}): ${errorText.substring(0, 300)}`)
-  }
-
-  const data = await response.json()
-
-  // Check for MiniMax base_resp error response (official endpoint format)
-  if (data.base_resp && data.base_resp.status_code && data.base_resp.status_code !== 0) {
-    throw new Error(`MiniMax API error (${data.base_resp.status_code}): ${data.base_resp.status_msg}`)
-  }
-
-  const choice = data.choices?.[0]
-  const content = choice?.message?.content || ''
-  const reasoning = choice?.message?.reasoning_content || ''
-  const finish = choice?.finish_reason
-  const usage = data.usage || {}
-  console.log(`[gen:minimax] finish=${finish} contentLen=${content.length} reasoningLen=${reasoning.length} completion_tokens=${usage.completion_tokens ?? '?'} reasoning_tokens=${usage.completion_tokens_details?.reasoning_tokens ?? '?'} prompt_tokens=${usage.prompt_tokens ?? '?'}`)
-  // The model normally returns the JSON answer in `content`. If `content` is empty (the reasoning
-  // model occasionally puts everything in `reasoning_content`), fall back to reasoning so a
-  // recoverable answer isn't lost. If BOTH are empty, log the full choice so it's diagnosable.
-  const text = content || reasoning
-  if (!text) {
-    console.error('[gen:minimax] EMPTY response (no content, no reasoning). finish=' + finish +
-      ' raw choice: ' + (JSON.stringify(choice || {})).slice(0, 1500))
-  } else if (!content && reasoning) {
-    console.warn(`[gen:minimax] content empty — falling back to reasoning_content (${reasoning.length} chars)`)
-  }
-  return text
-}
-
 // OpenAI API call
 async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -730,7 +669,7 @@ export async function generateQuestions(transcript, cfg) {
       switch (together ? 'auto' : provider) {
         case 'minimax':
           if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-          responseText = await generateWithMiniMax(prompt)
+          responseText = await generateWithSharedClient(prompt, 'minimax')
           break
         case 'openai':
           if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
@@ -747,6 +686,14 @@ export async function generateQuestions(transcript, cfg) {
         case 'groq':
           if (!config.groqApiKey) throw new Error('Groq API key not configured')
           responseText = await generateWithSharedClient(prompt, 'groq')
+          break
+        case 'openrouter':
+          if (!config.openrouterApiKey) throw new Error('OpenRouter API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'openrouter')
+          break
+        case 'nvidia':
+          if (!config.nvidiaApiKey) throw new Error('NVIDIA API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'nvidia')
           break
         case 'auto':
           responseText = await generateWithProviders(prompt, providers, numQuestions)

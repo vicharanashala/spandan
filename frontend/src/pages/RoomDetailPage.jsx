@@ -112,6 +112,7 @@ function RoomDetailPage() {
   const [showMultiAgentPopup, setShowMultiAgentPopup] = useState(false)
   const [multiAgentResults, setMultiAgentResults] = useState(null)
   const [evaluatorResults, setEvaluatorResults] = useState([])
+  const [providerNotes, setProviderNotes] = useState([]) // why an AI did not do its share
   const [multiAgentTranscriptInfo, setMultiAgentTranscriptInfo] = useState(null)
   const [isMultiAgentGenerating, setIsMultiAgentGenerating] = useState(false)
   // Last multi-agent request ({ text, typeMixOverride }) so Regenerate re-runs the SAME source and
@@ -1129,6 +1130,7 @@ function RoomDetailPage() {
       if (result.success && result.agentResults) {
         setMultiAgentResults(result.agentResults)
         setEvaluatorResults(result.evaluatorResults || [])
+        setProviderNotes(result.providerNotes || [])
         setMultiAgentTranscriptInfo(result.transcriptInfo || null)
         setShowMultiAgentPopup(true)
         setIsPopupOpen(true)
@@ -2338,6 +2340,7 @@ function RoomDetailPage() {
         <MultiAgentQuestionPopup
           agentResults={multiAgentResults}
           evaluatorResults={evaluatorResults}
+          providerNotes={providerNotes}
           transcriptInfo={multiAgentTranscriptInfo}
           launchMode={roomSettings.launchMode || 'manual'}
           onApprove={handleMultiAgentApprove}

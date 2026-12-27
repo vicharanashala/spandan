@@ -24,6 +24,8 @@ beforeAll(async () => {
   process.env.OPENAI_API_KEY = ''
   process.env.ANTHROPIC_API_KEY = ''
   process.env.GROQ_API_KEY = ''
+  process.env.OPENROUTER_API_KEY = ''
+  process.env.NVIDIA_API_KEY = ''
   ;({ generateQuestions } = await import('../services/questionService.js'))
   ;({ _resetGeminiClientState: resetState } = await import('../agents/geminiClient.js'))
 })
@@ -35,11 +37,11 @@ describe('single-agent provider fallback', () => {
     const hosts = []
     global.fetch = async (url) => {
       hosts.push(new URL(url).host)
-      return url.includes('vicharanashala') ? notFound : geminiOk
+      return url.includes('samagama') ? notFound : geminiOk
     }
     const qs = await generateQuestions('Chlorophyll absorbs mostly red and blue light in photosynthesis.', { numQuestions: 1, provider: 'minimax' })
     expect(qs).toHaveLength(1)
-    expect(hosts[0]).toBe('api.vicharanashala.ai')
+    expect(hosts[0]).toBe('samagama.in')
     expect(hosts).toContain('generativelanguage.googleapis.com')
   })
 

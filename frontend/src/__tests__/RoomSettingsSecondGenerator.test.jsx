@@ -9,7 +9,7 @@ import RoomSettingsModal from '../components/RoomSettingsModal'
 const open = async (enabled, settings = {}) => {
   getAIProviders.mockResolvedValue({
     success: true,
-    providers: ['auto', 'google', 'groq', 'openai'].map(id => ({ id, name: id, icon: '', enabled: enabled.includes(id) }))
+    providers: ['auto', 'google', 'groq', 'openai', 'openrouter', 'nvidia'].map(id => ({ id, name: id, icon: '', enabled: enabled.includes(id) }))
   })
   const onSave = jest.fn()
   render(<RoomSettingsModal isOpen settings={{ questionProvider: 'google', difficulty: 'medium', ...settings }} onSave={onSave} onClose={jest.fn()} />)
@@ -29,6 +29,17 @@ describe('question generator selection (up to two, in one dropdown)', () => {
     fireEvent.click(box('groq'))
     expect(screen.getByRole('button', { name: /Question Generator/ }).textContent).toMatch(/google\s+\+\s+groq/)
     expect(save()).toEqual(['google', 'groq'])
+  })
+  it('offers OpenRouter and says who does what', async () => {
+    const save = await open(['auto', 'google', 'openrouter'])
+    fireEvent.click(box('openrouter'))
+    expect(screen.getByText('google writes the Basic and Advanced questions. openrouter writes the Intermediate ones and evaluates all of them.')).toBeTruthy()
+    expect(save()).toEqual(['google', 'openrouter'])
+  })
+  it('offers NVIDIA', async () => {
+    const save = await open(['auto', 'groq', 'nvidia'], { questionProvider: 'nvidia' })
+    fireEvent.click(box('groq'))
+    expect(save()).toEqual(['nvidia', 'groq'])
   })
   it('does not allow a third', async () => {
     await open(['auto', 'google', 'groq', 'openai'], { secondQuestionProvider: 'groq' })

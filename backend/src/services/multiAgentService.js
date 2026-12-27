@@ -6,8 +6,11 @@
  * in ONE call and recommends one question per slot based on quality — never on agent level
  * (see services/questionEvaluator.js).
  *
- * With two AI providers (chosen in the room settings, or Auto with both keys set) the agents are
- * split between them and whichever provider answers first is used (agents/providerRace.js).
+ * With two AI providers (chosen in the room settings, or Auto with both keys set) the four
+ * jobs are shared two each: the first one writes Basic and Advanced, the second one writes Intermediate
+ * and runs Agent 4. A provider only takes over the other's job if that one fails, is far too slow,
+ * or has only smaller models left
+ * (agents/providerRace.js).
  *
  * A live class is waiting, so parallel runs have a time budget: see GENERATION_BUDGET_MS.
  *
@@ -23,14 +26,16 @@
  *             → return { agentResults, evaluatorResults, timings, apiStats }
  */
 
-import { callProviders, resolveProviders, fastestProvider } from '../agents/providerRace.js'
+import { callProviders, resolveProviders } from '../agents/providerRace.js'
+import { SMALLER_MODEL } from '../agents/geminiClient.js'
 import { AI_PROVIDERS } from '../config.js'
 import agent60 from '../agents/agent60.js'
 import agent75 from '../agents/agent75.js'
 import agent90 from '../agents/agent90.js'
 import agentEvaluator from '../agents/agent_evaluator.js'
 import { buildQuestionPrompt, parseQuestions, fitToTypes, TYPE_NAMES, balanceAnswerPositions, planAnswerPositions } from './questionService.js'
-import { evaluateCandidates, parseEvaluation, checkStructure, structuralProblems } from './questionEvaluator.js'
+import { evaluateCandidates, parseEvaluation, checkStructure, structuralProblems, similarity, SIMILAR_QUALITY_BAND, DUPLICATE_SIMILARITY } from './questionEvaluator.js'
+import { showsItsOwnAnswer, avoidRevealedAnswers } from './giveaways.js'
 
 // All available generator agent configs, keyed by agentId for easy lookup
 const AGENTS = {
@@ -95,7 +100,7 @@ const sleep = (ms, signal = null) => new Promise(resolve => {
 // (regenerating a bad answer or a rejected slot) only start if they can still finish in time.
 const GENERATION_BUDGET_MS = Number(process.env.MULTI_AGENT_GENERATION_BUDGET_MS) || 15000
 const TOTAL_BUDGET_MS = Number(process.env.MULTI_AGENT_TOTAL_BUDGET_MS) || 20000
-const EVALUATOR_MIN_MS = 5000
+const EVALUATOR_MIN_MS = 10000 // enough for the other provider to step in if the first one hangs
 // Optional: a run that finishes sooner than this writes a second set of questions and keeps the better
 // ones. Off by default (0): it roughly doubles the time and the AI requests of a quick run.
 const minQualityMs = () => Number(process.env.MULTI_AGENT_MIN_QUALITY_MS ?? 0)
@@ -103,8 +108,13 @@ const minQualityMs = () => Number(process.env.MULTI_AGENT_MIN_QUALITY_MS ?? 0)
 // questions) only as a last resort after all of it.
 const GENERATOR_LITE_BACKUP_MS = 10000
 const EVALUATOR_LITE_BACKUP_MS = 4000
-// Agent 4 is last, so it asks the second provider sooner than the generators do.
-const EVALUATOR_HEDGE_MS = 2000
+// With two providers, how long each one gets for its own job before the other is asked to help. Late
+// enough to keep the work divided, early enough for the helper to still finish in time.
+const GENERATOR_HEDGE_MS = Number(process.env.PROVIDER_HEDGE_AFTER_MS) || 8000
+const EVALUATOR_HEDGE_MS = 5000
+// The other provider's full-size model gets this head start before a Lite model is tried.
+const GENERATOR_LITE_AFTER_HEDGE_MS = 5000
+const EVALUATOR_LITE_AFTER_HEDGE_MS = 2000
 
 const timeUpError = () => new Error('Stopped waiting: this agent was too slow for the time limit')
 
@@ -120,7 +130,6 @@ function untilAborted(signal, promise) {
 }
 
 // Which AI answered, for the teacher: { provider, name, icon, model, smaller }.
-const SMALLER_MODEL = /lite|gpt-oss-20b/i
 const describeSource = ({ provider, model }) => ({
   provider,
   name: AI_PROVIDERS[provider]?.name || provider,
@@ -144,6 +153,7 @@ function findProblems(questions, questionTypes) {
     if (!q) return
     const flags = [...structuralProblems(q, questionTypes[i])]
     if (checkStructure(q, questionTypes[i]).includes('type_mismatch')) flags.push(`type should be ${questionTypes[i]}`)
+    if (showsItsOwnAnswer(q)) flags.push('it shows the numbers that give away its answer, so state it without them')
     if (flags.length > 0) problems.push(`question ${i + 1}: ${flags.join(', ').replace(/_/g, ' ')}`)
   })
   return problems
@@ -159,12 +169,12 @@ function findProblems(questions, questionTypes) {
  * @returns {Promise<Object>}  — { agentId, questions: [...], error: null } or { agentId, questions: [], error: '...' }
  */
 async function runSingleAgent(agentConfig, transcript, cfg) {
-  const { difficulty = 'medium', questionTypes, provider = 'auto', batchId, stats, callModel, previousQuestions = [], answerPositions = null, providers, first, signal = null, deadline = Infinity, onUsable = () => {} } = cfg
+  const { difficulty = 'medium', questionTypes, provider = 'auto', batchId, stats, callModel, previousQuestions = [], turnedDown = [], answerPositions = null, providers, first, signal = null, deadline = Infinity, onUsable = () => {}, noteProblem = () => null, noteAnswer = () => {}, hedgeMs = GENERATOR_HEDGE_MS } = cfg
   const startTime = Date.now()
 
   try {
     // Build the user prompt (injecting the specific agent profile to create true variance)
-    const userPrompt = buildQuestionPrompt(transcript, questionTypes, difficulty, AGENT_PROFILE[agentConfig.agentId] || null, { previousQuestions })
+    const userPrompt = buildQuestionPrompt(transcript, questionTypes, difficulty, AGENT_PROFILE[agentConfig.agentId] || null, { previousQuestions, turnedDown })
 
     console.log(`[multi-agent] Running ${agentConfig.label} (${agentConfig.agentId})...`)
 
@@ -178,11 +188,15 @@ async function runSingleAgent(agentConfig, transcript, cfg) {
         provider,
         providers,
         first,
+        split: providers.length > 1,
+        ...(providers.length > 1 && { hedgeAfterMs: hedgeMs }),
         // No `thinking` limit here: question quality matters more than a few seconds.
-        liteBackupAfterMs: deadline === Infinity ? null : GENERATOR_LITE_BACKUP_MS,
+        liteBackupAfterMs: deadline === Infinity ? null
+          : providers.length > 1 ? hedgeMs + GENERATOR_LITE_AFTER_HEDGE_MS : GENERATOR_LITE_BACKUP_MS,
         maxTokens: maxTokensFor(questionTypes.length),
         isReadable: (text) => parseQuestions(text, questionTypes).length > 0,
-        onAnswer: (source) => { generatedBy = describeSource(source) },
+        onAnswer: (source) => { generatedBy = describeSource(source); noteAnswer(source.provider, agentConfig.shortLabel || agentConfig.label) },
+        onProblem: noteProblem(agentConfig.shortLabel || agentConfig.label),
         signal,
         stats
       }))
@@ -370,6 +384,16 @@ export function resolveQuestionTypes(numQuestions, questionTypeMix) {
 // MULTI_AGENT_REGENERATE_REJECTED=0 to turn it off. Not attempted after this much time, so the
 // request stays inside the 5-minute limit.
 const REGENERATE_REJECTED_SLOTS = process.env.MULTI_AGENT_REGENERATE_REJECTED !== '0'
+// A single rejected question is replaced too, at most this many times and only inside the time budget.
+const MAX_REPLACE_ROUNDS = 2
+const REPLACE_BUDGET_MS = TOTAL_BUDGET_MS + 5000
+// MiniMax answers in 2 to 5 s, so with it a run is held to about 13 s in all, replacements included.
+const FAST_BUDGETS = { generation: 9500, total: 13000, evaluatorMin: 4500, replace: 13000, spares: true }
+// Every agent also writes spare questions, as soon as its own are ready (or it is this slow). They are
+// judged in parallel, so a rejected question can be exchanged without another round.
+const SPARES_AT_LATEST_MS = 4000
+const EVALUATE_AT_ONCE = 3 // candidates per request when MiniMax evaluates
+const FAST_HEDGE_MS = 6000
 const REGENERATE_DEADLINE_MS = Number(process.env.MULTI_AGENT_REGENERATE_DEADLINE_MS) || 120000
 
 // Trim very long transcripts to avoid exhausting the provider's tokens-per-minute quota.
@@ -402,6 +426,8 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
   } = cfg
   const callModel = deps.callModel || callProviders
   const providers = resolveProviders(provider, secondProvider)
+  // Jobs are dealt out in turn: the agents first (0, 1, 2), then Agent 4.
+  const providerForJob = (i) => providers[i % providers.length]
 
   if (!transcript || transcript.trim().length === 0) {
     throw new Error('Transcript is required')
@@ -443,10 +469,23 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
   // One correct-answer position per MCQ slot, shared by every agent (rule 5).
   const answerPositions = planAnswerPositions(questionTypes)
   // Sequential mode exists to go easy on rate limits, so it is not held to the live-class budget.
+  const fast = providers.includes('minimax')
+  const hedgeMs = fast && !process.env.PROVIDER_HEDGE_AFTER_MS ? FAST_HEDGE_MS : GENERATOR_HEDGE_MS
   const budgets = concurrency === 1
-    ? { generation: Infinity, total: Infinity, evaluatorMin: EVALUATOR_MIN_MS, quality: 0 }
-    : { generation: GENERATION_BUDGET_MS, total: TOTAL_BUDGET_MS, evaluatorMin: EVALUATOR_MIN_MS, quality: minQualityMs(), ...deps.budgets }
-  const runCfg = { difficulty, questionTypes, provider, providers, batchId, stats, callModel, previousQuestions, answerPositions }
+    ? { generation: Infinity, total: Infinity, evaluatorMin: EVALUATOR_MIN_MS, quality: 0, replace: Infinity }
+    : { generation: GENERATION_BUDGET_MS, total: TOTAL_BUDGET_MS, evaluatorMin: EVALUATOR_MIN_MS, quality: minQualityMs(), replace: REPLACE_BUDGET_MS, ...(fast && FAST_BUDGETS), ...(deps.budgets && { replace: deps.budgets.total }), ...deps.budgets }
+  // Why a provider did not deliver its share, for the teacher: { provider, name, job, reason }.
+  const providerNotes = []
+  const noteProblem = (job) => ({ provider: id, reason }) => {
+    if (providerNotes.some(n => n.provider === id && n.job === job && n.reason === reason)) return
+    providerNotes.push({ provider: id, name: AI_PROVIDERS[id]?.name || id, job, reason })
+  }
+  // It was only slow and answered after all: nothing to report.
+  const noteAnswer = (id, job) => {
+    const i = providerNotes.findIndex(n => n.provider === id && n.job === job && n.reason.startsWith('no answer after'))
+    if (i >= 0) providerNotes.splice(i, 1)
+  }
+  const runCfg = { hedgeMs, noteProblem, noteAnswer, difficulty, questionTypes, provider, providers, batchId, stats, callModel, previousQuestions, answerPositions }
 
   // Sequential mode keeps the inter-agent buffer to avoid consecutive-request TPM spikes.
   const INTER_AGENT_DELAY_MS = wordCount > 3000 ? 3000 : wordCount > 1000 ? 2000 : 1000
@@ -481,11 +520,12 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
         }
         results[i] = await runAgentWithRetry(AGENTS[validAgents[i]], trimmedTranscript, {
           ...cfgForRun,
-          first: providers[i % providers.length], // split the agents between the providers
+          first: providerForJob(i),
           signal: controller.signal,
           deadline,
           onUsable
         })
+        cfgForRun.onResult?.(validAgents[i], results[i])
       }
     }
     await Promise.all(Array.from({ length: concurrency }, worker))
@@ -493,12 +533,139 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     return results
   }
 
-  const results = await runAllAgents(runCfg, startTime + budgets.generation)
+  const evaluate = async (resultsToJudge, typesToJudge, { sameSetQuestions = [], minMs = budgets.evaluatorMin, endAt = startTime + budgets.total, onProblem = noteProblem('Evaluation'), judge = null } = {}) => {
+    let evaluatedBy = null
+    const outcome = await evaluateCandidates({
+      agentResults: resultsToJudge,
+      questionTypes: typesToJudge,
+      transcript: trimmedTranscript,
+      previousQuestions, // only what was really asked in this room
+      sameSetQuestions,  // chosen for other slots of this run
+      difficulty, // the teacher's difficulty setting (approval rule 3 tie-break)
+      // One retry on a transient rate-limit / high-demand error, so a momentary 503 doesn't
+      // leave the teacher without recommendations.
+      callModel: async (userPrompt) => {
+        const budgetMs = Math.max(minMs, endAt - Date.now())
+        const signal = budgetMs === Infinity ? null : AbortSignal.timeout(budgetMs)
+        const hedgeAfterMs = Math.min(EVALUATOR_HEDGE_MS, budgetMs * 0.3)
+        const candidateCount = Object.values(resultsToJudge).reduce((n, r) => n + r.questions.length, 0)
+        const ask = (prompt) => untilAborted(signal, callModel({
+          userPrompt: prompt,
+          systemInstruction: agentEvaluator.systemInstruction,
+          provider: judge || provider,
+          providers: judge ? [judge] : providers,
+          first: judge || providerForJob(validAgents.length),
+          split: !judge && providers.length > 1,
+          hedgeAfterMs,
+          liteBackupAfterMs: !signal ? null
+            : providers.length > 1 ? hedgeAfterMs + EVALUATOR_LITE_AFTER_HEDGE_MS : EVALUATOR_LITE_BACKUP_MS,
+          maxTokens: 800 + 250 * candidateCount,
+          signal,
+          temperature: 0.2,
+          jsonMode: true,
+          thinking: 'low', // scoring needs little deliberation; keeps Agent 4 fast
+          isReadable: (text) => !!parseEvaluation(text),
+          onAnswer: (source) => { evaluatedBy = describeSource(source); noteAnswer(source.provider, 'Evaluation') },
+          onProblem,
+          stats
+        }))
+        // MiniMax needs 4 to 9 s to write about nine questions in one answer. Several requests at once,
+        // each seeing every question but reporting on a few, give the same evaluation in about 3 s.
+        const call = async () => {
+          const ids = [...new Set([...userPrompt.matchAll(/^\[(C\d+)\]/gm)].map(m => m[1]))]
+          if ((judge || providerForJob(validAgents.length)) !== 'minimax' || ids.length <= EVALUATE_AT_ONCE || concurrency === 1) return ask(userPrompt)
+          const parts = []
+          for (let i = 0; i < ids.length; i += EVALUATE_AT_ONCE) parts.push(ids.slice(i, i + EVALUATE_AT_ONCE))
+          const answers = await Promise.allSettled(parts.map(part =>
+            ask(`${userPrompt}\n\nIn this answer, return the evaluations of ${part.join(', ')} only. The other candidates are listed so that you can compare and spot duplicates.`)))
+          const evaluations = answers.flatMap((a, i) =>
+            (a.status === 'fulfilled' && parseEvaluation(a.value) || []).filter(e => parts[i].includes(String(e?.id || '').trim())))
+          const failed = answers.find(a => a.status === 'rejected')
+          if (evaluations.length === 0 && failed) throw failed.reason
+          return JSON.stringify({ evaluations })
+        }
+        // Up to 2 quick retries for a 503 spike; 1 retry (honouring the provider's wait) for a 429.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const text = await call()
+            // Not valid JSON: ask once more, it is nearly always fine the second time.
+            if (attempt > 0 || parseEvaluation(text)) return text
+            console.warn('[multi-agent] The evaluation could not be read; asking once more')
+            continue
+          } catch (err) {
+            if (signal?.aborted) throw new Error('Agent 4 ran out of time')
+            const busy = isBusyError(err.message)
+            if (!isRateLimitError(err.message) || attempt >= (busy ? 2 : 1)) throw err
+            const delay = busy
+              ? BUSY_RETRY_DELAYS[attempt] + Math.floor(Math.random() * 500)
+              : Math.min(retryDelayFor(err.message, EVALUATOR_RETRY_MS), MAX_RETRY_WAIT_MS)
+            console.log(`[multi-agent] Evaluator ${busy ? 'got 503 (busy)' : 'hit rate limit'}, retry ${attempt + 1} in ${delay}ms...`)
+            await sleep(delay, signal)
+          }
+        }
+      }
+    })
+    if (!outcome.meta.error) outcome.results.forEach(r => { r.evaluatedBy = evaluatedBy })
+    return outcome
+  }
+
+  // Spare questions, written and judged by MiniMax while the normal run goes on: agentId → promise of
+  // [{ question, entry, result }], only those Agent 4 approves.
+  const spares = {}
+  const stopSpares = new AbortController()
+  const known = {} // agentId → its first questions, once ready
+  const writeSpares = async (id) => {
+    const endAt = startTime + budgets.total
+    const writeUntil = endAt - 3000
+    const written = Object.values(known).flat().map(q => q.question)
+    const result = await runAgentWithRetry(AGENTS[id], trimmedTranscript, {
+      ...runCfg,
+      noteAnswer: () => {},
+      noteProblem: () => () => {},
+      provider: 'minimax',
+      providers: ['minimax'],
+      first: 'minimax',
+      batchId: `${batchId}_s`,
+      previousQuestions: [...previousQuestions, ...written],
+      signal: AbortSignal.any([stopSpares.signal, AbortSignal.timeout(Math.max(0, writeUntil - Date.now()))]),
+      deadline: writeUntil
+    })
+    const questions = result.questions.map(q => (q && !showsItsOwnAnswer(q) ? q : null))
+    if (stopSpares.signal.aborted || !questions.some(Boolean)) return []
+    const { results: judged } = await evaluate({ [id]: { ...result, questions } }, questionTypes,
+      { sameSetQuestions: (known[id] || []).map(q => q.question), minMs: 0, endAt, onProblem: () => {}, judge: 'minimax' })
+    return judged.filter(e => e.status === 'recommended')
+      .map(e => ({ question: questions[e.questionIndex], entry: e.candidates[0], result: e }))
+  }
+  const startSpares = (id) => {
+    if (budgets.spares && !spares[id]) spares[id] = writeSpares(id).catch(() => [])
+  }
+
+  const spareTimers = budgets.spares ? validAgents.map((id, i) => setTimeout(startSpares, SPARES_AT_LATEST_MS + i * STAGGER_MS, id)) : []
+  const results = await runAllAgents({
+    ...runCfg,
+    onResult: (id, result) => {
+      known[id] = result.questions.filter(Boolean)
+      startSpares(id)
+    }
+  }, startTime + budgets.generation)
+  spareTimers.forEach(clearTimeout)
 
   // Insert in the requested order so the response shape is stable regardless of finish order.
   validAgents.forEach((agentId, i) => {
     agentResults[agentId] = results[i]
     if (results[i].error) errors.push({ agentId, error: results[i].error })
+  })
+  // Still giving away its own answer after the agent's second try: left out before the evaluation, so it
+  // cannot be recommended, as long as another agent has a question for that slot.
+  questionTypes.forEach((_, slot) => {
+    for (const result of Object.values(agentResults)) {
+      const q = result.questions[slot]
+      if (!q || !showsItsOwnAnswer(q)) continue
+      if (!Object.values(agentResults).some(o => o !== result && o.questions[slot] && !showsItsOwnAnswer(o.questions[slot]))) continue
+      result.questions[slot] = null
+      result.withheld = { ...result.withheld, [slot]: 'the numbers in it give away the answer' }
+    }
   })
   const firstGenerationMs = Date.now() - startTime
   const generationElapsed = (firstGenerationMs / 1000).toFixed(1)
@@ -509,65 +676,14 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
   let evaluatorResults = []
   let evaluatorMeta = { elapsed: '0.0', error: null, evaluatedCount: 0 }
   let regeneration = null
+  let replacedCount = 0
+  let sparesUsed = 0
 
   if (successfulResults.length > 0) {
     if (concurrency === 1) {
       const evalDelayMs = wordCount > 3000 ? 3000 : 2000
       console.log(`[multi-agent] Waiting ${evalDelayMs}ms before evaluator agent...`)
       await sleep(evalDelayMs)
-    }
-
-    const evaluate = async (resultsToJudge, typesToJudge, { sameSetQuestions = [], minMs = budgets.evaluatorMin } = {}) => {
-      let evaluatedBy = null
-      const outcome = await evaluateCandidates({
-        agentResults: resultsToJudge,
-        questionTypes: typesToJudge,
-        transcript: trimmedTranscript,
-        previousQuestions, // only what was really asked in this room
-        sameSetQuestions,  // chosen for other slots of this run
-        difficulty, // the teacher's difficulty setting (approval rule 3 tie-break)
-        // One retry on a transient rate-limit / high-demand error, so a momentary 503 doesn't
-        // leave the teacher without recommendations.
-        callModel: async (userPrompt) => {
-          const budgetMs = Math.max(minMs, startTime + budgets.total - Date.now())
-          const signal = budgetMs === Infinity ? null : AbortSignal.timeout(budgetMs)
-          const candidateCount = Object.values(resultsToJudge).reduce((n, r) => n + r.questions.length, 0)
-          const call = () => untilAborted(signal, callModel({
-            userPrompt,
-            systemInstruction: agentEvaluator.systemInstruction,
-            provider,
-            providers,
-            first: fastestProvider(providers),
-            hedgeAfterMs: EVALUATOR_HEDGE_MS,
-            liteBackupAfterMs: signal ? EVALUATOR_LITE_BACKUP_MS : null,
-            maxTokens: 800 + 250 * candidateCount,
-            signal,
-            temperature: 0.2,
-            jsonMode: true,
-            thinking: 'low', // scoring needs little deliberation; keeps Agent 4 fast
-            isReadable: (text) => !!parseEvaluation(text),
-          onAnswer: (source) => { evaluatedBy = describeSource(source) },
-            stats
-          }))
-          // Up to 2 quick retries for a 503 spike; 1 retry (honouring the provider's wait) for a 429.
-          for (let attempt = 0; ; attempt++) {
-            try {
-              return await call()
-            } catch (err) {
-              if (signal?.aborted) throw new Error('Agent 4 ran out of time')
-              const busy = isBusyError(err.message)
-              if (!isRateLimitError(err.message) || attempt >= (busy ? 2 : 1)) throw err
-              const delay = busy
-                ? BUSY_RETRY_DELAYS[attempt] + Math.floor(Math.random() * 500)
-                : Math.min(retryDelayFor(err.message, EVALUATOR_RETRY_MS), MAX_RETRY_WAIT_MS)
-              console.log(`[multi-agent] Evaluator ${busy ? 'got 503 (busy)' : 'hit rate limit'}, retry ${attempt + 1} in ${delay}ms...`)
-              await sleep(delay, signal)
-            }
-          }
-        }
-      })
-      if (!outcome.meta.error) outcome.results.forEach(r => { r.evaluatedBy = evaluatedBy })
-      return outcome
     }
 
     const { results: evalResults, meta } = await evaluate(agentResults, questionTypes)
@@ -578,6 +694,59 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     console.log(`[multi-agent] Evaluator returned ${evaluatorResults.length} slot result(s) in ${meta.elapsed}s ` +
       `on ${meta.contextWords} words${meta.excerpted ? ' (relevant excerpts)' : ''} ` +
       `(${evaluatorResults.map(r => `${r.questionIndex}:${r.status}${r.recommendedAgentId ? '→' + r.recommendedAgentId : ''}`).join(', ')})`)
+
+    // An agent sometimes writes the same question for two slots. The copy is replaced as well: the one
+    // that is not recommended, or the later of the two.
+    const isRecommended = (id, slot) => evaluatorResults.some(r => r.questionIndex === slot && r.recommendedAgentId === id)
+    const sameAsOwn = (id, slot, text) => (agentResults[id]?.questions || []).findIndex((q, i) =>
+      i !== slot && q && similarity(q.question, text) >= DUPLICATE_SIMILARITY)
+    const isOwnCopy = (id, slot) => {
+      const question = agentResults[id]?.questions?.[slot]?.question
+      const other = question && !isRecommended(id, slot) ? sameAsOwn(id, slot, question) : -1
+      return other >= 0 && (isRecommended(id, other) || other < slot)
+    }
+    const belowBar = (c) => c.score !== null && ['rejected', 'needs_review'].includes(c.verdict)
+    const whyRejected = (c, copy = false) => (copy ? 'it is the same as another question in this set' : c.flags.includes('repeats_earlier_question') || c.flags.includes('overlaps_this_set')
+      ? 'it repeats an idea that was already asked' : c.note || 'its quality was too low')
+
+    // Exchange every question that is missing, below the bar or a copy for an approved spare of the same agent.
+    const useSpares = async () => {
+      const cardsToFix = () => evaluatorResults.flatMap(r => (r.status === 'unavailable' ? [] : validAgents
+        .filter(id => {
+          const c = r.candidates.find(x => x.agentId === id)
+          return !agentResults[id].questions[r.questionIndex] || (c && belowBar(c)) || isOwnCopy(id, r.questionIndex)
+        }).map(id => ({ r, id }))))
+      const cards = cardsToFix()
+      if (cards.length === 0) return
+      let timer
+      const timeUp = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, startTime + budgets.total - Date.now())) })
+      await Promise.race([timeUp, Promise.all(cards.map(({ id }) => spares[id]))])
+      clearTimeout(timer)
+      for (const { r, id } of cards) {
+        const slot = r.questionIndex
+        const ready = await Promise.race([spares[id], Promise.resolve([])]) || []
+        const picks = evaluatorResults.filter(x => x !== r).map(x => agentResults[x.recommendedAgentId]?.questions?.[x.questionIndex]?.question).filter(Boolean)
+        const at = ready.findIndex(({ question }) => question.type === questionTypes[slot] && sameAsOwn(id, slot, question.question) < 0 &&
+          !picks.some(p => similarity(p, question.question) >= DUPLICATE_SIMILARITY))
+        if (at < 0) continue
+        const [{ question, entry, result }] = ready.splice(at, 1)
+        const agent = agentResults[id]
+        if (agent.error) {
+          agent.error = null
+          errors.splice(errors.findIndex(e => e.agentId === id), 1)
+        }
+        agent.questions = questionTypes.map((_, i) => (i === slot ? question : agent.questions[i] || null))
+        if (agent.withheld) delete agent.withheld[slot]
+        const isPick = r.status !== 'recommended'
+        r.candidates = [...r.candidates.filter(c => c.agentId !== id).map(c => (isPick && c.verdict === 'recommended' ? { ...c, verdict: 'needs_review' } : c)),
+          { ...entry, verdict: isPick ? 'recommended' : 'acceptable', replaced: true }]
+        if (isPick) Object.assign(r, { ...result, questionIndex: slot, candidates: r.candidates })
+        sparesUsed++
+      }
+      if (sparesUsed > 0) console.log(`[multi-agent] Used ${sparesUsed} spare question(s) for ${cards.length} rejected or missing one(s)`)
+    }
+    if (budgets.spares && !evaluatorMeta.error) await useSpares()
+    stopSpares.abort()
 
     // Regenerate only the given slots: new candidates from every agent, judged again by Agent 4,
     // then merged back into agentResults / evaluatorResults at the same slot positions.
@@ -670,6 +839,117 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
       console.log(`[multi-agent] Done in ${((Date.now() - startTime) / 1000).toFixed(1)}s; using the spare time for a second set of questions`)
       regeneration = await regenerateSlots(slotsToRedo)
     }
+
+    // One question of a slot can be rejected while another is approved. The agent that wrote it writes
+    // a new one, told why, and Agent 4 judges that by the same rules. It is used only if it passes;
+    // otherwise the original stays, with its real verdict.
+    const failedTries = [] // replacements that did not pass either: { agentId, slot, question, reason }
+    let replaceRounds = 0
+    const replaceRejected = async () => {
+      const todo = {} // agentId → [{ slot, question, reason }]
+      for (const r of evaluatorResults) {
+        // A slot that failed completely was already written again, unless there was no time for that.
+        if (r.status === 'unavailable' || (r.status !== 'recommended' && r.regenerated)) continue
+        for (const c of r.candidates) {
+          const question = agentResults[c.agentId]?.questions?.[r.questionIndex]?.question
+          const copy = !belowBar(c) && isOwnCopy(c.agentId, r.questionIndex)
+          if (!question || (!belowBar(c) && !copy)) continue
+          ;(todo[c.agentId] ||= []).push({ slot: r.questionIndex, question, reason: whyRejected(c, copy) })
+        }
+      }
+      const ids = Object.keys(todo)
+      if (ids.length === 0) return null
+      // Fewer questions than the first time, so about half as long; it is stopped at the limit anyway.
+      const judgeMs = Math.min(evaluatorMs, Math.max(3000, evaluatorMs / 2))
+      const endAt = startTime + budgets.replace
+      const expectedMs = Math.max(...ids.map(id => Number(agentResults[id].elapsed) * 1000)) / 2 + judgeMs
+      if (Date.now() + expectedMs > endAt || Date.now() - startTime > REGENERATE_DEADLINE_MS) {
+        console.log(`[multi-agent] No time left to replace the rejected question(s) of ${ids.join(', ')}`)
+        return null
+      }
+
+      const slots = [...new Set(ids.flatMap(id => todo[id].map(t => t.slot)))].sort((a, b) => a - b)
+      const picks = evaluatorResults.map(r => agentResults[r.recommendedAgentId]?.questions?.[r.questionIndex]?.question).filter(Boolean)
+      const deadline = endAt - judgeMs
+      const signal = deadline === Infinity ? null : AbortSignal.timeout(Math.max(0, deadline - Date.now()))
+      const subResults = {}
+      const rewrite = async (id) => {
+        const mine = todo[id]
+        const result = await runAgentWithRetry(AGENTS[id], trimmedTranscript, {
+          ...runCfg,
+          noteAnswer: () => {},
+          noteProblem: () => () => {}, // the notes are about the questions the teacher was first given
+          questionTypes: mine.map(t => questionTypes[t.slot]),
+          answerPositions: mine.map(t => answerPositions[t.slot]),
+          batchId: `${batchId}_n${++replaceRounds}`,
+          // Its own other questions too, or it writes one of those again.
+          previousQuestions: [...new Set([...previousQuestions, ...picks,
+            ...agentResults[id].questions.filter((q, i) => q && !mine.some(t => t.slot === i)).map(q => q.question)])],
+          turnedDown: [...mine, ...failedTries.filter(t => t.agentId === id && mine.some(m => m.slot === t.slot))],
+          first: providerForJob(validAgents.indexOf(id)),
+          signal,
+          deadline
+        })
+        const questions = slots.map(slot => result.questions[mine.findIndex(t => t.slot === slot)] || null)
+        subResults[id] = { ...result, questions }
+      }
+      if (concurrency === 1) for (const id of ids) await rewrite(id)
+      else await Promise.all(ids.map(rewrite))
+      if (!Object.values(subResults).some(r => r.questions.some(Boolean))) return 0
+
+      const { results: judged } = await evaluate(subResults, slots.map(i => questionTypes[i]), { sameSetQuestions: picks, minMs: 0, endAt, onProblem: () => {} })
+      let replaced = 0
+      for (const e of judged) {
+        const slot = slots[e.questionIndex]
+        const old = evaluatorResults.find(r => r.questionIndex === slot)
+        for (const c of e.candidates) {
+          const question = subResults[c.agentId].questions[e.questionIndex]
+          const passed = c.verdict === 'acceptable' || (c.verdict === 'recommended' && e.status === 'recommended')
+          if (!question || !todo[c.agentId].some(t => t.slot === slot)) continue
+          const copy = passed && sameAsOwn(c.agentId, slot, question.question) >= 0
+          if (!passed || copy || showsItsOwnAnswer(question)) {
+            failedTries.push({ agentId: c.agentId, slot, question: question.question, reason: whyRejected(c, copy) })
+            continue
+          }
+          agentResults[c.agentId].questions[slot] = question
+          const entry = { ...c, verdict: 'acceptable', replaced: true }
+          old.candidates = old.candidates.map(o => (o.agentId === c.agentId ? entry : o))
+          replaced++
+          // Clearly better than the current pick: recommend it instead.
+          const hadPick = old.status === 'recommended'
+          if (e.status === 'recommended' && e.recommendedAgentId === c.agentId &&
+            (!hadPick || (e.autoLaunchable && c.score > old.score + SIMILAR_QUALITY_BAND))) {
+            old.candidates = old.candidates.map(o => ({ ...o, ...(o.verdict === 'recommended' && { verdict: hadPick ? 'acceptable' : 'needs_review' }), ...(o === entry && { verdict: 'recommended' }) }))
+            const { recommendedAgentId, recommendedQuestionId, score, reasoning, agentLabel, agentColor, agentIcon, evaluatedBy, autoLaunchable } = e
+            Object.assign(old, { recommendedAgentId, recommendedQuestionId, score, reasoning, agentLabel, agentColor, agentIcon, evaluatedBy, autoLaunchable, borrowed: false, status: 'recommended', fallback: false })
+          }
+        }
+      }
+      console.log(`[multi-agent] Replaced ${replaced} rejected question(s)`)
+      return replaced
+    }
+    if (REGENERATE_REJECTED_SLOTS && !evaluatorMeta.error) {
+      for (let round = 0; round < MAX_REPLACE_ROUNDS; round++) {
+        const n = await replaceRejected()
+        if (n === null) break
+        replacedCount += n
+      }
+      // Still below the bar: leave it out, as long as the slot has an approved question to use. A slot
+      // without one keeps everything, with the real verdicts, so the teacher can decide.
+      for (const r of evaluatorResults) {
+        if (r.status !== 'recommended') continue
+        for (const c of r.candidates) {
+          const copy = !belowBar(c) && isOwnCopy(c.agentId, r.questionIndex)
+          if (!belowBar(c) && !copy) continue
+          const result = agentResults[c.agentId]
+          result.questions[r.questionIndex] = null
+          result.withheld = { ...result.withheld, [r.questionIndex]: whyRejected(c, copy) }
+          r.candidates = r.candidates.filter(o => o !== c)
+        }
+      }
+    }
+    const changed = avoidRevealedAnswers(evaluatorResults, agentResults)
+    if (changed > 0) console.log(`[multi-agent] Changed ${changed} recommendation(s): one question gave away another's answer`)
   } else {
     console.warn('[multi-agent] Skipping evaluator — all generator agents failed.')
   }
@@ -690,6 +970,9 @@ export async function generateMultiAgentQuestions(transcript, cfg = {}, deps = {
     agentResults,
     evaluatorResults,
     evaluatorError: evaluatorMeta.error,
+    providerNotes,
+    sparesUsed, // rejected or missing questions exchanged for an approved spare
+    replaced: replacedCount, // single rejected questions exchanged for ones that passed
     regeneration, // null, or { slots, recovered, elapsed } when rejected slots were regenerated
     errors,
     totalElapsed,

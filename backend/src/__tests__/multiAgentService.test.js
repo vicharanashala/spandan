@@ -7,9 +7,11 @@ import agentEvaluator from '../agents/agent_evaluator.js'
 const transcript = 'Photosynthesis converts light energy into chemical energy. Chlorophyll absorbs red and blue light. ' +
   'The Calvin cycle fixes carbon dioxide into sugar. Stomata regulate gas exchange in leaves.'
 
+// A different topic per question: an agent's near-identical questions count as copies and are replaced.
+const TOPICS = ['chlorophyll absorbing light', 'carbon dioxide fixation', 'stomata gas exchange', 'chemical energy storage', 'sugar production']
 const makeQuestion = (type, n, tag) => type === 'TF'
-  ? { type, question: `${tag} statement ${n}?`, options: [{ text: 'True', isCorrect: n % 2 === 0 }, { text: 'False', isCorrect: n % 2 === 1 }], explanation: 'x' }
-  : { type, question: `${tag} question ${n} about chlorophyll?`, options: ['red light', 'green light', 'heat', 'sound'].map((t, i) => ({ text: `${t} ${n}`, isCorrect: i === 0 })), explanation: 'x' }
+  ? { type, question: `${tag} statement ${n} on ${TOPICS[n % 5]}?`, options: [{ text: 'True', isCorrect: n % 2 === 0 }, { text: 'False', isCorrect: n % 2 === 1 }], explanation: 'x' }
+  : { type, question: `${tag} question ${n} about ${TOPICS[n % 5]}?`, options: ['red light', 'green light', 'heat', 'sound'].map((t, i) => ({ text: `${t} ${n}`, isCorrect: i === 0 })), explanation: 'x' }
 
 // Reads the requested types from the prompt ("1. MCQ: ...", "2. T/F: ...") and answers them.
 const requestedTypes = (prompt) => [...prompt.matchAll(/^\d+\. (MCQ|T\/F|MSQ):/gm)].map(m => (m[1] === 'T/F' ? 'TF' : m[1]))

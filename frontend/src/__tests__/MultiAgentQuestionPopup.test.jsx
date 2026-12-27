@@ -51,6 +51,18 @@ describe('MultiAgentQuestionPopup evaluator states', () => {
     expect(container.textContent).toMatch(/Evaluated by\s+Groq · gpt-oss-120b/)
   })
 
+  it('says when a question was left out because it did not pass the check', () => {
+    const results = { ...agentResults, agent_3: { ...agentResults.agent_3, questions: [null], withheld: { 0: 'it repeats an idea that was already asked' } } }
+    const { container } = renderPopup([], { agentResults: results })
+    expect(container.textContent).toContain('did not pass the AI check, so it was left out: it repeats an idea')
+    expect(container.textContent).not.toContain('Not recommended')
+  })
+
+  it('says why an AI did not do its share', () => {
+    const { container } = renderPopup([], { providerNotes: [{ provider: 'openrouter', name: 'OpenRouter', job: 'Evaluation', reason: 'no answer after 5s' }] })
+    expect(container.textContent).toContain('OpenRouter (Evaluation): no answer after 5s')
+  })
+
   it('shows no recommendation (and no star) when no candidate is good enough', () => {
     renderPopup([{
       questionIndex: 0, status: 'no_good_candidate', recommendedAgentId: null, score: null,

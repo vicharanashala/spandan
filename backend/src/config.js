@@ -18,6 +18,8 @@ export const config = {
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   googleApiKey: process.env.GOOGLE_API_KEY || '',
   groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+  openrouterApiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
+  nvidiaApiKey: (process.env.NVIDIA_API_KEY || '').trim(),
   nodeEnv: process.env.NODE_ENV || 'development'
 }
 
@@ -51,5 +53,15 @@ export const AI_PROVIDERS = {
     name: 'Groq',
     enabled: !!config.groqApiKey,
     icon: '🟣'
+  },
+  openrouter: {
+    name: 'OpenRouter',
+    enabled: !!config.openrouterApiKey,
+    icon: '🟡'
+  },
+  nvidia: {
+    name: 'NVIDIA',
+    enabled: !!config.nvidiaApiKey,
+    icon: '🟩'
   }
 }

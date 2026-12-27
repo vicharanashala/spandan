@@ -5,7 +5,7 @@ const realFetch = global.fetch
 beforeAll(async () => {
   Object.assign(process.env, {
     GOOGLE_API_KEY: 'AIzaSyTESTKEY', GROQ_API_KEY: 'gsk_TESTKEY',
-    MINIMAX_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GROQ_MODELS: 'big,mid,small'
+    NVIDIA_API_KEY: '', MINIMAX_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', OPENROUTER_API_KEY: '', GROQ_MODELS: 'big,mid,small'
   })
   ;({ callGemini, _resetGeminiClientState: resetState } = await import('../agents/geminiClient.js'))
   ;({ callProviders, resolveProviders, _resetProviderRaceState: resetRace } = await import('../agents/providerRace.js'))
@@ -190,11 +190,11 @@ it('reports which AI wrote each question and which one evaluated them', async ()
     return isGroq ? groqOk(text) : { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) }
   }
   const res = await generateMultiAgentQuestions('Chlorophyll absorbs light in leaves.', { numQuestions: 1, questionTypeMix: { MCQ: 100 }, provider: 'google', secondProvider: 'groq' })
+  expect(res.evaluatorResults[0].evaluatedBy.name).toBe('Groq')
   const by = (a) => res.agentResults[a].questions[0].generatedBy
   expect([by('agent_1').name, by('agent_2').name, by('agent_3').name]).toEqual(['Gemini', 'Groq', 'Gemini'])
   expect(by('agent_2').model).toBe('big')
   expect(res.agentResults.agent_2.questions[0].question).toMatch(/groq/)
-  expect(['Gemini', 'Groq']).toContain(res.evaluatorResults[0].evaluatedBy.name)
 })
 
 describe('time budget', () => {
@@ -219,7 +219,7 @@ describe('time budget', () => {
   it('splits the agents between the two providers', async () => {
     const log = []
     await run(stub({}, log), {})
-    expect(Object.fromEntries(log)).toMatchObject({ 1: 'google', 2: 'groq', 3: 'google' })
+    expect(Object.fromEntries(log)).toMatchObject({ 1: 'google', 2: 'groq', 3: 'google', eval: 'groq' })
   })
   describe('quick run: second set of questions', () => {
     // Round 1 questions say "first", round 2 "second"; scores decides how Agent 4 rates each.

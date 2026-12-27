@@ -1,7 +1,7 @@
 /**
  * Shared AI API client for multi-agent question generation.
  *
- * Supports Gemini, Groq, MiniMax, OpenAI, and Anthropic. To use two providers at once see
+ * Supports Gemini, Groq, OpenRouter, NVIDIA, MiniMax, OpenAI, and Anthropic. To use two providers at once see
  * providerRace.js.
  * Automatically resolves Gemini model names and falls back to MiniMax/OpenAI if Google API fails or has no key.
  */
@@ -51,11 +51,11 @@ export function classifyGemini429(errorText) {
 const providerCooldownUntil = {}
 const PROVIDER_COOLDOWN_MS = 10 * 60 * 1000
 const isAccountError = (msg) =>
-  /insufficient_quota|credit_balance_exhausted|invalid_api_key|incorrect api key|\(401\)|\(403\)/i.test(msg || '')
+  /insufficient_quota|credit_balance_exhausted|invalid_api_key|incorrect api key|\(401\)|\(402\)|\(403\)/i.test(msg || '')
 
 // Is this provider configured and not skipped after an account error?
 export const PROVIDER_KEYS = {
-  google: 'googleApiKey', groq: 'groqApiKey', anthropic: 'anthropicApiKey', minimax: 'minimaxApiKey', openai: 'openaiApiKey'
+  google: 'googleApiKey', groq: 'groqApiKey', openrouter: 'openrouterApiKey', nvidia: 'nvidiaApiKey', anthropic: 'anthropicApiKey', minimax: 'minimaxApiKey', openai: 'openaiApiKey'
 }
 export const isProviderUsable = (id) =>
   !!config[PROVIDER_KEYS[id]] && !((providerCooldownUntil[id] || 0) > Date.now())
@@ -88,87 +88,202 @@ function recordUsage(stats, inputTokens, outputTokens) {
   if (Number.isFinite(outputTokens)) stats.outputTokens = (stats.outputTokens || 0) + outputTokens
 }
 
-/**
- * Call MiniMax API (supports Vicharanashala / Samagama gateway or official MiniMax)
- */
-async function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, stats = null, signal = null }) {
-  const apiKey = config.minimaxApiKey
-  if (!apiKey) {
-    throw new Error('MiniMax API key not configured. Set MINIMAX_API_KEY in your .env file.')
-  }
+// Try one provider's models, best first: the next one starts at once when one fails, or alongside it when it
+// has not answered after MODEL_HEDGE_AFTER_MS. The first answer wins and the other request is cancelled.
+const MODEL_HEDGE_AFTER_MS = 5000
+function raceModels({ label, models, cooldownUntil, ask, mainOnly, used, signal, hedgeMs = MODEL_HEDGE_AFTER_MS }) {
+  const ready = models.filter(m => !((cooldownUntil.get(m) || 0) > Date.now()))
+  const queue = mainOnly ? ready.filter(m => !SMALLER_MODEL.test(m)) : [...ready]
+  const smallerLeft = mainOnly && queue.length < ready.length
 
-  const isSamagamaKey = apiKey.startsWith('sk_live_')
-  const url = isSamagamaKey
-    ? 'https://api.vicharanashala.ai/v1/chat/completions'
-    : 'https://api.minimax.io/v1/text/chatcompletion_v2'
-  const modelName = isSamagamaKey ? 'minimaxm27' : 'MiniMax-M2.7'
+  return new Promise((resolve, reject) => {
+    const race = new AbortController() // stops the slower model once one has answered
+    let running = 0
+    let settled = false
+    let hedgeTimer = null
+    let lastError = null
+    const finish = (fn) => {
+      if (settled) return
+      settled = true
+      clearTimeout(hedgeTimer)
+      signal?.removeEventListener('abort', onAbort)
+      race.abort()
+      fn()
+    }
+    const onAbort = () => finish(() => reject(new Error('cancelled')))
+    if (signal?.aborted) return onAbort()
+    signal?.addEventListener('abort', onAbort, { once: true })
 
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${apiKey}`,
-    'x-api-key': apiKey
-  }
+    const giveUp = () => {
+      if (smallerLeft) return reject(onlySmallerModels(`${label}: ${lastError?.message || 'full-size models are rate-limited'}`))
+      if (lastError) return reject(lastError)
+      const waitMs = Math.min(...models.map(m => cooldownUntil.get(m) || 0)) - Date.now()
+      reject(new Error(waitMs <= RETRYABLE_WAIT_MS
+        ? `${label} API error (429): rate-limited (retry in ~${Math.max(1, Math.ceil(waitMs / 1000))}s)`
+        : `${label}: no model is available right now`))
+    }
+    const launchNext = () => {
+      if (settled) return
+      clearTimeout(hedgeTimer)
+      const model = queue.shift()
+      if (!model) {
+        if (running === 0) finish(giveUp)
+        return
+      }
+      running++
+      ask(model, race.signal)
+        .then(text => finish(() => {
+          if (used) used.model = model
+          resolve(text)
+        }))
+        .catch(err => {
+          running--
+          if (settled) return
+          lastError = err
+          console.warn(`[aiClient] ${err.message.slice(0, 200)}`)
+          if (err.fatal) return finish(() => reject(err))
+          launchNext()
+        })
+      if (queue.length > 0) hedgeTimer = setTimeout(launchNext, hedgeMs)
+    }
+    launchNext()
+  })
+}
 
-  const messages = []
-  if (systemInstruction && systemInstruction.trim().length > 0) {
-    messages.push({ role: 'system', content: systemInstruction })
-  }
-  messages.push({ role: 'user', content: userPrompt })
+// --- MiniMax ------------------------------------------------------------------------------------
+// Direct keys (platform.minimax.io) and Samagama gateway keys (sk_live_..., booked for a time slot at
+// samagama.in/platform; the older api.vicharanashala.ai address no longer answers). For a key from
+// another server, set MINIMAX_BASE_URL (up to and including /v1) and MINIMAX_MODELS (comma-separated, best first).
+const MINIMAX_TIMEOUT_MS = 60000
+// Left alone, these models think for longer than a live class can wait. M3 only has thinking on or off: one
+// question took 9 to 50 s with it and about 2 s without, so it is off unless MINIMAX_REASONING is set.
+const isM3 = (model) => /m3$/i.test(model)
+const minimaxThinking = (model, effort) => {
+  if (isM3(model)) return { thinking: { type: process.env.MINIMAX_REASONING ? 'adaptive' : 'disabled' } }
+  return { reasoning_effort: effort || process.env.MINIMAX_REASONING || 'low' }
+}
+// With thinking off, M3 plans its questions in a few lines first. It takes 2 to 4 s instead of 2, and avoids
+// questions with a debatable answer. (Asking it to review its own draft changed nothing.)
+const M3_PLAN = `Before the JSON, plan in plain text (at most 100 words in total, no curly or square brackets). For each question:
+1. If questions are listed above as already asked, note the ideas they cover: those ideas are not allowed again, even reworded, reversed or as another question type. Pick a different idea from the transcript that best fits the level you were asked for, and a different idea for each question in this set. If that level asks for reasoning, use a link the transcript itself makes (a cause, a condition, an exception, a contrast or a sequence it states) and ask what follows from it, not something one sentence already answers word for word.
+2. Never add a link of your own: do not claim a reason, purpose, aim, mechanism, result or importance ("because", "in order to", "the main purpose", "guarantees") unless the transcript says it. Two facts standing near each other are not cause and effect.
+3. Work out the correct answer yourself and make sure the transcript proves it.
+4. Make each wrong option a mistake a student could really make, and check that none of them could be defended.
+Then write the JSON exactly in the format described above. All the rules above still apply.`
+// Left to itself M3 makes nearly every True/False statement true, against the prompt's half-and-half rule. It is
+// told which kind of statement to aim for, but not the key: given the key, it marked true statements False.
+const m3TrueFalse = () => {
+  const [first, second] = Math.random() < 0.5 ? ['True', 'False'] : ['False', 'True']
+  return `For any True/False questions: aim for a ${first} statement first, then a ${second} one, and so on in turn. For a false statement, note the true fact in your plan, then change its key point (the cause, the direction, the part responsible or the result) into something the transcript clearly contradicts; something it merely does not mention is not false, so do not use it. Decide the answer LAST: read the finished statement on its own and compare it with the transcript. If the transcript agrees with it, the correct answer is True, even if you were aiming for a false one. In the JSON of a True/False question, add one more field, "check", straight after "question" and before "options": "The transcript says <the matching fact>, so the statement is <True or False>". Then mark exactly that option as correct.`
+}
+// About 1 in 6 requests to the Samagama gateway never gets an answer, while the others take 2 to 5 s. So a
+// slow request is sent again (up to 3 in all) and the first answer is used. 
+const MINIMAX_TRIES = 3
+const MINIMAX_AGAIN_MS = 3500
+const MINIMAX_AGAIN_EVALUATION_MS = 3000
+const minimaxCooldownUntil = new Map()
+const minimaxNoReasoning = new Set() // models that rejected the thinking option
 
+function minimaxSetup() {
+  const isGateway = config.minimaxApiKey.startsWith('sk_live_')
+  const baseUrl = (process.env.MINIMAX_BASE_URL || (isGateway ? 'https://samagama.in/platform/proxy/v1' : 'https://api.minimax.io/v1')).trim().replace(/\/+$/, '')
+  const models = (process.env.MINIMAX_MODELS || (isGateway ? 'MiniMax-M3' : 'MiniMax-M4-Highspeed,MiniMax-M3.1-Flash'))
+    .split(',').map(m => m.trim()).filter(Boolean)
+  return { baseUrl, models, isGateway: /samagama|vicharanashala/.test(baseUrl) }
+}
+
+async function askMiniMaxModel(model, { baseUrl, isGateway, messages: plainMessages, plan, temperature, effort, stats, signal }) {
+  let retries = 0
+  const planFirst = plan && isM3(model) && !process.env.MINIMAX_REASONING
+  const messages = planFirst
+    ? plainMessages.map(m => (m.role === 'user' ? { ...m, content: `${m.content}\n\n${M3_PLAN}\n${m3TrueFalse()}` } : m))
+    : plainMessages
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 60_000)
   linkSignal(signal, controller)
-
+  const timeoutId = setTimeout(() => controller.abort(), MINIMAX_TIMEOUT_MS)
+  const started = Date.now()
   try {
-    countRequest(stats)
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: modelName,
-        messages,
-        temperature,
-        max_tokens: 8000
-      }),
-      signal: controller.signal
-    })
-    clearTimeout(timeoutId)
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '')
-      if (response.status === 502) {
-        throw new Error(`Samagama Gateway Error (502 Bad Gateway): The LLM server at api.vicharanashala.ai is currently under maintenance or restarting. Please try again in a few minutes.`)
+    for (;;) {
+      const reasoning = !minimaxNoReasoning.has(model)
+      countRequest(stats)
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${config.minimaxApiKey}`,
+          'x-api-key': config.minimaxApiKey,
+          'Accept-Encoding': 'identity' // the Samagama gateway cuts compressed answers off part-way
+        },
+        body: JSON.stringify({ model, messages, temperature, max_tokens: 8000, ...(reasoning && minimaxThinking(model, effort)) }),
+        signal: controller.signal
+      })
+      const raw = await response.text()
+      let data = null
+      try { data = JSON.parse(raw) } catch { /* reported below */ }
+      // MiniMax also reports errors with HTTP 200, in base_resp.
+      const code = data?.base_resp?.status_code || 0
+      if (!response.ok || code) {
+        const { status } = response
+        const message = String(data?.base_resp?.status_msg || data?.error?.message || raw).split(config.minimaxApiKey).join('<key>').slice(0, 200)
+        // The gateway's limit is per second, and it once refused a good key for a moment: try again shortly
+        // before a refusal counts.
+        const refused = status === 429 || code === 1002 || [401, 402, 403].includes(status) || code === 1004 || code === 1008
+        if (isGateway && refused && retries < (status === 429 ? 2 : 1)) {
+          retries++
+          console.warn(`[aiClient] MiniMax gateway refused a request (${code || status}: ${message}); trying again`)
+          await new Promise(r => setTimeout(r, 700 + Math.random() * 600))
+          if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+          continue
+        }
+        if (status === 401 || status === 403 || code === 1004) {
+          throw Object.assign(new Error(`MiniMax API error (${status === 403 ? 403 : 401}): key not accepted${isGateway ? ' (wrong or revoked key, or its slot is not active now)' : ''}`), { fatal: true })
+        }
+        if ((status === 400 || status === 422 || code === 2013) && reasoning) {
+          minimaxNoReasoning.add(model)
+          continue
+        }
+        if (status === 404 && isGateway) throw new Error('MiniMax API error (404): the Samagama gateway does not serve chat completions at this address')
+        if (status === 404) minimaxCooldownUntil.set(model, Date.now() + MAX_COOLDOWN_MS)
+        if (status === 429 || code === 1002) {
+          minimaxCooldownUntil.set(model, Date.now() + (isGateway ? 2000 : DEFAULT_COOLDOWN_MS))
+          throw new Error(`MiniMax API error (429) on ${model}: rate-limited`)
+        }
+        if (status === 402 || code === 1008) throw new Error('MiniMax API error (402): not enough balance')
+        throw new Error(`MiniMax API error (${status === 404 ? 'model not available' : code || status}) on ${model}: ${message}`)
       }
-      if (response.status === 404 && isSamagamaKey) {
-        throw new Error(`MiniMax API error (404): the Samagama gateway at api.vicharanashala.ai no longer serves chat completions`)
-      }
-      throw new Error(`MiniMax API error (${response.status}): ${errText.substring(0, 300)}`)
+      if (!data) throw new Error(`MiniMax sent an incomplete answer (${model})`)
+      recordUsage(stats, data.usage?.prompt_tokens, data.usage?.completion_tokens)
+      const choice = data?.choices?.[0]
+      const clean = (t) => (t || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+      const text = clean(choice?.message?.content) || clean(choice?.message?.reasoning_content)
+      if (!text) throw new Error(`MiniMax returned an empty response (${model}, finish_reason: ${choice?.finish_reason})`)
+      console.log(`[aiClient] MiniMax ${model} answered in ${((Date.now() - started) / 1000).toFixed(1)}s`)
+      return text
     }
-
-    const data = await response.json()
-    if (data.base_resp && data.base_resp.status_code && data.base_resp.status_code !== 0) {
-      throw new Error(`MiniMax API error (${data.base_resp.status_code}): ${data.base_resp.status_msg}`)
-    }
-
-    recordUsage(stats, data.usage?.prompt_tokens, data.usage?.completion_tokens)
-    const choice = data.choices?.[0]
-    const content = choice?.message?.content || ''
-    const reasoning = choice?.message?.reasoning_content || ''
-    const text = content || reasoning
-
-    if (!text) {
-      throw new Error('MiniMax returned an empty response')
-    }
-
-    return text
   } catch (err) {
-    clearTimeout(timeoutId)
-    if (err.name === 'AbortError') {
-      if (signal?.aborted) throw new Error('cancelled')
-      throw new Error('MiniMax API request timed out after 60s')
-    }
+    if (err.name === 'AbortError') throw new Error(signal?.aborted ? 'cancelled' : `MiniMax API request timed out after ${MINIMAX_TIMEOUT_MS / 1000}s (${model})`)
     throw err
+  } finally {
+    clearTimeout(timeoutId)
   }
+}
+
+function callMiniMax({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, thinking = null, mainOnly = false, used = null, stats = null, signal = null, isReadable = null }) {
+  if (!config.minimaxApiKey) return Promise.reject(new Error('MiniMax API key not configured. Set MINIMAX_API_KEY in your .env file.'))
+  const { models, ...server } = minimaxSetup()
+  const messages = []
+  if (systemInstruction && systemInstruction.trim()) messages.push({ role: 'system', content: systemInstruction })
+  messages.push({ role: 'user', content: userPrompt })
+  return raceModels({
+    label: 'MiniMax', cooldownUntil: minimaxCooldownUntil, mainOnly, used, signal,
+    models: server.isGateway ? Array.from({ length: MINIMAX_TRIES }, () => models).flat() : models,
+    ...(server.isGateway && { hedgeMs: jsonMode ? MINIMAX_AGAIN_EVALUATION_MS : MINIMAX_AGAIN_MS }),
+    ask: async (model, raceSignal) => {
+      const text = await askMiniMaxModel(model, { ...server, messages, plan: !jsonMode, temperature, effort: thinking, stats, signal: raceSignal })
+      if (server.isGateway && isReadable && !isReadable(text)) throw new Error(`MiniMax sent an answer that could not be read (${model})`)
+      return text
+    }
+  })
 }
 
 /**
@@ -354,6 +469,197 @@ async function callGroq({ userPrompt, systemInstruction, temperature = 0.7, json
   throw lastError || new Error('No Groq model is available')
 }
 
+// --- OpenRouter ---------------------------------------------------------------------------------
+// One key for many models. OpenRouter itself moves to the next model of the list when one is down or
+// rate-limited, so a call is a single request. The defaults are all free models (no charge; 20 requests
+// a minute and 50 a day, or 1,000 a day once $10 of credits was ever bought). Override with
+// OPENROUTER_MODELS (comma-separated, best first). (Nemotron 3.5 is left out: it accepted a request but
+// had not answered after 55 s, which also keeps OpenRouter from moving on to the next model.)
+const OPENROUTER_MODELS = (process.env.OPENROUTER_MODELS || 'prime-intellect/intellect-4:free,z-ai/glm-5.3:free,google/gemma-4-31b-it:free')
+  .split(',').map(m => m.trim()).filter(Boolean)
+const OPENROUTER_TIMEOUT_MS = Number(process.env.OPENROUTER_TIMEOUT_MS) || 30000
+// The free models only offer low, high and max. At low, Intellect 4 still reasons (about 600 tokens for one
+// question) and answers in about 7 s; high would not fit a live class.
+const OPENROUTER_REASONING = process.env.OPENROUTER_REASONING || 'low'
+// Smaller models of any provider: only used when no full-size one is available.
+export const SMALLER_MODEL = /lite|gpt-oss-20b|gemma|lightning/i
+const openrouterRetired = new Set() // models OpenRouter said do not exist
+let openrouterReasoningOff = false
+
+async function callOpenRouter({ userPrompt, systemInstruction, temperature = 0.7, jsonMode = false, thinking = null, mainOnly = false, used = null, stats = null, signal = null }) {
+  if (!config.openrouterApiKey) throw new Error('OpenRouter API key not configured. Set OPENROUTER_API_KEY in your .env file.')
+  const messages = []
+  if (systemInstruction && systemInstruction.trim()) messages.push({ role: 'system', content: systemInstruction })
+  messages.push({ role: 'user', content: userPrompt })
+
+  const controller = new AbortController()
+  linkSignal(signal, controller)
+  const timeoutId = setTimeout(() => controller.abort(), OPENROUTER_TIMEOUT_MS)
+  const started = Date.now()
+  try {
+    for (;;) {
+      const available = OPENROUTER_MODELS.filter(m => !openrouterRetired.has(m))
+      const models = mainOnly ? available.filter(m => !SMALLER_MODEL.test(m)) : available
+      if (models.length === 0 && available.length > 0) throw onlySmallerModels('OpenRouter: only smaller models are left')
+      if (models.length === 0) throw new Error('OpenRouter: none of the models in OPENROUTER_MODELS is available')
+      const body = { model: models[0], messages, temperature, max_tokens: 8000 } // includes the reasoning
+      if (models.length > 1) body.models = models
+      if (jsonMode) body.response_format = { type: 'json_object' }
+      if (!openrouterReasoningOff) body.reasoning = { effort: thinking || OPENROUTER_REASONING, exclude: true }
+
+      countRequest(stats)
+      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${config.openrouterApiKey}` },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      })
+      const raw = await response.text()
+      let data = null
+      try { data = JSON.parse(raw) } catch { /* not JSON: handled below */ }
+
+      // An error can also arrive with HTTP 200, in the body or in the choice.
+      const error = data?.error || data?.choices?.[0]?.error
+      if (!response.ok || error || !data) {
+        const status = Number(response.ok ? error?.code : response.status) || 502
+        const message = String(error?.message || raw).slice(0, 300)
+        if (status === 400 && body.reasoning && /reasoning/i.test(message)) {
+          openrouterReasoningOff = true
+          continue
+        }
+        // Only a "no such model" error drops a model; the privacy error below is about the account.
+        const dataPolicy = /data policy|privacy/i.test(message)
+        if ((status === 400 || status === 404) && !dataPolicy) {
+          const gone = models.find(m => message.includes(m)) || (/not a valid model|no endpoints found/i.test(message) && models.length === 1 ? models[0] : null)
+          if (gone) {
+            console.warn(`[aiClient] OpenRouter no longer offers ${gone}; leaving it out`)
+            openrouterRetired.add(gone)
+            continue
+          }
+        }
+        const failure = openRouterError(status, message, dataPolicy, response.headers)
+        // Busy full-size models: let the other provider's full-size model go before a smaller one here.
+        const busy = status >= 500 || /\(429\)/.test(failure.message)
+        if (mainOnly && busy && models.length < available.length) throw onlySmallerModels(failure.message)
+        throw failure
+      }
+
+      recordUsage(stats, data.usage?.prompt_tokens, data.usage?.completion_tokens)
+      const model = data.model || models[0]
+      const text = (data.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+      if (!text) throw new Error(`OpenRouter returned an empty response (${model}, finish_reason: ${data.choices?.[0]?.finish_reason})`)
+      if (used) used.model = model
+      console.log(`[aiClient] OpenRouter ${model} answered in ${((Date.now() - started) / 1000).toFixed(1)}s`)
+      return text
+    }
+  } catch (err) {
+    if (signal?.aborted) throw new Error('cancelled')
+    if (err.name === 'AbortError') throw new Error(`OpenRouter API request timed out after ${Math.round(OPENROUTER_TIMEOUT_MS / 1000)}s`)
+    throw err
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+function openRouterError(status, message, dataPolicy, headers) {
+  if (dataPolicy) return new Error('OpenRouter: your privacy settings block these models. Allow free models at openrouter.ai/settings/privacy')
+  if (status === 401) return new Error('OpenRouter API error (401): invalid API key')
+  if (status === 402) return new Error('OpenRouter API error (402): not enough credits')
+  if (status === 429) {
+    const resetIn = Number(headers?.get?.('x-ratelimit-reset')) - Date.now() // epoch in ms
+    if (/per-day/i.test(message)) {
+      // Worded without the status code: waiting a few seconds cannot help.
+      providerCooldownUntil.openrouter = Date.now() + (resetIn > 0 ? Math.min(resetIn, PROVIDER_COOLDOWN_MS) : PROVIDER_COOLDOWN_MS)
+      return new Error("OpenRouter: today's free-model limit is used up")
+    }
+    const wait = resetIn > 0 && resetIn <= RETRYABLE_WAIT_MS ? ` (retry in ~${Math.max(1, Math.ceil(resetIn / 1000))}s)` : ''
+    return new Error(`OpenRouter API error (429): rate-limited${wait}`)
+  }
+  // 403 (e.g. moderation) and 404 are about this request or model, so their codes are left out: they
+  // would make the whole provider count as unavailable.
+  return new Error(`OpenRouter API error ${status === 403 || status === 404 ? '' : `(${status})`}: ${message}`)
+}
+
+// --- NVIDIA (build.nvidia.com) --------------------------------------------------------------------
+// Free endpoints, up to 40 requests a minute and 10,000 a day. A model that fails is followed by the next
+// one at once; one that is merely slow gets the next one as company (see raceModels). Override the models with NVIDIA_MODELS (comma-separated, best first).
+const NVIDIA_MODELS = (process.env.NVIDIA_MODELS || 'z-ai/glm-5.3-flash,minimaxai/minimax-m3.1-flash,nvidia/nemotron-3.5-lightning-30b-a3b')
+  .split(',').map(m => m.trim()).filter(Boolean)
+const NVIDIA_TIMEOUT_MS = Number(process.env.NVIDIA_TIMEOUT_MS) || 30000
+// Left alone, these models think at their maximum, which is too slow for a live class.
+const NVIDIA_REASONING = process.env.NVIDIA_REASONING || 'low'
+const nvidiaCooldownUntil = new Map()
+// Models take the thinking level in different places and reject a request with an unknown field, so each
+// of these is tried in turn and the one that works is remembered.
+const NVIDIA_THINKING_STYLES = [
+  (effort) => ({ reasoning_effort: effort }),
+  (effort) => ({ chat_template_kwargs: { reasoning_effort: effort } }),
+  () => ({})
+]
+const nvidiaThinkingStyle = new Map() // model -> index in NVIDIA_THINKING_STYLES
+
+async function askNvidiaModel(model, { messages, temperature, effort, stats, signal }) {
+  const controller = new AbortController()
+  linkSignal(signal, controller)
+  const timeoutId = setTimeout(() => controller.abort(), NVIDIA_TIMEOUT_MS)
+  const started = Date.now()
+  try {
+    for (;;) {
+      const style = nvidiaThinkingStyle.get(model) || 0
+      countRequest(stats)
+      const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${config.nvidiaApiKey}` },
+        // No response_format: these endpoints do not list it, and the prompts already ask for JSON.
+        body: JSON.stringify({ model, messages, temperature, max_tokens: 8000, stream: false, ...NVIDIA_THINKING_STYLES[style](effort) }),
+        signal: controller.signal
+      })
+      const raw = await response.text()
+      if (response.status !== 200) {
+        const { status } = response
+        if (status === 401 || status === 403) throw Object.assign(new Error(`NVIDIA API error (${status}): invalid or blocked API key`), { fatal: true })
+        if (status === 402) throw Object.assign(new Error('NVIDIA API error (402): no credits left'), { fatal: true })
+        if ((status === 400 || status === 422) && style < NVIDIA_THINKING_STYLES.length - 1) {
+          nvidiaThinkingStyle.set(model, style + 1)
+          continue
+        }
+        const gone = status === 404 || status === 410
+        if (gone) nvidiaCooldownUntil.set(model, Date.now() + MAX_COOLDOWN_MS)
+        if (status === 429) {
+          const waitS = Number(response.headers?.get?.('retry-after'))
+          nvidiaCooldownUntil.set(model, Date.now() + Math.min(MAX_COOLDOWN_MS, waitS > 0 ? waitS * 1000 : DEFAULT_COOLDOWN_MS))
+        }
+        // A retired model must not read as "(404)", which would mark the whole provider as gone.
+        throw new Error(`NVIDIA API error (${gone ? 'model not available' : status}) on ${model}: ${raw.slice(0, 200)}`)
+      }
+      let data = null
+      try { data = JSON.parse(raw) } catch { /* reported as empty below */ }
+      recordUsage(stats, data?.usage?.prompt_tokens, data?.usage?.completion_tokens)
+      const text = (data?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+      if (!text) throw new Error(`NVIDIA returned an empty response (${model}, finish_reason: ${data?.choices?.[0]?.finish_reason})`)
+      console.log(`[aiClient] NVIDIA ${model} answered in ${((Date.now() - started) / 1000).toFixed(1)}s`)
+      return text
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error(signal?.aborted ? 'cancelled' : `NVIDIA API request timed out after ${Math.round(NVIDIA_TIMEOUT_MS / 1000)}s (${model})`)
+    throw err
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+function callNvidia({ userPrompt, systemInstruction, temperature = 0.7, thinking = null, mainOnly = false, used = null, stats = null, signal = null }) {
+  if (!config.nvidiaApiKey) return Promise.reject(new Error('NVIDIA API key not configured. Set NVIDIA_API_KEY in your .env file.'))
+  const messages = []
+  if (systemInstruction && systemInstruction.trim()) messages.push({ role: 'system', content: systemInstruction })
+  messages.push({ role: 'user', content: userPrompt })
+
+  return raceModels({
+    label: 'NVIDIA', models: NVIDIA_MODELS, cooldownUntil: nvidiaCooldownUntil, mainOnly, used, signal,
+    ask: (model, raceSignal) => askNvidiaModel(model, { messages, temperature, effort: thinking || NVIDIA_REASONING, stats, signal: raceSignal })
+  })
+}
+
 // --- Latency-aware model order + hedged requests -----------------------------------------------
 // Gemini models' speed varies hugely with load (the same long prompt took 18s on one model and
 // 130s+ on another). Instead of waiting up to the full timeout on a slow model before falling
@@ -396,6 +702,12 @@ export function _resetGeminiClientState() {
   groqCooldownUntil.clear()
   groqInFlight.clear()
   groqReasoningUnsupported.clear()
+  openrouterRetired.clear()
+  openrouterReasoningOff = false
+  nvidiaCooldownUntil.clear()
+  nvidiaThinkingStyle.clear()
+  minimaxCooldownUntil.clear()
+  minimaxNoReasoning.clear()
   for (const k of Object.keys(providerCooldownUntil)) delete providerCooldownUntil[k]
 }
 
@@ -711,7 +1023,7 @@ async function callAnthropic({ userPrompt, systemInstruction, temperature = 0.7,
  *   liteBackupAfterMs — Gemini: back up a slow model with a Lite one after this long
  *   mainOnly    — reject (kind 'onlySmaller') instead of falling back to a smaller model
  *   maxTokens   — Groq: output limit (it counts towards Groq's tokens-per-minute)
- *   used        — object whose .model is set to the model that answered (Gemini, Groq)
+ *   used        — object whose .model is set to the model that answered (all but OpenAI and Anthropic)
  *   signal      — AbortSignal; cancels the request(s)
  *   stats       — object that accumulates { requests, inputTokens, outputTokens } for measurement
  */
@@ -727,19 +1039,22 @@ export async function callGemini({
   mainOnly = false,
   maxTokens,
   used = null,
+  isReadable = null,
   signal = null,
   stats = null
 }) {
   if (!userPrompt || userPrompt.trim().length === 0) {
     throw new Error('userPrompt is required')
   }
-  const opts = { userPrompt, systemInstruction, temperature, jsonMode, thinking, liteBackupAfterMs, mainOnly, maxTokens, used, signal, stats }
+  const opts = { userPrompt, systemInstruction, temperature, jsonMode, thinking, liteBackupAfterMs, mainOnly, maxTokens, used, isReadable, signal, stats }
 
   // Explicit provider requested
   if (provider === 'minimax') return callMiniMax(opts)
   if (provider === 'openai') return callOpenAI(opts)
   if (provider === 'anthropic') return callAnthropic(opts)
   if (provider === 'groq') return callGroq(opts)
+  if (provider === 'openrouter') return callOpenRouter(opts)
+  if (provider === 'nvidia') return callNvidia(opts)
   if (provider === 'google') return callGoogleGeminiDirect({ ...opts, model })
 
   // AUTO mode: systematically try providers in order
@@ -747,6 +1062,8 @@ export async function callGemini({
   const chain = [
     ['google', 'Google', () => callGoogleGeminiDirect({ ...opts, model })],
     ['groq', 'Groq', () => callGroq(opts)],
+    ['openrouter', 'OpenRouter', () => callOpenRouter(opts)],
+    ['nvidia', 'NVIDIA', () => callNvidia(opts)],
     ['anthropic', 'Anthropic', () => callAnthropic(opts)],
     ['minimax', 'MiniMax', () => callMiniMax(opts)],
     ['openai', 'OpenAI', () => callOpenAI(opts)]
@@ -775,7 +1092,7 @@ export async function callGemini({
   }
 
   if (errors.length === 0) {
-    throw new Error('No AI provider API keys configured. Please set GOOGLE_API_KEY, GROQ_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or MINIMAX_API_KEY in backend/.env')
+    throw new Error('No AI provider API keys configured. Please set GOOGLE_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, NVIDIA_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or MINIMAX_API_KEY in backend/.env')
   }
 
   throw new Error(`All available AI providers failed:\n` + errors.join('\n'))

@@ -69,6 +69,7 @@ export const AUTO_LAUNCH_DELAY_S = 5
 function MultiAgentQuestionPopup({
   agentResults = {},
   evaluatorResults = [],
+  providerNotes = [], // [{ name, job, reason }] when an AI did not do its share
   transcriptInfo = null,
   launchMode = 'manual', // 'auto' = launch Agent 4's recommended question automatically
   onApprove,
@@ -576,6 +577,23 @@ function MultiAgentQuestionPopup({
           </div>
         )}
 
+        {/* An AI did not do its share of the work, and why */}
+        {providerNotes.length > 0 && (
+          <div style={{
+            marginBottom: '12px',
+            padding: '8px 14px',
+            borderRadius: '10px',
+            background: 'var(--bg-secondary, #2a2a3e)',
+            fontSize: '12px',
+            color: 'var(--text-secondary, #999)',
+            overflowWrap: 'anywhere'
+          }}>
+            {providerNotes.map((n, i) => (
+              <div key={i}>ℹ️ {n.name} ({n.job}): {n.reason}</div>
+            ))}
+          </div>
+        )}
+
         {/* Evaluator: no usable recommendation for this question */}
         {currentRecommendation && !hasPick && (
           <div style={{
@@ -840,7 +858,9 @@ function MultiAgentQuestionPopup({
                     textAlign: 'center',
                     fontStyle: 'italic'
                   }}>
-                    No question generated at this index
+                    {result.withheld?.[currentIndex]
+                      ? `This question did not pass the AI check, so it was left out: ${result.withheld[currentIndex]}`
+                      : 'No question generated at this index'}
                   </div>
                 )}
 

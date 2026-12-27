@@ -65,10 +65,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave }) {
     return p ? `${p.icon} ${p.name}` : id
   }
   const hasKey = (id) => providers.some(p => p.id === id && p.enabled)
+  const nameOf = (id) => providers.find(p => p.id === id)?.name || id
+  const autoPair = ['google', 'groq', 'openrouter', 'nvidia'].filter(hasKey).slice(0, 2) // same order as the backend
   const generatorHint = isAuto
-    ? (hasKey('google') && hasKey('groq') ? 'Auto uses Gemini and Groq together.' : 'Auto uses a generator that is available.')
+    ? (autoPair.length > 1 ? `Auto uses ${autoPair.map(nameOf).join(' and ')} together.` : 'Auto uses a generator that is available.')
     : generatorLimitReached
-      ? 'Both generators share the work and the faster answer is used.'
+      ? `${nameOf(selectedGenerators[0])} writes the Basic and Advanced questions. ${nameOf(selectedGenerators[1])} writes the Intermediate ones and evaluates all of them.`
       : providers.filter(p => p.enabled && p.id !== 'auto').length > 1
         ? 'You can select one more generator to get questions faster.'
         : 'Only one generator has an API key, so questions are generated with that one.'
