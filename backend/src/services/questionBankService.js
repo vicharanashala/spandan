@@ -6,6 +6,7 @@ import { generateQuestions } from './questionService.js'
 import { getBankQueue, BANK_QUEUE, BANK_JOB, makeBullConnection } from './generationQueue.js'
 import { toSnapshot } from './questionReviewService.js'
 import { isRedisReady, getRedisClient } from '../config/redis.js'
+import { scheduleTopicExtraction } from './topicService.js'
 
 // Question Bank (Session Mode "Question Bank"). Every segment the teacher's browser posts the segment's
 // text; it is always saved as a Transcript, then generated into QuestionDrafts in the background (worker
@@ -113,7 +114,17 @@ export const submitBatch = async ({ room, teacherId, segmentIndex, text, duratio
     batchId: `bank-${room._id}-${segmentIndex}-${crypto.randomBytes(4).toString('hex')}`,
     generation: enough ? 'pending' : 'skipped'
   })
-  if (enough) await startGeneration(transcript, room, io)
+  if (enough) {
+    await startGeneration(transcript, room, io)
+    scheduleTopicExtraction({
+      roomId: room._id,
+      roomCode: room.code,
+      segmentNumber: transcript.segmentIndex,
+      text: transcript.text,
+      provider: room.settings?.questionProvider,
+      io
+    })
+  }
   return { batchId: transcript.batchId, generation: transcript.generation, duplicate: false }
 }
 

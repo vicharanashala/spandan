@@ -505,8 +505,9 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514')
 }
 
 // Google Gemini API call
-async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.googleApiKey}`, {
+async function generateWithGoogle(prompt, model = config.googleModel) {
+  const activeModel = model || config.googleModel || 'gemini-3.5-flash-lite'
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${config.googleApiKey}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
@@ -530,11 +531,47 @@ async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
 
   if (!response.ok) {
     const errorData = await response.text()
+    if (response.status === 404) {
+      console.error(`[google] model "${activeModel}" returned 404 (not found or retired). Set GOOGLE_MODEL in .env to a current model.`)
+    }
     throw new Error(`Google API error: ${response.status} - ${errorData}`)
   }
 
   const data = await response.json()
   return data.candidates?.[0]?.content?.parts?.[0]?.text || ''
+}
+
+/**
+ * Pick an enabled LLM provider, preferring `preferred` when configured.
+ */
+export function pickAvailableProvider(preferred = 'minimax') {
+  if (preferred && AI_PROVIDERS[preferred]?.enabled) return preferred
+  for (const key of Object.keys(AI_PROVIDERS)) {
+    if (AI_PROVIDERS[key]?.enabled) return key
+  }
+  return preferred || 'minimax'
+}
+
+/**
+ * Call the configured pluggable LLM provider using the shared model settings.
+ */
+export async function callLLM(prompt, provider = 'minimax') {
+  switch (provider) {
+    case 'minimax':
+      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
+      return generateWithMiniMax(prompt)
+    case 'openai':
+      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
+      return generateWithOpenAI(prompt)
+    case 'anthropic':
+      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
+      return generateWithAnthropic(prompt)
+    case 'google':
+      if (!config.googleApiKey) throw new Error('Google API key not configured')
+      return generateWithGoogle(prompt)
+    default:
+      throw new Error(`Unknown provider: ${provider}`)
+  }
 }
 
 // Main question generation function
@@ -553,28 +590,7 @@ export async function generateQuestions(transcript, cfg) {
 
   console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
 
-  let responseText
-
-  switch (provider) {
-    case 'minimax':
-      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-      responseText = await generateWithMiniMax(prompt)
-      break
-    case 'openai':
-      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
-      responseText = await generateWithOpenAI(prompt)
-      break
-    case 'anthropic':
-      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
-      responseText = await generateWithAnthropic(prompt)
-      break
-    case 'google':
-      if (!config.googleApiKey) throw new Error('Google API key not configured')
-      responseText = await generateWithGoogle(prompt)
-      break
-    default:
-      throw new Error(`Unknown provider: ${provider}`)
-  }
+  const responseText = await callLLM(prompt, provider)
 
   console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
   const questions = parseQuestions(responseText, questionTypes)

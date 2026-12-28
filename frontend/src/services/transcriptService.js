@@ -44,3 +44,17 @@ export const getSegmentTranscript = async (roomId, segmentIndex) => {
   })
   return response.json()
 }
+
+// Get extracted key topics for a room grouped by segment (newest first)
+export const getRoomTopics = async (roomId) => {
+  const token = useAuthStore.getState().token
+  const response = await fetch(`${API_URL}/transcripts/topics/room/${roomId}`, {
+    headers: {
+      'Authorization': `Bearer ${token}`
+    }
+  })
+  if (!response.ok) {
+    throw new Error('Could not load key topics.')
+  }
+  return response.json()
+}
