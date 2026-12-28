@@ -17,6 +17,9 @@ export const config = {
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   googleApiKey: process.env.GOOGLE_API_KEY || '',
+  // Optional: override the Gemini model ID (default: 'gemini-3.5-flash-lite' — fast, low-cost,
+  // optimized for translation & text tasks; e.g. set GOOGLE_MODEL=gemini-3.8-flash if preferred).
+  googleModel: process.env.GOOGLE_MODEL || 'gemini-3.5-flash-lite',
   nodeEnv: process.env.NODE_ENV || 'development'
 }
 

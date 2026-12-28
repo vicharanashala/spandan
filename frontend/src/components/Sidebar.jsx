@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import SpandanIcon from './SpandanIcon'
-import { LayoutDashboard, Plus, Settings, History as HistoryIcon, Link as LinkIcon, ShieldCheck, FlaskConical, Menu, X } from 'lucide-react'
+import { LayoutDashboard, Plus, Settings, History as HistoryIcon, Link as LinkIcon, ShieldCheck, FlaskConical, Menu, X, Sparkles } from 'lucide-react'
 import { renderIcon } from './icons'
 import useResearchOptOutStore from '../stores/researchOptOutStore'
 
@@ -25,7 +25,7 @@ const COLLAPSED_W = 76
 
 // Single source of truth for the layout: the sidebar writes --sidebar-width on :root and every
 // page's content margin reads it (var(--sidebar-width, 240px)). Mobile → 0 (drawer overlays).
-export default function Sidebar({ user }) {
+export default function Sidebar({ user, onToggleTopics = null, topicsOpen = false }) {
   const navigate = useNavigate()
   const location = useLocation()
   const role = user?.role || 'student'
@@ -34,8 +34,11 @@ export default function Sidebar({ user }) {
   // Admins get an extra "Approvals" entry at the end. (The old "Manual" entry is gone: help now
   // lives in the ⓘ drawer in every page header.)
   let items = baseItems
+  if (onToggleTopics) {
+    items = [...items, { id: 'key-topics', label: 'Key Topics', icon: Sparkles, onClick: onToggleTopics, active: topicsOpen }]
+  }
   if (user?.isAdmin) {
-    items = [...baseItems, { id: 'admin', label: 'Approvals', icon: ShieldCheck, path: '/admin' }]
+    items = [...items, { id: 'admin', label: 'Approvals', icon: ShieldCheck, path: '/admin' }]
   }
 
   const [isMobile, setIsMobile] = useState(() =>
@@ -167,12 +170,22 @@ export default function Sidebar({ user }) {
         <nav data-tour="sidebar" style={{ flex: 1, padding: showLabels ? '6px 12px' : '4px 0', overflowY: 'auto' }}>
           {showLabels && <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-secondary)', opacity: 0.75, padding: '8px 12px 8px' }}>Menu</div>}
           {items.map((item) => {
-            const isActive = location.pathname === item.path ||
-              (item.id === 'dashboard' && (location.pathname === '/teacher' || location.pathname === '/student'))
+            const isActive = item.active !== undefined
+              ? item.active
+              : (location.pathname === item.path ||
+                (item.id === 'dashboard' && (location.pathname === '/teacher' || location.pathname === '/student')))
+            const handleClick = () => {
+              if (item.onClick) {
+                item.onClick()
+                if (isMobile) setMobileOpen(false)
+              } else {
+                navigate(item.path)
+              }
+            }
             return (
               <button
                 key={item.id}
-                onClick={() => navigate(item.path)}
+                onClick={handleClick}
                 title={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 className={`sb-item${isActive ? ' sb-item--active' : ''}`}

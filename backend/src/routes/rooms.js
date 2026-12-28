@@ -5,6 +5,7 @@ import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
 import { rebuildSnapshot } from '../services/resultsSnapshot.js'
 import { prewarmInsights } from '../services/insightsCache.js'
+import { preloadVideoCaptionsAndTopics } from '../services/youtubeCaptionService.js'
 
 const router = express.Router()
 
@@ -13,6 +14,13 @@ router.post('/', authenticate, authorize('teacher'), requireApprovedTeacher, val
   try {
     const { name, settings } = req.validatedBody
     const room = await createRoom(name, req.user._id, settings)
+
+    // In Video Mode, automatically load cached/YouTube captions and schedule Key Topic extraction in the background.
+    if (room.settings?.mode === 'video' && room.settings?.videoUrl) {
+      preloadVideoCaptionsAndTopics({ room, io: req.app.get('io') }).catch((err) => {
+        console.warn(`[topics] failed: video preload error (room=${room._id}): ${err.message}`)
+      })
+    }
 
     res.status(201).json({
       message: 'Room created successfully',
@@ -162,6 +170,13 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
     // lock / unlock at once (late joiners get it on room:join).
     if (updates.settings && updatedRoom?.settings) {
       req.app.get('io')?.to(room.code).emit('room:chime', { enabled: updatedRoom.settings.classChime !== false })
+      // In Video Mode, when mode or videoUrl is set/updated, automatically load captions and schedule Key Topic extraction.
+      const videoChanged = updates.settings.mode !== undefined || updates.settings.videoUrl !== undefined
+      if (videoChanged && updatedRoom.settings.mode === 'video' && updatedRoom.settings.videoUrl) {
+        preloadVideoCaptionsAndTopics({ room: updatedRoom, io: req.app.get('io') }).catch((err) => {
+          console.warn(`[topics] failed: video preload error (room=${updatedRoom._id}): ${err.message}`)
+        })
+      }
     }
     
     // If room is being ended, emit socket event to notify all participants

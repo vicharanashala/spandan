@@ -397,7 +397,8 @@ export function parseOptions(options, type) {
 }
 
 // MiniMax API call
-async function generateWithMiniMax(prompt) {
+async function generateWithMiniMax(prompt, options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const response = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {
     method: 'POST',
     headers: {
@@ -412,9 +413,10 @@ async function generateWithMiniMax(prompt) {
           content: prompt
         }
       ],
-      temperature: 0.7,
-      max_tokens: 8000
-    })
+      temperature,
+      max_tokens: maxTokens
+    }),
+    signal
   })
 
 
@@ -444,7 +446,8 @@ async function generateWithMiniMax(prompt) {
 }
 
 // OpenAI API call
-async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
+async function generateWithOpenAI(prompt, model = 'gpt-4o-mini', options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -459,9 +462,10 @@ async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
           content: prompt
         }
       ],
-      temperature: 0.7,
-      max_tokens: 8000
-    })
+      temperature,
+      max_tokens: maxTokens
+    }),
+    signal
   })
 
   if (!response.ok) {
@@ -474,7 +478,8 @@ async function generateWithOpenAI(prompt, model = 'gpt-4o-mini') {
 }
 
 // Anthropic (Claude) API call
-async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514') {
+async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514', options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -490,9 +495,10 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514')
           content: prompt
         }
       ],
-      max_tokens: 8000,
-      temperature: 0.7
-    })
+      max_tokens: maxTokens,
+      temperature
+    }),
+    signal
   })
 
   if (!response.ok) {
@@ -504,37 +510,158 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514')
   return data.content?.[0]?.text || ''
 }
 
+// Models that rejected thinkingConfig with HTTP 400 during this process lifetime.
+// Prevents repeating a guaranteed-400 round trip on subsequent calls.
+const modelsWithoutThinkingConfig = new Set()
+
+export function resetGoogleThinkingCacheForTests() {
+  modelsWithoutThinkingConfig.clear()
+}
+
+/**
+ * Resolve Google Gemini thinkingConfig for a model.
+ * Configurable via GOOGLE_THINKING_MODE env var (do NOT commit secrets in .env):
+ *   - 'off' | 'none'          -> omit thinkingConfig
+ *   - 'minimal' | 'low' | 'medium' | 'high' | 'level:<lvl>' -> { thinkingLevel: '<UPPER>' }
+ *   - '<int>' | 'budget:<int>' -> { thinkingBudget: <int> }
+ *   - unset | 'auto'          -> for low-latency calls (e.g. captions):
+ *                                Gemini 3+ uses { thinkingLevel: 'MINIMAL' },
+ *                                Gemini 2.5 uses { thinkingBudget: 0 },
+ *                                other models omit thinkingConfig.
+ */
+export function buildGoogleThinkingConfig(model, options = {}, envMode = process.env.GOOGLE_THINKING_MODE) {
+  const rawMode = typeof envMode === 'string' ? envMode.trim().toLowerCase() : ''
+  const isLowLatency = options.lowLatency === true || Number.isInteger(options.thinkingBudget)
+
+  if (!isLowLatency && (!rawMode || rawMode === 'auto')) return null
+  if (rawMode === 'off' || rawMode === 'none') return null
+
+  if (rawMode && rawMode !== 'auto') {
+    if (rawMode.startsWith('budget:')) {
+      const n = Number(rawMode.slice('budget:'.length))
+      return Number.isInteger(n) && n >= -1 ? { thinkingBudget: n } : null
+    }
+    if (/^-?\d+$/.test(rawMode)) {
+      const n = Number(rawMode)
+      return Number.isInteger(n) && n >= -1 ? { thinkingBudget: n } : null
+    }
+    if (rawMode.startsWith('level:')) {
+      const lvl = rawMode.slice('level:'.length).trim().toUpperCase()
+      return lvl ? { thinkingLevel: lvl } : null
+    }
+    if (['minimal', 'low', 'medium', 'high'].includes(rawMode)) {
+      return { thinkingLevel: rawMode.toUpperCase() }
+    }
+    return null
+  }
+
+  // 'auto' default for low-latency calls (never force thinkingBudget: 0 on Gemini 3+ or unknown models)
+  const m = String(model || '')
+  if (/^gemini-([3-9]|\d{2,})/i.test(m)) {
+    return { thinkingLevel: 'MINIMAL' }
+  }
+  if (/^gemini-2\.5/i.test(m)) {
+    return { thinkingBudget: 0 }
+  }
+  return null
+}
+
 // Google Gemini API call
-async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.googleApiKey}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            {
-              text: prompt
-            }
-          ]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 8000
-      }
+async function generateWithGoogle(prompt, model = config.googleModel, options = {}) {
+  const { signal, temperature = 0.7, maxTokens = 8000 } = options
+  const activeModel = model || config.googleModel || 'gemini-3.5-flash-lite'
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${config.googleApiKey}`
+
+  const makeRequest = async (includeThinking) => {
+    const generationConfig = {
+      temperature,
+      maxOutputTokens: maxTokens
+    }
+    const thinkingConfig = includeThinking ? buildGoogleThinkingConfig(activeModel, options) : null
+    if (thinkingConfig) {
+      generationConfig.thinkingConfig = thinkingConfig
+    }
+    const body = {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig
+    }
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal
     })
-  })
+    return { response, body, usedThinking: Boolean(thinkingConfig) }
+  }
+
+  const allowThinking = !modelsWithoutThinkingConfig.has(activeModel)
+  let { response, body, usedThinking } = await makeRequest(allowThinking)
+
+  if (!response.ok && response.status === 400) {
+    const errorData = await response.text()
+    // Log request body keys only (never the API key or prompt text).
+    console.error(
+      `[google] 400 error model="${activeModel}" bodyKeys=${JSON.stringify(Object.keys(body))} genConfigKeys=${JSON.stringify(Object.keys(body.generationConfig))}`
+    )
+    if (usedThinking) {
+      modelsWithoutThinkingConfig.add(activeModel)
+      console.warn(
+        `[google] model "${activeModel}" rejected thinkingConfig with 400; retrying without thinkingConfig and disabling it for this process`
+      )
+      ;({ response, body, usedThinking } = await makeRequest(false))
+      if (!response.ok) {
+        const retryError = await response.text()
+        throw new Error(`Google API error: ${response.status} - ${retryError}`)
+      }
+      const retryData = await response.json()
+      return retryData.candidates?.[0]?.content?.parts?.[0]?.text || ''
+    }
+    throw new Error(`Google API error: 400 - ${errorData}`)
+  }
 
   if (!response.ok) {
     const errorData = await response.text()
+    if (response.status === 404) {
+      console.error(`[google] model "${activeModel}" returned 404 (not found or retired). Set GOOGLE_MODEL in .env to a current model.`)
+    }
     throw new Error(`Google API error: ${response.status} - ${errorData}`)
   }
 
   const data = await response.json()
   return data.candidates?.[0]?.content?.parts?.[0]?.text || ''
+}
+
+/**
+ * Pick an enabled LLM provider, preferring `preferred` when configured.
+ */
+export function pickAvailableProvider(preferred = 'minimax') {
+  if (preferred && AI_PROVIDERS[preferred]?.enabled) return preferred
+  for (const key of Object.keys(AI_PROVIDERS)) {
+    if (AI_PROVIDERS[key]?.enabled) return key
+  }
+  return preferred || 'minimax'
+}
+
+/**
+ * Call the configured pluggable LLM provider using the shared model settings.
+ */
+export async function callLLM(prompt, provider = 'minimax', options = {}) {
+  switch (provider) {
+    case 'minimax':
+      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
+      return generateWithMiniMax(prompt, options)
+    case 'openai':
+      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
+      return generateWithOpenAI(prompt, undefined, options)
+    case 'anthropic':
+      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
+      return generateWithAnthropic(prompt, undefined, options)
+    case 'google':
+      if (!config.googleApiKey) throw new Error('Google API key not configured')
+      return generateWithGoogle(prompt, undefined, options)
+    default:
+      throw new Error(`Unknown provider: ${provider}`)
+  }
 }
 
 // Main question generation function
@@ -553,28 +680,7 @@ export async function generateQuestions(transcript, cfg) {
 
   console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
 
-  let responseText
-
-  switch (provider) {
-    case 'minimax':
-      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-      responseText = await generateWithMiniMax(prompt)
-      break
-    case 'openai':
-      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
-      responseText = await generateWithOpenAI(prompt)
-      break
-    case 'anthropic':
-      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
-      responseText = await generateWithAnthropic(prompt)
-      break
-    case 'google':
-      if (!config.googleApiKey) throw new Error('Google API key not configured')
-      responseText = await generateWithGoogle(prompt)
-      break
-    default:
-      throw new Error(`Unknown provider: ${provider}`)
-  }
+  const responseText = await callLLM(prompt, provider)
 
   console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
   const questions = parseQuestions(responseText, questionTypes)

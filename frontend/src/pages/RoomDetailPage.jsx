@@ -19,7 +19,8 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
-import { saveTranscript, getTranscripts } from '../services/transcriptService'
+import { saveTranscript, getTranscripts, sendLiveTranscriptChunk, getRoomTopics } from '../services/transcriptService'
+import KeyTopicsPanel from '../components/KeyTopicsPanel'
 import { lastSegmentInData, segmentToStart } from '../lib/segments'
 import { installUnlockOnInteraction, setSoundEnabled } from '../lib/sounds'
 import useGeneratedBatchCues from '../hooks/useGeneratedBatchCues'
@@ -86,6 +87,8 @@ function RoomDetailPage() {
   })
 
   const [room, setRoom] = useState(null)
+  const roomIdRef = useRef(null)
+  roomIdRef.current = room?._id || null
   const [isLoading, setIsLoading] = useState(true)
   const [isRoomJoined, setIsRoomJoined] = useState(false)
   const [error, setError] = useState('')
@@ -93,6 +96,66 @@ function RoomDetailPage() {
   const [showSettings, setShowSettings] = useState(false)
   const settingsRef = useRef(null)
   const transcriptRef = useRef(null)
+
+  // Live Key Topics tab state (updated over Socket.IO without a page refresh)
+  const [topicsOpen, setTopicsOpen] = useState(false)
+  const [roomTopics, setRoomTopics] = useState([])
+  const [topicsLoading, setTopicsLoading] = useState(false)
+  const [topicsError, setTopicsError] = useState('')
+  const [lectureTextDraft, setLectureTextDraft] = useState('')
+  const [lectureTextSaving, setLectureTextSaving] = useState(false)
+  const [lectureTextNote, setLectureTextNote] = useState('')
+  const lastAddedSegRef = useRef(-1)
+  const lastRollingExtractAtRef = useRef(0)
+  const lastRollingOffsetRef = useRef(0)
+  const ROLLING_TOPIC_INTERVAL_MS = 2 * 60 * 1000
+
+  const fireAndForgetTopicSave = (seg, rawText, duration = 0) => {
+    const clean = typeof rawText === 'string' ? rawText.trim() : ''
+    if (!roomIdRef.current || clean.length < 30) return
+    lastAddedSegRef.current = Math.max(lastAddedSegRef.current, seg)
+    saveTranscript(roomIdRef.current, seg, clean, duration, 'audio')
+      .catch((err) => console.error('[TOPICS] Failed to save transcript:', err))
+  }
+
+  const handleAddLectureText = async (e) => {
+    e?.preventDefault?.()
+    const clean = lectureTextDraft.trim()
+    if (!room?._id || clean.length < 30) {
+      setLectureTextNote('Please add at least 30 characters')
+      return
+    }
+    setLectureTextSaving(true)
+    setLectureTextNote('')
+    try {
+      const nextSeg = Math.max(
+        currentSegment,
+        lastAddedSegRef.current + 1,
+        ...roomTopics.map(t => (Number.isFinite(t.segmentNumber) ? t.segmentNumber + 1 : 0))
+      )
+      lastAddedSegRef.current = nextSeg
+      await saveTranscript(room._id, nextSeg, clean, 0, 'audio')
+      markSegmentUsed(nextSeg)
+      setLectureTextDraft('')
+      setLectureTextNote(`Saved as Segment ${nextSeg + 1}. Extracting topics…`)
+    } catch {
+      setLectureTextNote('Could not save lecture text. Please try again.')
+    } finally {
+      setLectureTextSaving(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!room?._id || !token) return
+    let cancelled = false
+    setTopicsLoading(true)
+    setTopicsError('')
+    getRoomTopics(room._id)
+      .then((d) => { if (!cancelled) setRoomTopics(Array.isArray(d?.topics) ? d.topics : []) })
+      .catch(() => { if (!cancelled) setTopicsError('Could not load key topics. Please try again.') })
+      .finally(() => { if (!cancelled) setTopicsLoading(false) })
+    return () => { cancelled = true }
+  }, [room?._id, token])
 
   // Real-time transcription state
   const [isRecording, setIsRecording] = useState(false)
@@ -306,12 +369,23 @@ function RoomDetailPage() {
     console.log('[QUESTION LAUNCHED]', data)
   }
 
+  const handleTopicsUpdated = (data) => {
+    const next = data?.topic
+    if (!next) return
+    setRoomTopics((prev) => {
+      const filtered = prev.filter(t => t.segmentNumber !== next.segmentNumber)
+      return [next, ...filtered].sort((a, b) => b.segmentNumber - a.segmentNumber)
+    })
+  }
+
     socket.on('new_question', handleQuestionLaunched)
     socket.on('question:started', handleQuestionLaunched)
+    socket.on('topics:updated', handleTopicsUpdated)
 
     return () => {
       socket.off('new_question', handleQuestionLaunched)
       socket.off('question:started', handleQuestionLaunched)
+      socket.off('topics:updated', handleTopicsUpdated)
     }
   }, [socket, roomSettings.timeToAnswer])
 
@@ -459,6 +533,15 @@ function RoomDetailPage() {
 
     // Capture transcript
     const textToUse = segmentTranscriptRef.current.trim() || transcript.trim()
+
+    // Decoupled from question generation: persist & trigger Key Topics fire-and-forget even if
+    // question generation fails or returns 0 questions (or text is 30-49 chars).
+    if (textToUse && textToUse.length >= 30) {
+      fireAndForgetTopicSave(currentSegment, textToUse, roomSettings.segmentTime * 60)
+      markSegmentUsed(currentSegment)
+      lastRollingOffsetRef.current = finalTranscriptRef.current.length
+      lastRollingExtractAtRef.current = Date.now()
+    }
 
     if (!textToUse || textToUse.length < 50) {
       console.log('[SEGMENT] Transcript too short (<50 chars), showing warning')
@@ -694,6 +777,13 @@ function RoomDetailPage() {
     if (room.endedAt || isEndingRoom) return
 
     setIsEndingRoom(true)
+    // Persist any remaining un-extracted transcript text fire-and-forget so Room History has all topics.
+    const remainingText = finalTranscriptRef.current.slice(lastRollingOffsetRef.current).trim() || segmentTranscriptRef.current.trim()
+    if (remainingText.length >= 30) {
+      const finalSeg = Math.max(currentSegment, lastAddedSegRef.current + 1)
+      fireAndForgetTopicSave(finalSeg, remainingText, 0)
+      lastRollingOffsetRef.current = finalTranscriptRef.current.length
+    }
     try {
       const updated = await updateRoom(room._id, {
         isActive: false,
@@ -741,6 +831,25 @@ function RoomDetailPage() {
         setTranscript(finalTranscriptRef.current)
         segmentTranscriptRef.current += ' ' + text
         setSegmentTranscript(segmentTranscriptRef.current)
+        // Fire-and-forget: translate & push live subtitles only if students in the room subscribed
+        if (roomIdRef.current) {
+          sendLiveTranscriptChunk(roomIdRef.current, nextItem.sequence, text)
+        }
+
+        // Rolling Key Topics extraction: every ~2 minutes of new text while recording, save that
+        // chunk as its own segment number (fire-and-forget, teacher page only, min 30 chars).
+        const now = Date.now()
+        if (lastRollingExtractAtRef.current === 0) {
+          lastRollingExtractAtRef.current = now
+        } else if (now - lastRollingExtractAtRef.current >= ROLLING_TOPIC_INTERVAL_MS) {
+          const chunk = finalTranscriptRef.current.slice(lastRollingOffsetRef.current).trim()
+          if (chunk.length >= 30 && roomIdRef.current) {
+            const nextSeg = lastAddedSegRef.current + 1
+            lastRollingExtractAtRef.current = now
+            lastRollingOffsetRef.current = finalTranscriptRef.current.length
+            fireAndForgetTopicSave(nextSeg, chunk, 120)
+          }
+        }
       }
 
       pendingSequenceRef.current++
@@ -1290,6 +1399,11 @@ function RoomDetailPage() {
     setIsGeneratingQuestions(true)
     setGenerateQEnabled(false)
 
+    // Save the live transcript fire-and-forget so Key Topics extraction runs even if question generation fails.
+    markSegmentUsed(currentSegment)
+    saveTranscript(room._id, currentSegment, textToUse, roomSettings.segmentTime * 60)
+      .catch((err) => console.error('[MANUAL] Failed to save transcript:', err))
+
     try {
       // Manual "Generate Q" is the fail-safe RETRY of the CURRENT segment's automatic generation, so
       // it targets `currentSegment` (matching handleSegmentComplete) and does NOT advance the counter
@@ -1300,11 +1414,6 @@ function RoomDetailPage() {
         setPendingQuestions(questions)
         setShowQuestionPopup(true)
         setIsPopupOpen(true)
-        // Persist the transcript only once questions exist — fire-and-forget so it never blocks.
-        // Live transcript → source 'audio'; segmentIndex matches the questions (currentSegment).
-        markSegmentUsed(currentSegment)
-        saveTranscript(room._id, currentSegment, textToUse, roomSettings.segmentTime * 60)
-          .catch((err) => console.error('[MANUAL] Failed to save transcript (questions already generated):', err))
       }
     } catch (error) {
       console.error('Manual question generation failed:', error)
@@ -1591,7 +1700,7 @@ function RoomDetailPage() {
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', background: 'var(--bg-primary)', width: '100vw', maxWidth: '100vw', overflowX: 'hidden' }}>
-      <Sidebar user={user} />
+      <Sidebar user={user} onToggleTopics={() => setTopicsOpen(v => !v)} topicsOpen={topicsOpen} />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
         <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : MicIcon)} eyebrow={room.endedAt ? 'Teacher console · ended' : 'Teacher console · live'} title={room.name} meta={
@@ -1742,6 +1851,74 @@ function RoomDetailPage() {
               onConfirm={handleEndRoom}
             />
           </div>
+
+          {topicsOpen && (
+            <div>
+              <details
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 'var(--radius-lg)',
+                  padding: isMobile ? '10px 14px' : '12px 18px',
+                  marginBottom: '12px'
+                }}
+              >
+                <summary style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  Add notes manually
+                </summary>
+                <form
+                  onSubmit={handleAddLectureText}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}
+                >
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      value={lectureTextDraft}
+                      onChange={(e) => setLectureTextDraft(e.target.value)}
+                      placeholder="Paste or type a short lecture paragraph (min 30 chars)..."
+                      style={{
+                        flex: 1,
+                        minWidth: '200px',
+                        padding: '8px 12px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-primary)',
+                        color: 'var(--text-primary)',
+                        fontSize: '13px'
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={lectureTextSaving}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: 'var(--accent-gradient)',
+                        color: '#fff',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                        cursor: lectureTextSaving ? 'not-allowed' : 'pointer',
+                        opacity: lectureTextSaving ? 0.6 : 1
+                      }}
+                    >
+                      {lectureTextSaving ? 'Saving…' : 'Add lecture text'}
+                    </button>
+                  </div>
+                  {lectureTextNote && (
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{lectureTextNote}</div>
+                  )}
+                </form>
+              </details>
+              <KeyTopicsPanel
+                topics={roomTopics}
+                loading={topicsLoading}
+                error={topicsError}
+                isMobile={isMobile}
+                onClose={() => setTopicsOpen(false)}
+              />
+            </div>
+          )}
 
           {/* Microphone and Transcription Row - 30/70 Split */}
           {/* No fixed height: a fixed 470 px row with overflowX hidden became a hidden vertical scroll box

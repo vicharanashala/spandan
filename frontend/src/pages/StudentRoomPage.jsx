@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import useAuthStore from '../stores/authStore'
 import useSocketStore from '../stores/socketStore'
@@ -9,6 +9,9 @@ import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import SoundToggle from '../components/SoundToggle'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
+import LiveCaptionsBar, { SUBTITLE_LANGUAGE_OPTIONS } from '../components/LiveCaptionsBar'
+import KeyTopicsPanel, { filterTopicsByPlaybackTime } from '../components/KeyTopicsPanel'
+import { setSubtitleLanguage, getVideoCaptions, getRoomTopics } from '../services/transcriptService'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
@@ -65,6 +68,186 @@ function StudentRoomPage() {
   // One-time hint for new students (per device). Dismissed with ✕; never shown again on this browser.
   const [showHint, setShowHint] = useState(() => { try { return localStorage.getItem('spandan.studentHintSeen') !== '1' } catch (e) { return true } })
   const dismissHint = () => { setShowHint(false); try { localStorage.setItem('spandan.studentHintSeen', '1') } catch (e) { /* ignore */ } }
+
+  // Live translated subtitles (per device in localStorage, off by default, display-only)
+  const [subtitleLang, setSubtitleLangState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('spandan.subtitleLang')
+      return SUBTITLE_LANGUAGE_OPTIONS.some(o => o.code === saved) ? saved : 'off'
+    } catch { return 'off' }
+  })
+  const subtitleLangRef = useRef(subtitleLang)
+  subtitleLangRef.current = subtitleLang
+  const [subtitleSize, setSubtitleSizeState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('spandan.subtitleSize')
+      return ['small', 'medium', 'large'].includes(saved) ? saved : 'medium'
+    } catch { return 'medium' }
+  })
+  const [showOriginalCaption, setShowOriginalCaptionState] = useState(() => {
+    try { return localStorage.getItem('spandan.subtitleOriginal') === '1' } catch { return false }
+  })
+  const [captions, setCaptions] = useState([])
+  const [videoCues, setVideoCues] = useState([])
+  const [captionStatus, setCaptionStatus] = useState('waiting') // 'waiting' | 'on' | 'unavailable'
+  const [roomSocketJoined, setRoomSocketJoined] = useState(false)
+
+  const handleSubtitleLangChange = (nextLang) => {
+    setSubtitleLangState(nextLang)
+    subtitleLangRef.current = nextLang
+    setCaptions([])
+    setVideoCues([])
+    setCaptionStatus('waiting')
+    try { localStorage.setItem('spandan.subtitleLang', nextLang) } catch { /* ignore */ }
+    if (room?._id && roomSocketJoined) {
+      setSubtitleLanguage(room._id, nextLang).catch(() => {})
+    }
+  }
+  const handleSubtitleSizeChange = (nextSize) => {
+    setSubtitleSizeState(nextSize)
+    try { localStorage.setItem('spandan.subtitleSize', nextSize) } catch { /* ignore */ }
+  }
+  const handleToggleOriginalCaption = (checked) => {
+    setShowOriginalCaptionState(checked)
+    try { localStorage.setItem('spandan.subtitleOriginal', checked ? '1' : '0') } catch { /* ignore */ }
+  }
+
+  // Sync language room membership ONLY after socket has joined the room (avoids racing socket.join('user:' + userId))
+  useEffect(() => {
+    if (!room?._id || !isConnected || !roomSocketJoined || subtitleLang === 'off') return
+    setSubtitleLanguage(room._id, subtitleLang).catch(() => {})
+  }, [room?._id, isConnected, roomSocketJoined, subtitleLang])
+
+  // Video Mode caption fallback chain:
+  // 1) Try YouTube's own caption track (server-side, cached, translated once per cue per language)
+  // 2) Fall back to live audio transcription chunks over Socket.IO (or live stream)
+  // 3) Show 'unavailable' if neither produces captions
+  useEffect(() => {
+    if (!room?._id || !roomSocketJoined || subtitleLang === 'off') return
+    if (!isVideoMode) {
+      setVideoCues([])
+      setCaptionStatus('waiting')
+      return
+    }
+
+    let cancelled = false
+    let fallbackTimer = null
+    let pollTimer = null
+    setCaptionStatus('waiting')
+    setVideoCues([])
+
+    const getPlayerTimeMs = () => {
+      const p = studentPlayerRef.current
+      if (!p || typeof p.getCurrentTime !== 'function') return 0
+      const sec = p.getCurrentTime()
+      return Number.isFinite(sec) && sec > 0 ? Math.floor(sec * 1000) : 0
+    }
+
+    const loadVideoCaptions = () => {
+      getVideoCaptions(room._id, subtitleLang, getPlayerTimeMs())
+        .then((data) => {
+          if (cancelled) return
+          if (data?.source === 'youtube-track' && Array.isArray(data.cues) && data.cues.length > 0 && !isLiveStream) {
+            setVideoCues(data.cues)
+            if (data.status === 'translating') {
+              setCaptionStatus('translating')
+              pollTimer = setTimeout(loadVideoCaptions, 3000)
+            } else {
+              setCaptionStatus('on')
+            }
+            return
+          }
+          if (data?.source === 'unavailable') {
+            setCaptionStatus('unavailable')
+            return
+          }
+          // audio-fallback or live stream: wait for live Socket.IO caption:chunk events
+          fallbackTimer = setTimeout(() => {
+            if (cancelled) return
+            setCaptionStatus(prev => (prev === 'on' ? 'on' : 'unavailable'))
+          }, 20000)
+        })
+        .catch(() => {
+          if (!cancelled) setCaptionStatus('unavailable')
+        })
+    }
+
+    loadVideoCaptions()
+
+    return () => {
+      cancelled = true
+      if (fallbackTimer) clearTimeout(fallbackTimer)
+      if (pollTimer) clearTimeout(pollTimer)
+    }
+  }, [room?._id, room?.settings?.videoUrl, isVideoMode, isLiveStream, roomSocketJoined, subtitleLang])
+
+  // Sync recorded-video captions to YouTube playback time (handles play, pause, and rewind)
+  useEffect(() => {
+    if (!isVideoMode || isLiveStream || subtitleLang === 'off' || videoCues.length === 0) return
+
+    const syncToPlayer = () => {
+      const p = studentPlayerRef.current
+      if (!p || typeof p.getCurrentTime !== 'function') return
+      const sec = p.getCurrentTime()
+      if (!Number.isFinite(sec)) return
+      const timeMs = sec * 1000
+      const active = []
+      for (let i = 0; i < videoCues.length; i++) {
+        if (videoCues[i].startMs <= timeMs) active.push(videoCues[i])
+        else break
+      }
+      setCaptions(active.slice(-2))
+    }
+
+    syncToPlayer()
+    const timer = setInterval(syncToPlayer, 400)
+    return () => clearInterval(timer)
+  }, [isVideoMode, isLiveStream, subtitleLang, videoCues])
+
+  // Live Key Topics tab state (updated over Socket.IO without a page refresh)
+  const [topicsOpen, setTopicsOpen] = useState(false)
+  const [roomTopics, setRoomTopics] = useState([])
+  const [topicsLoading, setTopicsLoading] = useState(false)
+  const [topicsError, setTopicsError] = useState('')
+  const [videoTimeMs, setVideoTimeMs] = useState(0)
+
+  // Track current playback position for recorded Video Mode rooms so Key Topics only reveals
+  // segments whose start time is at or before the student's playhead (rewinding hides later ones).
+  useEffect(() => {
+    if (!isVideoMode || isLiveStream || room?.endedAt) return
+    const syncTime = () => {
+      const p = studentPlayerRef.current
+      if (!p || typeof p.getCurrentTime !== 'function') return
+      const sec = p.getCurrentTime()
+      if (!Number.isFinite(sec)) return
+      const ms = Math.max(0, Math.floor(sec * 1000))
+      setVideoTimeMs(prev => (Math.abs(prev - ms) >= 250 ? ms : prev))
+    }
+    syncTime()
+    const timer = setInterval(syncTime, 500)
+    return () => clearInterval(timer)
+  }, [isVideoMode, isLiveStream, room?.endedAt])
+
+  const visibleRoomTopics = useMemo(
+    () => filterTopicsByPlaybackTime(roomTopics, videoTimeMs, {
+      isVideoMode,
+      isLiveStream,
+      isEnded: Boolean(room?.endedAt)
+    }),
+    [roomTopics, videoTimeMs, isVideoMode, isLiveStream, room?.endedAt]
+  )
+
+  useEffect(() => {
+    if (!room?._id || !token) return
+    let cancelled = false
+    setTopicsLoading(true)
+    setTopicsError('')
+    getRoomTopics(room._id)
+      .then((d) => { if (!cancelled) setRoomTopics(Array.isArray(d?.topics) ? d.topics : []) })
+      .catch(() => { if (!cancelled) setTopicsError('Could not load key topics. Please try again.') })
+      .finally(() => { if (!cancelled) setTopicsLoading(false) })
+    return () => { cancelled = true }
+  }, [room?._id, token])
   useEffect(() => { installUnlockOnInteraction() }, [])
   const enableSound = async () => {
     await unlockAudio()
@@ -213,6 +396,23 @@ function StudentRoomPage() {
       if (r === 'blocked') setSoundBlocked(true)
     }
 
+    const handleCaptionChunk = (data) => {
+      if (!data || !data.text) return
+      if (subtitleLangRef.current === 'off' || data.lang !== subtitleLangRef.current) return
+      const id = `${data.at || Date.now()}-${data.sequence ?? Math.random()}`
+      setCaptionStatus('on')
+      setCaptions(prev => [...prev, { id, text: data.text, originalText: data.originalText }].slice(-2))
+    }
+
+    const handleTopicsUpdated = (data) => {
+      const next = data?.topic
+      if (!next) return
+      setRoomTopics((prev) => {
+        const filtered = prev.filter(t => t.segmentNumber !== next.segmentNumber)
+        return [next, ...filtered].sort((a, b) => b.segmentNumber - a.segmentNumber)
+      })
+    }
+
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
     socket.on('new_question', handleNewQuestion)
@@ -221,6 +421,8 @@ function StudentRoomPage() {
     socket.on('video:resume', handleVideoResume)
     socket.on('questions:ready', handleQuestionsReady)
     socket.on('room:chime', handleRoomChime)
+    socket.on('caption:chunk', handleCaptionChunk)
+    socket.on('topics:updated', handleTopicsUpdated)
     socket.on('connect', handleReconnect)
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
@@ -241,6 +443,8 @@ function StudentRoomPage() {
       socket.off('video:resume', handleVideoResume)
       socket.off('questions:ready', handleQuestionsReady)
       socket.off('room:chime', handleRoomChime)
+      socket.off('caption:chunk', handleCaptionChunk)
+      socket.off('topics:updated', handleTopicsUpdated)
       socket.off('connect', handleReconnect)
       socket.off('room:ended')
       if (resultsNavTimerRef.current) clearTimeout(resultsNavTimerRef.current)
@@ -259,6 +463,7 @@ function StudentRoomPage() {
           const timeout = setTimeout(() => {
             socket.off('room:joined', handleRoomJoined)
             // Still fetch even if timeout - RoomMember should already exist from HTTP join
+            setRoomSocketJoined(true)
             fetchPastResponses(roomData._id, user._id)
             resolve()
           }, 3000)
@@ -267,6 +472,7 @@ function StudentRoomPage() {
             if (data.roomCode === roomData.code) {
               clearTimeout(timeout)
               socket.off('room:joined', handleRoomJoined)
+              setRoomSocketJoined(true)
               fetchPastResponses(roomData._id, user._id)
               resolve()
             }
@@ -480,13 +686,22 @@ function StudentRoomPage() {
       maxWidth: '100vw',
       overflowX: 'hidden'
     }}>
-      <Sidebar user={user} />
+      <Sidebar user={user} onToggleTopics={() => setTopicsOpen(v => !v)} topicsOpen={topicsOpen} />
       
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
         <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)} eyebrow="Live room" title={room.name} subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room.code}</strong></>} />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
+          {topicsOpen && (
+            <KeyTopicsPanel
+              topics={visibleRoomTopics}
+              loading={topicsLoading}
+              error={topicsError}
+              isMobile={isMobile}
+              onClose={() => setTopicsOpen(false)}
+            />
+          )}
           {showHint && (
             <div role="note" style={{
               background: 'var(--bg-card)', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderLeft: '4px solid var(--accent)',
@@ -511,6 +726,8 @@ function StudentRoomPage() {
             border: '1px solid var(--border-color)',
             marginBottom: '24px',
             display: 'flex',
+            flexWrap: 'wrap',
+            gap: '12px',
             alignItems: 'center',
             justifyContent: 'space-between'
           }}>
@@ -525,7 +742,29 @@ function StudentRoomPage() {
                 {isConnected ? 'Connected' : 'Reconnecting...'}
               </span>
             </div>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', color: 'var(--text-secondary)' }}>
+              <span>Subtitles</span>
+              <select
+                aria-label="Subtitle language"
+                value={subtitleLang}
+                onChange={(e) => handleSubtitleLangChange(e.target.value)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--bg-card)',
+                  color: 'var(--text-primary)',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                  cursor: 'pointer'
+                }}
+              >
+                {SUBTITLE_LANGUAGE_OPTIONS.map(opt => (
+                  <option key={opt.code} value={opt.code}>{opt.label}</option>
+                ))}
+              </select>
+            </label>
             {/* Sound on/off for the question-time chime (per device; locked off when the teacher turns chimes off) */}
             <SoundToggle locked={!classChimeOn} lockedLabel="Your teacher has turned chimes off for this class" />
             {soundBlocked && classChimeOn && (
@@ -600,6 +839,20 @@ function StudentRoomPage() {
                   : 'You can pause and rewind, but not skip ahead. The video pauses automatically during a poll.'}
               </p>
             </div>
+          )}
+
+          {/* Live translated captions below the lecture video in Video Mode */}
+          {isVideoMode && !currentQuestion && (
+            <LiveCaptionsBar
+              captions={captions}
+              language={subtitleLang}
+              status={captionStatus}
+              fontSize={subtitleSize}
+              onFontSizeChange={handleSubtitleSizeChange}
+              showOriginal={showOriginalCaption}
+              onToggleOriginal={handleToggleOriginalCaption}
+              isMobile={isMobile}
+            />
           )}
 
           {/* Live Question — only mounted while a poll is live */}
@@ -792,6 +1045,20 @@ function StudentRoomPage() {
                   The teacher will start a poll soon. Stay tuned!
                 </p>
               </div>
+              )}
+
+              {/* Live translated captions below the question area when not in Video Mode */}
+              {!isVideoMode && (
+                <LiveCaptionsBar
+                  captions={captions}
+                  language={subtitleLang}
+                  status={captionStatus}
+                  fontSize={subtitleSize}
+                  onFontSizeChange={handleSubtitleSizeChange}
+                  showOriginal={showOriginalCaption}
+                  onToggleOriginal={handleToggleOriginalCaption}
+                  isMobile={isMobile}
+                />
               )}
 
               {/* Past Questions (flex) + Leaderboard (flex) */}
