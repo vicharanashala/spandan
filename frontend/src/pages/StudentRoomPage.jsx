@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import useAuthStore from '../stores/authStore'
 import useSocketStore from '../stores/socketStore'
@@ -10,7 +10,7 @@ import ErrorBoundary from '../components/ErrorBoundary'
 import SoundToggle from '../components/SoundToggle'
 import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import LiveCaptionsBar, { SUBTITLE_LANGUAGE_OPTIONS } from '../components/LiveCaptionsBar'
-import KeyTopicsPanel from '../components/KeyTopicsPanel'
+import KeyTopicsPanel, { filterTopicsByPlaybackTime } from '../components/KeyTopicsPanel'
 import { setSubtitleLanguage, getVideoCaptions, getRoomTopics } from '../services/transcriptService'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
@@ -136,8 +136,15 @@ function StudentRoomPage() {
     setCaptionStatus('waiting')
     setVideoCues([])
 
+    const getPlayerTimeMs = () => {
+      const p = studentPlayerRef.current
+      if (!p || typeof p.getCurrentTime !== 'function') return 0
+      const sec = p.getCurrentTime()
+      return Number.isFinite(sec) && sec > 0 ? Math.floor(sec * 1000) : 0
+    }
+
     const loadVideoCaptions = () => {
-      getVideoCaptions(room._id, subtitleLang)
+      getVideoCaptions(room._id, subtitleLang, getPlayerTimeMs())
         .then((data) => {
           if (cancelled) return
           if (data?.source === 'youtube-track' && Array.isArray(data.cues) && data.cues.length > 0 && !isLiveStream) {
@@ -202,6 +209,33 @@ function StudentRoomPage() {
   const [roomTopics, setRoomTopics] = useState([])
   const [topicsLoading, setTopicsLoading] = useState(false)
   const [topicsError, setTopicsError] = useState('')
+  const [videoTimeMs, setVideoTimeMs] = useState(0)
+
+  // Track current playback position for recorded Video Mode rooms so Key Topics only reveals
+  // segments whose start time is at or before the student's playhead (rewinding hides later ones).
+  useEffect(() => {
+    if (!isVideoMode || isLiveStream || room?.endedAt) return
+    const syncTime = () => {
+      const p = studentPlayerRef.current
+      if (!p || typeof p.getCurrentTime !== 'function') return
+      const sec = p.getCurrentTime()
+      if (!Number.isFinite(sec)) return
+      const ms = Math.max(0, Math.floor(sec * 1000))
+      setVideoTimeMs(prev => (Math.abs(prev - ms) >= 250 ? ms : prev))
+    }
+    syncTime()
+    const timer = setInterval(syncTime, 500)
+    return () => clearInterval(timer)
+  }, [isVideoMode, isLiveStream, room?.endedAt])
+
+  const visibleRoomTopics = useMemo(
+    () => filterTopicsByPlaybackTime(roomTopics, videoTimeMs, {
+      isVideoMode,
+      isLiveStream,
+      isEnded: Boolean(room?.endedAt)
+    }),
+    [roomTopics, videoTimeMs, isVideoMode, isLiveStream, room?.endedAt]
+  )
 
   useEffect(() => {
     if (!room?._id || !token) return
@@ -661,7 +695,7 @@ function StudentRoomPage() {
         <div style={{ flex: 1, padding: isMobile ? '16px' : '32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
           {topicsOpen && (
             <KeyTopicsPanel
-              topics={roomTopics}
+              topics={visibleRoomTopics}
               loading={topicsLoading}
               error={topicsError}
               isMobile={isMobile}

@@ -81,11 +81,14 @@ export const setSubtitleLanguage = async (roomId, language) => {
 }
 
 // Fetch YouTube caption track cues for a Video Mode room (translated server-side, display-only)
-export const getVideoCaptions = async (roomId, language) => {
+export const getVideoCaptions = async (roomId, language, playheadMs = 0) => {
   if (!roomId || !language || language === 'off') return { source: 'off', cues: [] }
   const token = useAuthStore.getState().token
   if (!token) return { source: 'unavailable', cues: [] }
-  const response = await fetch(`${API_URL}/transcripts/video-captions/${roomId}?lang=${encodeURIComponent(language)}`, {
+  const playheadParam = Number.isFinite(playheadMs) && playheadMs > 0
+    ? `&playheadMs=${Math.floor(playheadMs)}`
+    : ''
+  const response = await fetch(`${API_URL}/transcripts/video-captions/${roomId}?lang=${encodeURIComponent(language)}${playheadParam}`, {
     headers: {
       'Authorization': `Bearer ${token}`
     }

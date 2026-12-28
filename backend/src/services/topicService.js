@@ -1,41 +1,109 @@
+import mongoose from 'mongoose'
 import LectureTopic from '../models/LectureTopic.js'
 import { callLLM, pickAvailableProvider } from './questionService.js'
 import { stripHtml } from '../utils/sanitize.js'
+import { isRedisReady, getRedisClient } from '../config/redis.js'
+import { enqueueSharedLLM, PRIORITY_TOPIC, MAX_SHARED_LLM_RPM, resetSharedLLMQueueForTests } from './llmQueue.js'
 
 const MIN_TEXT_CHARS = 30
 const MAX_TRANSCRIPT_CHARS = 12000
 const MAX_KEYWORDS = 8
 const MAX_TOPICS = 3
-export const MAX_TOPIC_RPM = 10
+export const MAX_TOPIC_RPM = MAX_SHARED_LLM_RPM
+export const VIDEO_TOPIC_SEGMENT_MS = 2 * 60 * 1000
+export const VIDEO_TOPIC_BATCH_LIMIT = 3
+const VIDEO_TOPIC_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const VIDEO_TOPIC_CACHE_TTL_SECONDS = 86400
+const MAX_VIDEO_TOPIC_CACHE_ENTRIES = 200
 
 // In-memory de-duplication guard so concurrent calls never trigger two LLM calls for the same segment.
 const inFlight = new Set()
-// App-wide rate-limit queue (<= 10 req/min, below Gemini free tier 15 req/min). Delays instead of dropping.
-const requestTimestamps = []
-let queueTail = Promise.resolve()
+// Shared in-flight promises keyed by videoId:segmentNumber so two rooms loading the same video make one LLM call.
+const inFlightVideoTopics = new Map()
+// In-memory guard so the video topic queue starts only ONCE per roomId+videoId.
+const startedVideoTopicRooms = new Set()
+// Bounded in-memory cache keyed by videoId:segmentNumber (backed by Redis when ready).
+const videoTopicCache = new Map()
 const defaultSleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 export function resetTopicRateLimitForTests() {
-  requestTimestamps.length = 0
+  resetSharedLLMQueueForTests()
   inFlight.clear()
+  inFlightVideoTopics.clear()
+  startedVideoTopicRooms.clear()
+  videoTopicCache.clear()
 }
 
-export function enqueueTopicLLM(fn, { sleep = defaultSleep, now = () => Date.now(), maxRpm = MAX_TOPIC_RPM } = {}) {
-  const run = queueTail.then(async () => {
-    const windowStart = now() - 60000
-    while (requestTimestamps.length > 0 && requestTimestamps[0] <= windowStart) {
-      requestTimestamps.shift()
+async function getCachedVideoTopics(videoId, segmentNumber) {
+  const memKey = `${videoId}:${segmentNumber}`
+  if (isRedisReady()) {
+    try {
+      const raw = await getRedisClient().get(`ytvideotopics:${memKey}`)
+      if (raw) return JSON.parse(raw)
+    } catch {
+      // Fall through to memory cache
     }
-    if (requestTimestamps.length >= maxRpm) {
-      const waitMs = Math.max(requestTimestamps[0] + 60000 - now() + 50, 50)
-      console.log(`[topics] rate limit queued: delaying ${waitMs}ms (limit=${maxRpm}/min)`)
-      await sleep(waitMs)
+  }
+  const entry = videoTopicCache.get(memKey)
+  if (!entry) return null
+  if (Date.now() > entry.expiresAt) {
+    videoTopicCache.delete(memKey)
+    return null
+  }
+  return entry.value
+}
+
+async function setCachedVideoTopics(videoId, segmentNumber, value) {
+  const memKey = `${videoId}:${segmentNumber}`
+  if (isRedisReady()) {
+    try {
+      await getRedisClient().set(`ytvideotopics:${memKey}`, JSON.stringify(value), { EX: VIDEO_TOPIC_CACHE_TTL_SECONDS })
+    } catch {
+      // Ignore Redis write failure
     }
-    requestTimestamps.push(now())
-    return fn()
-  })
-  queueTail = run.catch(() => {})
-  return run
+  }
+  if (videoTopicCache.has(memKey)) {
+    videoTopicCache.delete(memKey)
+  } else if (videoTopicCache.size >= MAX_VIDEO_TOPIC_CACHE_ENTRIES) {
+    const oldest = videoTopicCache.keys().next().value
+    if (oldest !== undefined) videoTopicCache.delete(oldest)
+  }
+  videoTopicCache.set(memKey, { value, expiresAt: Date.now() + VIDEO_TOPIC_CACHE_TTL_MS })
+}
+
+/**
+ * Group timestamped caption cues into ~2-minute video segments.
+ * Returns [{ segmentNumber, text }] sorted by segmentNumber ascending.
+ */
+export function groupCuesIntoSegments(cues, segmentMs = VIDEO_TOPIC_SEGMENT_MS) {
+  if (!Array.isArray(cues) || cues.length === 0) return []
+  const sizeMs = Number.isFinite(segmentMs) && segmentMs > 0 ? segmentMs : VIDEO_TOPIC_SEGMENT_MS
+  const buckets = new Map()
+
+  for (const cue of cues) {
+    const text = typeof cue?.text === 'string' ? cue.text.replace(/\s+/g, ' ').trim() : ''
+    if (!text) continue
+    const startMs = typeof cue?.startMs === 'number' && Number.isFinite(cue.startMs) && cue.startMs > 0 ? cue.startMs : 0
+    const segmentNumber = Math.floor(startMs / sizeMs)
+    const parts = buckets.get(segmentNumber)
+    if (parts) {
+      parts.push(text)
+    } else {
+      buckets.set(segmentNumber, [text])
+    }
+  }
+
+  return Array.from(buckets.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([segmentNumber, parts]) => ({
+      segmentNumber,
+      text: parts.join(' ').replace(/\s+/g, ' ').trim()
+    }))
+    .filter(seg => seg.text.length > 0)
+}
+
+export function enqueueTopicLLM(fn, { sleep = defaultSleep, now = () => Date.now(), maxRpm = MAX_TOPIC_RPM, label = 'topic' } = {}) {
+  return enqueueSharedLLM(fn, { priority: PRIORITY_TOPIC, label, sleep, now, maxRpm })
 }
 
 function cleanText(val, maxLen = 300) {
@@ -97,10 +165,64 @@ function buildTopicPrompt(text) {
   ].join('\n')
 }
 
+async function saveTopicDoc({ roomId, roomCode, segmentNumber, keywords, topics, io, source = 'transcript' }) {
+  let doc
+  try {
+    doc = await LectureTopic.create({
+      room: roomId,
+      segmentNumber,
+      keywords,
+      topics
+    })
+  } catch (err) {
+    if (err?.code === 11000) {
+      return LectureTopic.findOne({ room: roomId, segmentNumber }).lean()
+    }
+    throw err
+  }
+
+  const payload = doc.toObject ? doc.toObject() : doc
+  console.log(`[topics] succeeded room=${roomId} segment=${segmentNumber} source=${source} keywords=${payload.keywords.length} topics=${payload.topics.length}`)
+  if (io && roomCode) {
+    io.to(roomCode).emit('topics:updated', { topic: payload })
+  }
+  return payload
+}
+
+async function runVideoTopicExtraction({ videoId, seg, body, roomId, provider, llmCaller }) {
+  const videoKey = `${videoId}:${seg}`
+  if (inFlightVideoTopics.has(videoKey)) {
+    console.log(`[topics] skipped: video extraction already in flight, awaiting shared result (videoId=${videoId}, segment=${seg}, room=${roomId})`)
+    return inFlightVideoTopics.get(videoKey)
+  }
+
+  const job = (async () => {
+    const activeProvider = pickAvailableProvider(provider)
+    console.log(`[topics] started room=${roomId} videoId=${videoId} segment=${seg} provider=${activeProvider} chars=${body.length}`)
+    const raw = await enqueueTopicLLM(() => llmCaller(buildTopicPrompt(body), activeProvider))
+    const parsed = parseTopicsJson(raw)
+    if (!parsed || (parsed.keywords.length === 0 && parsed.topics.length === 0)) {
+      console.warn(`[topics] failed: no usable topics returned (videoId=${videoId}, room=${roomId}, segment=${seg})`)
+      return null
+    }
+    await setCachedVideoTopics(videoId, seg, { keywords: parsed.keywords, topics: parsed.topics })
+    return { keywords: parsed.keywords, topics: parsed.topics }
+  })()
+
+  inFlightVideoTopics.set(videoKey, job)
+  try {
+    return await job
+  } finally {
+    inFlightVideoTopics.delete(videoKey)
+  }
+}
+
 /**
  * Extract keywords and topics for ONE room segment and store them in LectureTopic.
+ * When videoId is provided, caches extracted results by videoId + segmentNumber so
+ * the same video segment only triggers one LLM call across rooms/requests.
  * Safe to call repeatedly: skips if already extracted or currently in flight.
- * Never throws; logs one clear line on failure.
+ * Never throws; logs one clear line for started/skipped/succeeded/failed.
  */
 export async function extractAndSaveTopics({
   roomId,
@@ -109,16 +231,17 @@ export async function extractAndSaveTopics({
   text,
   provider,
   io,
-  llmCaller = callLLM
+  llmCaller = callLLM,
+  videoId = null
 } = {}) {
   const seg = Number(segmentNumber)
-  if (!roomId || !Number.isFinite(seg)) {
+  if (!roomId || !mongoose.isValidObjectId(roomId) || !Number.isFinite(seg)) {
     console.warn(`[topics] skipped: invalid roomId or segmentNumber (room=${roomId}, segment=${segmentNumber})`)
     return null
   }
   const body = typeof text === 'string' ? text.trim() : ''
   if (body.length < MIN_TEXT_CHARS) {
-    console.log(`[topics] skipped: text too short (${body.length} < ${MIN_TEXT_CHARS} chars, room=${roomId}, segment=${seg})`)
+    console.log(`[topics] skipped: text too short (${body.length} < ${MIN_TEXT_CHARS} chars, room=${roomId}, segment=${seg}${videoId ? `, videoId=${videoId}` : ''})`)
     return null
   }
 
@@ -132,8 +255,36 @@ export async function extractAndSaveTopics({
   try {
     const existing = await LectureTopic.findOne({ room: roomId, segmentNumber: seg }).lean()
     if (existing) {
-      console.log(`[topics] skipped: already extracted (room=${roomId}, segment=${seg})`)
+      console.log(`[topics] skipped: already extracted (room=${roomId}, segment=${seg}${videoId ? `, videoId=${videoId}` : ''})`)
       return existing
+    }
+
+    if (videoId) {
+      const cached = await getCachedVideoTopics(videoId, seg)
+      if (cached && (Array.isArray(cached.keywords) || Array.isArray(cached.topics))) {
+        console.log(`[topics] skipped: video cache hit (videoId=${videoId}, segment=${seg}, room=${roomId})`)
+        return saveTopicDoc({
+          roomId,
+          roomCode,
+          segmentNumber: seg,
+          keywords: cached.keywords || [],
+          topics: cached.topics || [],
+          io,
+          source: `video-cache:${videoId}`
+        })
+      }
+
+      const extracted = await runVideoTopicExtraction({ videoId, seg, body, roomId, provider, llmCaller })
+      if (!extracted) return null
+      return saveTopicDoc({
+        roomId,
+        roomCode,
+        segmentNumber: seg,
+        keywords: extracted.keywords,
+        topics: extracted.topics,
+        io,
+        source: `video:${videoId}`
+      })
     }
 
     const activeProvider = pickAvailableProvider(provider)
@@ -141,33 +292,20 @@ export async function extractAndSaveTopics({
     const raw = await enqueueTopicLLM(() => llmCaller(buildTopicPrompt(body), activeProvider))
     const parsed = parseTopicsJson(raw)
     if (!parsed || (parsed.keywords.length === 0 && parsed.topics.length === 0)) {
-      console.warn(`[topics] extraction returned no usable topics (room=${roomId}, segment=${seg})`)
+      console.warn(`[topics] failed: no usable topics returned (room=${roomId}, segment=${seg})`)
       return null
     }
 
-    let doc
-    try {
-      doc = await LectureTopic.create({
-        room: roomId,
-        segmentNumber: seg,
-        keywords: parsed.keywords,
-        topics: parsed.topics
-      })
-    } catch (err) {
-      if (err?.code === 11000) {
-        return LectureTopic.findOne({ room: roomId, segmentNumber: seg }).lean()
-      }
-      throw err
-    }
-
-    const payload = doc.toObject ? doc.toObject() : doc
-    console.log(`[topics] succeeded room=${roomId} segment=${seg} keywords=${payload.keywords.length} topics=${payload.topics.length}`)
-    if (io && roomCode) {
-      io.to(roomCode).emit('topics:updated', { topic: payload })
-    }
-    return payload
+    return saveTopicDoc({
+      roomId,
+      roomCode,
+      segmentNumber: seg,
+      keywords: parsed.keywords,
+      topics: parsed.topics,
+      io
+    })
   } catch (err) {
-    console.warn(`[topics] extraction failed (room=${roomId}, segment=${seg}): ${err.message}`)
+    console.warn(`[topics] failed (room=${roomId}, segment=${seg}${videoId ? `, videoId=${videoId}` : ''}): ${err.message}`)
     return null
   } finally {
     inFlight.delete(dedupeKey)
@@ -180,9 +318,102 @@ export async function extractAndSaveTopics({
 export function scheduleTopicExtraction(args) {
   setImmediate(() => {
     extractAndSaveTopics(args).catch((err) => {
-      console.warn(`[topics] background extraction failed: ${err.message}`)
+      console.warn(`[topics] failed: background extraction error: ${err.message}`)
     })
   })
+}
+
+/**
+ * Group Video Mode caption cues into ~2-minute segments and schedule Key Topic extraction
+ * for each segment using the existing scheduleTopicExtraction -> LectureTopic path.
+ * Never throws and never blocks captions or room updates.
+ */
+export function scheduleVideoTopicExtraction({ room, videoId, cues, io, llmCaller } = {}) {
+  try {
+    if (room?.settings?.mode !== 'video') {
+      console.log(`[topics] skipped: room is not in video mode (room=${room?._id})`)
+      return 0
+    }
+    if (!room?._id || !mongoose.isValidObjectId(room._id)) {
+      console.log(`[topics] skipped: invalid roomId for video topic extraction (room=${room?._id}, videoId=${videoId})`)
+      return 0
+    }
+    if (!videoId) {
+      console.log(`[topics] skipped: missing videoId (room=${room._id})`)
+      return 0
+    }
+    if (!Array.isArray(cues) || cues.length === 0) {
+      console.log(`[topics] skipped: no caption cues available (room=${room._id}, videoId=${videoId})`)
+      return 0
+    }
+
+    const roomVideoKey = `${room._id}:${videoId}`
+    if (startedVideoTopicRooms.has(roomVideoKey)) {
+      return 0
+    }
+
+    const segments = groupCuesIntoSegments(cues, VIDEO_TOPIC_SEGMENT_MS)
+    if (segments.length === 0) {
+      console.log(`[topics] skipped: no non-empty video segments (room=${room._id}, videoId=${videoId})`)
+      return 0
+    }
+
+    const eligible = []
+    for (const seg of segments) {
+      if (seg.text.length < MIN_TEXT_CHARS) {
+        console.log(`[topics] skipped: text too short (${seg.text.length} < ${MIN_TEXT_CHARS} chars, room=${room._id}, videoId=${videoId}, segment=${seg.segmentNumber})`)
+        continue
+      }
+      eligible.push(seg)
+    }
+
+    if (eligible.length === 0) return 0
+
+    // Mark started immediately so repeated caption polls / room requests never start a second queue.
+    startedVideoTopicRooms.add(roomVideoKey)
+
+    // Check existing LectureTopic docs before logging or enqueuing anything; extract only missing segments.
+    setImmediate(async () => {
+      try {
+        const existingDocs = await LectureTopic.find({ room: room._id }, { segmentNumber: 1 }).lean()
+        const existingSet = new Set(existingDocs.map(d => d.segmentNumber))
+        const remaining = eligible.filter(seg => !existingSet.has(seg.segmentNumber))
+        if (remaining.length === 0) {
+          return
+        }
+
+        console.log(`[topics] started video topic queue room=${room._id} videoId=${videoId} segments=${remaining.length} batchLimit=${VIDEO_TOPIC_BATCH_LIMIT}`)
+
+        for (let i = 0; i < remaining.length; i += VIDEO_TOPIC_BATCH_LIMIT) {
+          const batch = remaining.slice(i, i + VIDEO_TOPIC_BATCH_LIMIT)
+          await Promise.all(
+            batch.map((seg) =>
+              extractAndSaveTopics({
+                roomId: room._id,
+                roomCode: room.code,
+                segmentNumber: seg.segmentNumber,
+                text: seg.text,
+                provider: room.settings?.questionProvider,
+                io,
+                llmCaller,
+                videoId
+              }).catch((err) => {
+                console.warn(`[topics] failed: background extraction error (room=${room._id}, videoId=${videoId}, segment=${seg.segmentNumber}): ${err.message}`)
+              })
+            )
+          )
+        }
+      } catch (err) {
+        startedVideoTopicRooms.delete(roomVideoKey)
+        console.warn(`[topics] failed: video topic queue error (room=${room._id}, videoId=${videoId}): ${err.message}`)
+      }
+    })
+
+    return eligible.length
+  } catch (err) {
+    console.warn(`[topics] failed: video topic scheduling error (room=${room?._id}, videoId=${videoId}): ${err.message}`)
+    return 0
+  }
 }
 
 /**

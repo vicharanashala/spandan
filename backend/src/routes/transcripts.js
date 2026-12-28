@@ -161,7 +161,16 @@ router.get('/video-captions/:roomId', authenticate, async (req, res) => {
       return res.json({ success: true, source: 'audio-fallback', cues: [] })
     }
 
-    const result = await getRoomVideoCaptions({ room, language: lang })
+    const rawPlayhead = Number(req.query.playheadMs)
+    const playheadMs = Number.isFinite(rawPlayhead) && rawPlayhead > 0 ? rawPlayhead : 0
+    const io = req.app.get('io')
+    const hasViewers = io?.sockets?.adapter?.rooms
+      ? () => {
+        const members = io.sockets.adapter.rooms.get(langRoomName(roomId, lang))
+        return Boolean(members && members.size > 0)
+      }
+      : null
+    const result = await getRoomVideoCaptions({ room, language: lang, playheadMs, hasViewers, io })
     res.json({ success: true, ...result })
   } catch (error) {
     console.error('Failed to load video captions:', error)

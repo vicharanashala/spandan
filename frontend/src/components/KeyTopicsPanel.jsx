@@ -1,6 +1,28 @@
 import React, { useMemo, useState } from 'react'
 import { Check, Copy, Search, Sparkles } from 'lucide-react'
 
+export const VIDEO_TOPIC_SEGMENT_MS = 2 * 60 * 1000
+
+/**
+ * Filter Key Topics by playback time for recorded Video Mode rooms so future
+ * segments are never revealed before the student reaches them.
+ * Live mic lectures, live streams, and ended rooms (Room History) show all.
+ */
+export function filterTopicsByPlaybackTime(
+  topics = [],
+  currentTimeMs = 0,
+  { isVideoMode = false, isLiveStream = false, isEnded = false } = {}
+) {
+  if (!Array.isArray(topics)) return []
+  if (!isVideoMode || isLiveStream || isEnded) return topics
+  const safeMs = Number.isFinite(currentTimeMs) && currentTimeMs > 0 ? currentTimeMs : 0
+  return topics.filter((doc) => {
+    const segNum = Number(doc?.segmentNumber)
+    if (!Number.isFinite(segNum) || segNum < 0) return true
+    return segNum * VIDEO_TOPIC_SEGMENT_MS <= safeMs
+  })
+}
+
 function segmentLabel(segmentNumber) {
   if (segmentNumber === -1) return 'Pasted text'
   return `Segment ${Number(segmentNumber) + 1}`

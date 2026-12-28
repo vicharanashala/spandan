@@ -1,18 +1,17 @@
 import crypto from 'crypto'
 import { isRedisReady, getRedisClient } from '../config/redis.js'
 import { callLLM, pickAvailableProvider } from './questionService.js'
+import { cleanCaptionText } from '../utils/captionCleaner.js'
+import { enqueueSharedLLM, PRIORITY_CAPTION, resetSharedLLMQueueForTests } from './llmQueue.js'
 
 export const SUBTITLE_LANGUAGES = [
   { code: 'hi', name: 'Hindi' },
   { code: 'mr', name: 'Marathi' },
   { code: 'ta', name: 'Tamil' },
   { code: 'bn', name: 'Bengali' },
-  { code: 'es', name: 'Spanish' },
-  { code: 'fr', name: 'French' },
-  { code: 'de', name: 'German' },
-  { code: 'ar', name: 'Arabic' },
-  { code: 'zh', name: 'Chinese' },
-  { code: 'ja', name: 'Japanese' }
+  { code: 'te', name: 'Telugu' },
+  { code: 'ml', name: 'Malayalam' },
+  { code: 'gu', name: 'Gujarati' }
 ]
 
 const LANGUAGE_MAP = new Map(SUBTITLE_LANGUAGES.map(l => [l.code, l.name]))
@@ -30,8 +29,6 @@ export const ROOM_RATE_MAX_CHUNKS = 15
 const memoryCache = new Map()
 const inFlight = new Map()
 const roomRateBuckets = new Map()
-const llmRequestTimestamps = []
-let llmQueueTail = Promise.resolve()
 
 /**
  * Validate a student's subtitle preference ('off' or a supported language code).
@@ -55,13 +52,14 @@ export function langRoomName(roomId, lang) {
 }
 
 /**
- * Cap and normalize a live transcript chunk before translating.
+ * Clean, cap, and normalize a caption chunk before translating or displaying.
  */
 export function capChunkText(text) {
   if (typeof text !== 'string') return ''
-  const trimmed = text.trim()
-  if (trimmed.length <= MAX_CHUNK_CHARS) return trimmed
-  return trimmed.slice(0, MAX_CHUNK_CHARS).trim()
+  const cleaned = cleanCaptionText(text)
+  if (!cleaned) return ''
+  if (cleaned.length <= MAX_CHUNK_CHARS) return cleaned
+  return cleaned.slice(0, MAX_CHUNK_CHARS).trim()
 }
 
 function makeCacheKey(text, lang) {
@@ -105,7 +103,7 @@ export function clearTranslationState() {
   memoryCache.clear()
   inFlight.clear()
   roomRateBuckets.clear()
-  llmRequestTimestamps.length = 0
+  resetSharedLLMQueueForTests()
 }
 
 /**
@@ -243,23 +241,19 @@ export function parseRetryDelayMs(err) {
 }
 
 /**
- * Queue LLM calls so we stay under MAX_LLM_RPM (10 req/min < 15 free-tier limit).
+ * Queue LLM calls in the shared priority queue so caption translation always
+ * takes priority over Key Topic extraction while staying under MAX_LLM_RPM.
  */
-export function enqueueLLMRequest(fn, { sleep = defaultSleep, now = () => Date.now(), maxRpm = MAX_LLM_RPM } = {}) {
-  const run = llmQueueTail.then(async () => {
-    const windowStart = now() - 60000
-    while (llmRequestTimestamps.length > 0 && llmRequestTimestamps[0] <= windowStart) {
-      llmRequestTimestamps.shift()
-    }
-    if (llmRequestTimestamps.length >= maxRpm) {
-      const waitMs = Math.max(llmRequestTimestamps[0] + 60000 - now() + 50, 50)
-      await sleep(waitMs)
-    }
-    llmRequestTimestamps.push(now())
-    return fn()
-  })
-  llmQueueTail = run.catch(() => {})
-  return run
+export function enqueueLLMRequest(fn, {
+  sleep = defaultSleep,
+  now = () => Date.now(),
+  maxRpm = MAX_LLM_RPM,
+  label = 'caption',
+  dedupeKey = null,
+  shouldCancel = null,
+  onStart = null
+} = {}) {
+  return enqueueSharedLLM(fn, { priority: PRIORITY_CAPTION, label, dedupeKey, shouldCancel, onStart, sleep, now, maxRpm })
 }
 
 async function callWith429Retry(fn, { sleep = defaultSleep } = {}) {
@@ -289,12 +283,7 @@ export function parseBatchJsonArray(raw, expectedLength) {
 }
 
 function buildBatchTranslationPrompt(texts, targetLanguageName) {
-  return [
-    `Translate each of the following ${texts.length} lecture caption lines into ${targetLanguageName}.`,
-    `Return ONLY a valid JSON array of exactly ${texts.length} strings in the exact same order, with no extra keys or commentary.`,
-    '',
-    JSON.stringify(texts)
-  ].join('\n')
+  return `Translate to ${targetLanguageName}. Return ONLY a compact JSON array of ${texts.length} strings in the same order:\n${JSON.stringify(texts)}`
 }
 
 async function defaultBatchTranslator(texts, lang, { provider, signal }) {
@@ -305,11 +294,13 @@ async function defaultBatchTranslator(texts, lang, { provider, signal }) {
   return callLLM(prompt, activeProvider, {
     signal,
     temperature: 0.2,
-    maxTokens: Math.min(4000, Math.max(800, texts.length * 120))
+    // Generous headroom for Indic scripts (Malayalam/Telugu/Hindi tokenize heavily) + JSON array wrapper.
+    maxTokens: Math.min(4096, Math.max(1024, texts.length * 160)),
+    lowLatency: true
   })
 }
 
-async function runBatchAttempt(texts, lang, { provider, batchTranslator, timeoutMs, sleep, skipQueue }) {
+async function runBatchAttempt(texts, lang, { provider, batchTranslator, timeoutMs, sleep, skipQueue, dedupeKey, shouldCancel, onStart }) {
   const exec = async () => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -325,38 +316,120 @@ async function runBatchAttempt(texts, lang, { provider, batchTranslator, timeout
       clearTimeout(timer)
     }
   }
-  const queued = skipQueue ? exec : () => enqueueLLMRequest(exec, { sleep })
+  const queued = skipQueue
+    ? () => {
+      if (typeof onStart === 'function') onStart(0)
+      return exec()
+    }
+    : () => enqueueLLMRequest(exec, { sleep, label: `caption:${lang}`, dedupeKey, shouldCancel, onStart })
   return callWith429Retry(queued, { sleep })
+}
+
+function normalizeForEchoCheck(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isLikelyMathOrNumber(text) {
+  const s = String(text || '').trim()
+  if (!s) return true
+  if (/^[\d\s.,:%+\-*/^=()[\]{}<>≤≥≈≠±×÷√π∑∫]+$/.test(s)) return true
+  if (/[=^∑∫√≤≥≈≠±×÷]/.test(s)) return true
+  // Mostly digits/symbols rather than prose
+  const letters = (s.match(/[A-Za-z]/g) || []).length
+  const digits = (s.match(/\d/g) || []).length
+  if (letters === 0 || (digits > 0 && digits >= letters)) return true
+  return false
+}
+
+function isLikelyProperNameOnly(text) {
+  const words = String(text || '')
+    .replace(/[.,!?;:"'()[\]{}]+/g, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (words.length === 0 || words.length > 3) return false
+  // 1-3 capitalized words with no common lowercase verbs/articles (e.g. "Isaac Newton", "Vishnu Kumar")
+  return words.every(w => /^[A-Z][a-z]+$/.test(w))
+}
+
+/**
+ * Detect when the model echoed the entire source line unchanged for a non-English target.
+ * Conservative: skips English target, very short cues, numbers, math expressions, and names.
+ */
+export function isEchoedTranslation(source, translated, lang) {
+  if (!lang || /^en(-|$)/i.test(String(lang))) return false
+  if (typeof source !== 'string' || typeof translated !== 'string') return false
+  const src = source.trim()
+  const dst = translated.trim()
+  if (!src || !dst) return false
+  if (isLikelyMathOrNumber(src)) return false
+  if (isLikelyProperNameOnly(src)) return false
+
+  const normSrc = normalizeForEchoCheck(src)
+  const normDst = normalizeForEchoCheck(dst)
+  if (!normSrc || !normDst) return false
+
+  const words = normSrc.split(' ').filter(Boolean)
+  const alphaLen = (normSrc.match(/[a-z]/g) || []).length
+  // Skip very short cues (fewer than 3 words or fewer than 12 letters)
+  if (words.length < 3 || alphaLen < 12) return false
+
+  return normSrc === normDst
 }
 
 /**
  * Translate a batch of caption strings into `lang`, returning a JSON array of the exact same length.
- * Retries once on array-length/parse mismatch, then falls back to original texts for that batch only.
+ * Retries once on array-length/parse mismatch, then marks failing or echoed cues with fallback=true.
  */
 export async function translateBatch(texts, lang, options = {}) {
   const t0 = Date.now()
   const originals = (texts || []).map(capChunkText)
   if (originals.length === 0 || !isSupportedTargetLanguage(lang)) {
-    return originals.map(text => ({ text, originalText: text, fallback: true }))
+    return originals.map(text => ({ text, originalText: text, fallback: true, reason: 'unsupported' }))
   }
 
   const timeoutMs = options.timeoutMs ?? BATCH_TRANSLATION_TIMEOUT_MS
   const batchTranslator = options.batchTranslator || defaultBatchTranslator
   const sleep = options.sleep || defaultSleep
   const skipQueue = options.skipQueue === true
+  const dedupeKey = options.dedupeKey || null
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : null
 
   let translatedList = null
   let lastReason = 'mismatch'
+  let waitedMs = 0
+  let execStartedAt = t0
+  let cancelled = false
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (shouldCancel && shouldCancel()) {
+      cancelled = true
+      lastReason = 'cancelled'
+      break
+    }
     try {
       const raw = await runBatchAttempt(originals, lang, {
         provider: options.provider,
         batchTranslator,
         timeoutMs,
         sleep,
-        skipQueue
+        skipQueue,
+        dedupeKey: attempt === 0 ? dedupeKey : null,
+        shouldCancel,
+        onStart: (w) => {
+          waitedMs = w
+          execStartedAt = Date.now()
+        }
       })
+      if (raw === undefined && shouldCancel && shouldCancel()) {
+        cancelled = true
+        lastReason = 'cancelled'
+        break
+      }
       const parsed = Array.isArray(raw)
         ? (raw.length === originals.length ? raw.map(s => String(s || '').trim()) : null)
         : parseBatchJsonArray(raw, originals.length)
@@ -376,14 +449,29 @@ export async function translateBatch(texts, lang, options = {}) {
     }
   }
 
-  const durationMs = Date.now() - t0
+  const durationMs = Math.max(0, Date.now() - execStartedAt)
+  if (cancelled) {
+    console.log(`[captions] batch lang=${lang} size=${originals.length} waitedMs=${waitedMs} durationMs=0 cache=miss fallback=true reason=cancelled`)
+    return originals.map(orig => ({ text: orig, originalText: orig, fallback: true, cancelled: true, reason: 'cancelled' }))
+  }
   if (translatedList) {
-    console.log(`[captions] batch lang=${lang} size=${originals.length} durationMs=${durationMs} cache=miss fallback=false`)
-    return originals.map((orig, i) => ({ text: translatedList[i], originalText: orig, fallback: false }))
+    let echoedCount = 0
+    const results = originals.map((orig, i) => {
+      if (isEchoedTranslation(orig, translatedList[i], lang)) {
+        echoedCount += 1
+        return { text: orig, originalText: orig, fallback: true, echoed: true, reason: 'echoed' }
+      }
+      return { text: translatedList[i], originalText: orig, fallback: false }
+    })
+    if (echoedCount > 0) {
+      console.warn(`[captions] unchanged output detected (${lang}, count=${echoedCount}/${originals.length})`)
+    }
+    console.log(`[captions] batch lang=${lang} size=${originals.length} waitedMs=${waitedMs} durationMs=${durationMs} cache=miss fallback=${echoedCount === originals.length} echoed=${echoedCount}`)
+    return results
   }
 
-  console.warn(`[captions] batch lang=${lang} size=${originals.length} durationMs=${durationMs} cache=miss fallback=true reason=${lastReason}`)
-  return originals.map(orig => ({ text: orig, originalText: orig, fallback: true }))
+  console.warn(`[captions] batch lang=${lang} size=${originals.length} waitedMs=${waitedMs} durationMs=${durationMs} cache=miss fallback=true reason=${lastReason}`)
+  return originals.map(orig => ({ text: orig, originalText: orig, fallback: true, reason: lastReason }))
 }
 
 /**

@@ -510,32 +510,114 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514',
   return data.content?.[0]?.text || ''
 }
 
+// Models that rejected thinkingConfig with HTTP 400 during this process lifetime.
+// Prevents repeating a guaranteed-400 round trip on subsequent calls.
+const modelsWithoutThinkingConfig = new Set()
+
+export function resetGoogleThinkingCacheForTests() {
+  modelsWithoutThinkingConfig.clear()
+}
+
+/**
+ * Resolve Google Gemini thinkingConfig for a model.
+ * Configurable via GOOGLE_THINKING_MODE env var (do NOT commit secrets in .env):
+ *   - 'off' | 'none'          -> omit thinkingConfig
+ *   - 'minimal' | 'low' | 'medium' | 'high' | 'level:<lvl>' -> { thinkingLevel: '<UPPER>' }
+ *   - '<int>' | 'budget:<int>' -> { thinkingBudget: <int> }
+ *   - unset | 'auto'          -> for low-latency calls (e.g. captions):
+ *                                Gemini 3+ uses { thinkingLevel: 'MINIMAL' },
+ *                                Gemini 2.5 uses { thinkingBudget: 0 },
+ *                                other models omit thinkingConfig.
+ */
+export function buildGoogleThinkingConfig(model, options = {}, envMode = process.env.GOOGLE_THINKING_MODE) {
+  const rawMode = typeof envMode === 'string' ? envMode.trim().toLowerCase() : ''
+  const isLowLatency = options.lowLatency === true || Number.isInteger(options.thinkingBudget)
+
+  if (!isLowLatency && (!rawMode || rawMode === 'auto')) return null
+  if (rawMode === 'off' || rawMode === 'none') return null
+
+  if (rawMode && rawMode !== 'auto') {
+    if (rawMode.startsWith('budget:')) {
+      const n = Number(rawMode.slice('budget:'.length))
+      return Number.isInteger(n) && n >= -1 ? { thinkingBudget: n } : null
+    }
+    if (/^-?\d+$/.test(rawMode)) {
+      const n = Number(rawMode)
+      return Number.isInteger(n) && n >= -1 ? { thinkingBudget: n } : null
+    }
+    if (rawMode.startsWith('level:')) {
+      const lvl = rawMode.slice('level:'.length).trim().toUpperCase()
+      return lvl ? { thinkingLevel: lvl } : null
+    }
+    if (['minimal', 'low', 'medium', 'high'].includes(rawMode)) {
+      return { thinkingLevel: rawMode.toUpperCase() }
+    }
+    return null
+  }
+
+  // 'auto' default for low-latency calls (never force thinkingBudget: 0 on Gemini 3+ or unknown models)
+  const m = String(model || '')
+  if (/^gemini-([3-9]|\d{2,})/i.test(m)) {
+    return { thinkingLevel: 'MINIMAL' }
+  }
+  if (/^gemini-2\.5/i.test(m)) {
+    return { thinkingBudget: 0 }
+  }
+  return null
+}
+
 // Google Gemini API call
 async function generateWithGoogle(prompt, model = config.googleModel, options = {}) {
   const { signal, temperature = 0.7, maxTokens = 8000 } = options
   const activeModel = model || config.googleModel || 'gemini-3.5-flash-lite'
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${config.googleApiKey}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            {
-              text: prompt
-            }
-          ]
-        }
-      ],
-      generationConfig: {
-        temperature,
-        maxOutputTokens: maxTokens
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${config.googleApiKey}`
+
+  const makeRequest = async (includeThinking) => {
+    const generationConfig = {
+      temperature,
+      maxOutputTokens: maxTokens
+    }
+    const thinkingConfig = includeThinking ? buildGoogleThinkingConfig(activeModel, options) : null
+    if (thinkingConfig) {
+      generationConfig.thinkingConfig = thinkingConfig
+    }
+    const body = {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig
+    }
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal
+    })
+    return { response, body, usedThinking: Boolean(thinkingConfig) }
+  }
+
+  const allowThinking = !modelsWithoutThinkingConfig.has(activeModel)
+  let { response, body, usedThinking } = await makeRequest(allowThinking)
+
+  if (!response.ok && response.status === 400) {
+    const errorData = await response.text()
+    // Log request body keys only (never the API key or prompt text).
+    console.error(
+      `[google] 400 error model="${activeModel}" bodyKeys=${JSON.stringify(Object.keys(body))} genConfigKeys=${JSON.stringify(Object.keys(body.generationConfig))}`
+    )
+    if (usedThinking) {
+      modelsWithoutThinkingConfig.add(activeModel)
+      console.warn(
+        `[google] model "${activeModel}" rejected thinkingConfig with 400; retrying without thinkingConfig and disabling it for this process`
+      )
+      ;({ response, body, usedThinking } = await makeRequest(false))
+      if (!response.ok) {
+        const retryError = await response.text()
+        throw new Error(`Google API error: ${response.status} - ${retryError}`)
       }
-    }),
-    signal
-  })
+      const retryData = await response.json()
+      return retryData.candidates?.[0]?.content?.parts?.[0]?.text || ''
+    }
+    throw new Error(`Google API error: 400 - ${errorData}`)
+  }
 
   if (!response.ok) {
     const errorData = await response.text()

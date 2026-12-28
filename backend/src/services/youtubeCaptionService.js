@@ -2,7 +2,9 @@
 // or be rate-limited by YouTube without notice. Always falls back cleanly on any failure.
 
 import { isRedisReady, getRedisClient } from '../config/redis.js'
-import { isSupportedTargetLanguage, translateCueBatches } from './translationService.js'
+import { isSupportedTargetLanguage, translateBatch, BATCH_SIZE } from './translationService.js'
+import { scheduleVideoTopicExtraction } from './topicService.js'
+import { cleanCaptionText } from '../utils/captionCleaner.js'
 
 // Easy-to-update InnerTube client settings & key extractor
 const INNERTUBE_CONFIG = {
@@ -18,14 +20,24 @@ const ALLOWED_YOUTUBE_PREFIX = 'https://www.youtube.com/'
 const FETCH_TIMEOUT_MS = 8000
 const VIDEO_CACHE_TTL_MS = 30 * 60 * 1000
 const VIDEO_CACHE_TTL_SECONDS = 1800
+export const PARTIAL_TRACK_CACHE_TTL_MS = 2 * 60 * 1000
+export const PARTIAL_TRACK_CACHE_TTL_SECONDS = 120
+export const MAX_CUE_RETRIES = 2
+export const FIRST_BATCH_SIZE = 7
+export const RETRY_BATCH_SIZE = 10
+export const RETRY_DELAY_MS = 1500
 const MAX_VIDEO_CACHE_ENTRIES = 50
 const MAX_CUE_GROUP_CHARS = 220
 const MAX_CUE_GROUP_MS = 8000
 const MAX_CUES_PER_VIDEO = 300
+export const PRIORITY_WINDOW_MS = 3 * 60 * 1000
 
 const videoCueCache = new Map()
 const translatedTrackCache = new Map()
+// Per-track map of ONLY successfully translated cues (fallback === false), never poisoned by failed/echoed cues.
+const goodCueCache = new Map()
 const inFlightTrackTranslations = new Map()
+const inFlightTrackProgress = new Map()
 
 /**
  * Validate a bare 11-character YouTube video ID.
@@ -60,7 +72,9 @@ export function isAllowedYouTubeFetchUrl(url) {
 export function clearYouTubeCaptionCache() {
   videoCueCache.clear()
   translatedTrackCache.clear()
+  goodCueCache.clear()
   inFlightTrackTranslations.clear()
+  inFlightTrackProgress.clear()
 }
 
 async function getBoundedCache(map, memKey, redisKey) {
@@ -81,10 +95,10 @@ async function getBoundedCache(map, memKey, redisKey) {
   return entry.value
 }
 
-async function setBoundedCache(map, memKey, redisKey, value) {
+async function setBoundedCache(map, memKey, redisKey, value, ttlMs = VIDEO_CACHE_TTL_MS, ttlSeconds = VIDEO_CACHE_TTL_SECONDS) {
   if (isRedisReady()) {
     try {
-      await getRedisClient().set(redisKey, JSON.stringify(value), { EX: VIDEO_CACHE_TTL_SECONDS })
+      await getRedisClient().set(redisKey, JSON.stringify(value), { EX: ttlSeconds })
     } catch {
       // Ignore Redis write failure
     }
@@ -95,7 +109,7 @@ async function setBoundedCache(map, memKey, redisKey, value) {
     const oldest = map.keys().next().value
     if (oldest !== undefined) map.delete(oldest)
   }
-  map.set(memKey, { value, expiresAt: Date.now() + VIDEO_CACHE_TTL_MS })
+  map.set(memKey, { value, expiresAt: Date.now() + ttlMs })
 }
 
 async function getCachedCues(videoId) {
@@ -149,7 +163,8 @@ export function parseJson3Captions(json3) {
   const rawCues = []
   for (const ev of events) {
     if (!Array.isArray(ev?.segs) || typeof ev.tStartMs !== 'number') continue
-    const text = ev.segs.map(s => s?.utf8 || '').join('').replace(/\s+/g, ' ').trim()
+    const rawText = ev.segs.map(s => s?.utf8 || '').join('').replace(/\s+/g, ' ').trim()
+    const text = cleanCaptionText(rawText)
     if (!text) continue
     rawCues.push({
       startMs: ev.tStartMs,
@@ -158,6 +173,13 @@ export function parseJson3Captions(json3) {
     })
   }
   return groupRawCues(rawCues)
+}
+
+function stripInlineXmlTags(raw) {
+  return raw
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(?:p|div|li|tr)>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
 }
 
 /**
@@ -177,7 +199,8 @@ export function parseXmlCaptions(xml) {
     const dMatch = attrs.match(/\bd="(\d+)"/)
     const startMs = Number(tMatch[1])
     const durMs = dMatch ? Number(dMatch[1]) : 3000
-    const text = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+    const rawText = decodeHtmlEntities(stripInlineXmlTags(match[2])).replace(/\s+/g, ' ').trim()
+    const text = cleanCaptionText(rawText)
     if (!text) continue
     rawCues.push({ startMs, endMs: startMs + (durMs > 0 ? durMs : 3000), text })
   }
@@ -192,7 +215,8 @@ export function parseXmlCaptions(xml) {
     const dMatch = attrs.match(/\bdur="([\d.]+)"/)
     const startMs = Math.round(Number(sMatch[1]) * 1000)
     const durMs = dMatch ? Math.round(Number(dMatch[1]) * 1000) : 3000
-    const text = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+    const rawText = decodeHtmlEntities(stripInlineXmlTags(match[2])).replace(/\s+/g, ' ').trim()
+    const text = cleanCaptionText(rawText)
     if (!text) continue
     rawCues.push({ startMs, endMs: startMs + (durMs > 0 ? durMs : 3000), text })
   }
@@ -336,35 +360,303 @@ export async function fetchYouTubeCaptionCues(videoId, { fetcher = defaultFetch 
   }
 }
 
-function startTrackTranslation({ room, videoId, rawCues, language, batchTranslator, skipQueue }) {
+/**
+ * Split cues into batches ordered with the FIRST playhead window as one small batch
+ * (~6-8 cues, FIRST_BATCH_SIZE = 7) at the front so the first translation shows quickly,
+ * then larger batches (batchSize = 25) for lookahead and the rest.
+ */
+export function buildPrioritizedCueBatches(rawCues, playheadMs = 0, batchSize = BATCH_SIZE, firstBatchSize = FIRST_BATCH_SIZE) {
+  if (!Array.isArray(rawCues) || rawCues.length === 0) return []
+  const safePlayhead = Number.isFinite(playheadMs) && playheadMs > 0 ? playheadMs : 0
+  const windowStart = Math.max(0, safePlayhead - 10000)
+  const windowEnd = safePlayhead + PRIORITY_WINDOW_MS
+
+  const batches = []
+  const firstIdx = rawCues.findIndex(c => c.endMs >= windowStart && c.startMs <= windowEnd)
+  if (firstIdx >= 0 && firstBatchSize > 0 && batchSize > firstBatchSize) {
+    const firstEnd = Math.min(rawCues.length, firstIdx + firstBatchSize)
+    batches.push({ start: firstIdx, end: firstEnd, slice: rawCues.slice(firstIdx, firstEnd), isFirst: true })
+
+    // Remaining cues split into larger batches, prioritizing the rest of the 3-minute window first.
+    const rest = []
+    for (let i = 0; i < firstIdx; i++) rest.push(rawCues[i])
+    const afterStart = firstEnd
+    const priorityAfter = []
+    const later = []
+    for (let i = afterStart; i < rawCues.length; i++) {
+      if (rawCues[i].startMs <= windowEnd) priorityAfter.push(rawCues[i])
+      else later.push(rawCues[i])
+    }
+
+    const pushChunks = (arr, startOffset = 0) => {
+      for (let i = 0; i < arr.length; i += batchSize) {
+        const slice = arr.slice(i, i + batchSize)
+        batches.push({ start: startOffset + i, end: startOffset + i + slice.length, slice })
+      }
+    }
+    pushChunks(priorityAfter, afterStart)
+    pushChunks(rest, 0)
+    pushChunks(later, afterStart + priorityAfter.length)
+    return batches
+  }
+
+  const priorityBatches = []
+  const remainingBatches = []
+  for (let start = 0; start < rawCues.length; start += batchSize) {
+    const end = Math.min(rawCues.length, start + batchSize)
+    const slice = rawCues.slice(start, end)
+    const overlapsWindow = slice.some(c => c.endMs >= windowStart && c.startMs <= windowEnd)
+    const batch = { start, end, slice }
+    if (overlapsWindow) {
+      priorityBatches.push(batch)
+    } else {
+      remainingBatches.push(batch)
+    }
+  }
+  return [...priorityBatches, ...remainingBatches]
+}
+
+function buildPendingCues(videoId, rawCues) {
+  return rawCues.map((c, idx) => ({
+    id: `${videoId}-${idx}`,
+    startMs: c.startMs,
+    endMs: c.endMs,
+    text: '',
+    originalText: c.text,
+    pending: true,
+    fallback: false
+  }))
+}
+
+const defaultSleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
+function formatReasons(reasonCounts) {
+  const entries = Object.entries(reasonCounts)
+  if (entries.length === 0) return 'none'
+  return entries.map(([reason, count]) => `${reason}:${count}`).join(',')
+}
+
+function recordGoodCues(trackKey, cues) {
+  const existing = goodCueCache.get(trackKey)
+  const map = existing && Date.now() <= existing.expiresAt ? existing.value : {}
+  let added = 0
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i]
+    if (c && !c.pending && !c.fallback && c.text) {
+      map[i] = { ...c }
+      added += 1
+    }
+  }
+  if (added > 0) {
+    goodCueCache.set(trackKey, { value: map, expiresAt: Date.now() + VIDEO_CACHE_TTL_MS })
+  }
+}
+
+export function getCachedGoodCuesForTests(videoId, language) {
+  const entry = goodCueCache.get(`${videoId}:${language}`)
+  if (!entry || Date.now() > entry.expiresAt) return {}
+  return entry.value
+}
+
+export function getTranslatedTrackCacheEntryForTests(videoId, language) {
+  return translatedTrackCache.get(`${videoId}:${language}`) || null
+}
+
+function startTrackTranslation({
+  room,
+  videoId,
+  rawCues,
+  language,
+  playheadMs = 0,
+  batchTranslator,
+  skipQueue,
+  batchSize,
+  firstBatchSize = FIRST_BATCH_SIZE,
+  retryBatchSize = RETRY_BATCH_SIZE,
+  retryDelayMs = RETRY_DELAY_MS,
+  maxRetries = MAX_CUE_RETRIES,
+  hasViewers = null,
+  sleep = defaultSleep
+}) {
   const trackKey = `${videoId}:${language}`
   if (inFlightTrackTranslations.has(trackKey)) {
     return inFlightTrackTranslations.get(trackKey)
   }
 
+  const cachedGoodEntry = goodCueCache.get(trackKey)
+  const cachedGood = cachedGoodEntry && Date.now() <= cachedGoodEntry.expiresAt ? cachedGoodEntry.value : {}
+
+  const progressCues = buildPendingCues(videoId, rawCues).map((pendingCue, idx) =>
+    cachedGood[idx] ? { ...cachedGood[idx] } : pendingCue
+  )
+  inFlightTrackProgress.set(trackKey, progressCues)
+
+  const shouldCancel = typeof hasViewers === 'function' ? () => !hasViewers() : null
+
   const job = (async () => {
+    const reasonCounts = {}
+    const bumpReason = (reason) => {
+      const key = String(reason || 'unknown').replace(/\s+/g, '_')
+      reasonCounts[key] = (reasonCounts[key] || 0) + 1
+    }
+
     try {
-      const translated = await translateCueBatches(rawCues, language, {
-        provider: room?.settings?.aiProvider,
-        batchTranslator,
-        skipQueue
-      })
-      const cues = translated.map((c, idx) => ({
-        id: `${videoId}-${idx}`,
-        startMs: c.startMs,
-        endMs: c.endMs,
-        text: c.text,
-        originalText: c.originalText,
-        fallback: c.fallback
-      }))
-      const anyTranslated = cues.some(c => !c.fallback)
-      if (anyTranslated) {
-        await setBoundedCache(translatedTrackCache, trackKey, `yttranslated:${trackKey}`, cues)
+      const missingIndices = []
+      for (let i = 0; i < progressCues.length; i++) {
+        if (progressCues[i].pending) missingIndices.push(i)
       }
-      console.log(`[captions] produced source=youtube-track room=${room._id} videoId=${videoId} lang=${language} cues=${cues.length}`)
-      return cues
+
+      // Pass 0: small first batch (~6-8 cues) at playhead, then larger batches for lookahead & rest.
+      const missingCues = missingIndices.map(idx => ({ ...rawCues[idx], __idx: idx }))
+      const orderedBatches = buildPrioritizedCueBatches(missingCues, playheadMs, batchSize || BATCH_SIZE, firstBatchSize)
+      let failedIndices = []
+      const lastReasonsByIdx = new Map()
+      let cancelledByNoViewers = false
+
+      for (const { slice } of orderedBatches) {
+        if (shouldCancel && shouldCancel()) {
+          cancelledByNoViewers = true
+          console.log(`[captions] cancelled remaining batches (no viewers) videoId=${videoId} lang=${language}`)
+          break
+        }
+        const firstIdx = slice[0]?.__idx ?? 0
+        const lastIdx = slice[slice.length - 1]?.__idx ?? firstIdx
+        const translated = await translateBatch(slice.map(c => c.text), language, {
+          provider: room?.settings?.aiProvider,
+          batchTranslator,
+          skipQueue,
+          dedupeKey: `ytcap:${videoId}:${language}:${firstIdx}-${lastIdx}`,
+          shouldCancel,
+          sleep
+        })
+        if (translated.every(t => t.cancelled)) {
+          cancelledByNoViewers = true
+          break
+        }
+        for (let j = 0; j < slice.length; j++) {
+          const origIdx = slice[j].__idx
+          const item = translated[j]
+          if (!item.fallback) {
+            progressCues[origIdx] = {
+              id: `${videoId}-${origIdx}`,
+              startMs: slice[j].startMs,
+              endMs: slice[j].endMs,
+              text: item.text,
+              originalText: item.originalText,
+              pending: false,
+              fallback: false
+            }
+            lastReasonsByIdx.delete(origIdx)
+          } else {
+            // Keep pending=true and text='' during retries so UI shows "Translating..." instead of English.
+            progressCues[origIdx] = {
+              id: `${videoId}-${origIdx}`,
+              startMs: slice[j].startMs,
+              endMs: slice[j].endMs,
+              text: '',
+              originalText: item.originalText,
+              pending: true,
+              fallback: false
+            }
+            lastReasonsByIdx.set(origIdx, item.reason || (item.echoed ? 'echoed' : 'failed'))
+            failedIndices.push(origIdx)
+          }
+        }
+      }
+
+      // Retry passes: re-queue failed/echoed cues up to maxRetries times using smaller batches and a short delay.
+      for (let retry = 1; retry <= maxRetries && failedIndices.length > 0 && !cancelledByNoViewers; retry++) {
+        if (shouldCancel && shouldCancel()) {
+          cancelledByNoViewers = true
+          break
+        }
+        if (retryDelayMs > 0) {
+          await sleep(retryDelayMs)
+        }
+        const toRetry = [...failedIndices]
+        failedIndices = []
+        const rSize = Math.max(1, retryBatchSize)
+        console.log(`[captions] re-queuing ${toRetry.length} cues videoId=${videoId} lang=${language} retry=${retry}/${maxRetries} batchSize=${rSize}`)
+
+        for (let i = 0; i < toRetry.length; i += rSize) {
+          if (shouldCancel && shouldCancel()) {
+            cancelledByNoViewers = true
+            break
+          }
+          const idxSlice = toRetry.slice(i, i + rSize)
+          const texts = idxSlice.map(idx => rawCues[idx].text)
+          const translated = await translateBatch(texts, language, {
+            provider: room?.settings?.aiProvider,
+            batchTranslator,
+            skipQueue,
+            dedupeKey: `ytcap:${videoId}:${language}:retry${retry}:${idxSlice[0]}-${idxSlice[idxSlice.length - 1]}`,
+            shouldCancel,
+            sleep
+          })
+          if (translated.every(t => t.cancelled)) {
+            cancelledByNoViewers = true
+            break
+          }
+          for (let j = 0; j < idxSlice.length; j++) {
+            const origIdx = idxSlice[j]
+            const item = translated[j]
+            if (!item.fallback) {
+              progressCues[origIdx] = {
+                id: `${videoId}-${origIdx}`,
+                startMs: rawCues[origIdx].startMs,
+                endMs: rawCues[origIdx].endMs,
+                text: item.text,
+                originalText: item.originalText,
+                pending: false,
+                fallback: false
+              }
+              lastReasonsByIdx.delete(origIdx)
+            } else {
+              lastReasonsByIdx.set(origIdx, item.reason || (item.echoed ? 'echoed' : 'failed'))
+              failedIndices.push(origIdx)
+            }
+          }
+        }
+      }
+
+      // After the last retry, never leave any cue stuck on "Translating..." forever:
+      // fall back to original English for that specific cue only.
+      for (const origIdx of failedIndices) {
+        const reason = lastReasonsByIdx.get(origIdx) || 'failed'
+        bumpReason(reason)
+        progressCues[origIdx] = {
+          id: `${videoId}-${origIdx}`,
+          startMs: rawCues[origIdx].startMs,
+          endMs: rawCues[origIdx].endMs,
+          text: progressCues[origIdx].originalText || rawCues[origIdx].text,
+          originalText: progressCues[origIdx].originalText || rawCues[origIdx].text,
+          pending: false,
+          fallback: true
+        }
+      }
+
+      const translatedCount = progressCues.filter(c => !c.pending && !c.fallback).length
+      const pendingCount = progressCues.filter(c => c.pending).length
+      const fallbackCount = progressCues.filter(c => !c.pending && c.fallback).length
+
+      recordGoodCues(trackKey, progressCues)
+
+      // Full track succeeded -> cache for full 30m TTL.
+      // Partial success -> cache only briefly (2m) so failed cues get retried soon; never cache all-failed tracks.
+      if (translatedCount > 0 && fallbackCount === 0) {
+        await setBoundedCache(translatedTrackCache, trackKey, `yttranslated:${trackKey}`, progressCues, VIDEO_CACHE_TTL_MS, VIDEO_CACHE_TTL_SECONDS)
+      } else if (translatedCount > 0) {
+        await setBoundedCache(translatedTrackCache, trackKey, `yttranslated:${trackKey}`, progressCues, PARTIAL_TRACK_CACHE_TTL_MS, PARTIAL_TRACK_CACHE_TTL_SECONDS)
+      }
+
+      console.log(
+        `[captions] track summary videoId=${videoId} lang=${language} translated=${translatedCount} pending=${pendingCount} fallback=${fallbackCount} reasons=${formatReasons(reasonCounts)}`
+      )
+      console.log(`[captions] produced source=youtube-track room=${room._id} videoId=${videoId} lang=${language} cues=${progressCues.length}`)
+      return progressCues
     } finally {
       inFlightTrackTranslations.delete(trackKey)
+      inFlightTrackProgress.delete(trackKey)
     }
   })()
 
@@ -373,21 +665,60 @@ function startTrackTranslation({ room, videoId, rawCues, language, batchTranslat
 }
 
 /**
+ * Load/cache YouTube caption cues for a Video Mode room and automatically schedule
+ * Key Topic extraction for each ~2-minute segment. Never throws.
+ */
+export async function preloadVideoCaptionsAndTopics({ room, fetcher, io, llmCaller } = {}) {
+  try {
+    if (room?.settings?.mode !== 'video') {
+      return { videoId: null, cues: [], scheduled: 0 }
+    }
+    const videoId = extractYouTubeVideoId(room?.settings?.videoUrl)
+    if (!videoId) {
+      console.log(`[topics] skipped: room has no valid YouTube videoUrl (room=${room?._id})`)
+      return { videoId: null, cues: [], scheduled: 0 }
+    }
+    const cues = await fetchYouTubeCaptionCues(videoId, { fetcher })
+    if (!cues || cues.length === 0) {
+      console.log(`[topics] skipped: no YouTube caption cues loaded (room=${room?._id}, videoId=${videoId})`)
+      return { videoId, cues: [], scheduled: 0 }
+    }
+    const scheduled = scheduleVideoTopicExtraction({ room, videoId, cues, io, llmCaller })
+    return { videoId, cues, scheduled }
+  } catch (err) {
+    console.warn(`[topics] failed: video caption preload error (room=${room?._id}): ${err.message}`)
+    return { videoId: null, cues: [], scheduled: 0 }
+  }
+}
+
+/**
  * Resolve captions for a Video Mode room using the fallback chain:
  * 1) Cached translated track for videoId + language (serves all students from cache)
- * 2) Pre-translate whole track in ~25-cue batches in the background, returning English cues
- *    immediately with status='translating' (or waiting if waitForTranslation=true)
+ * 2) Pre-translate whole track in ~25-cue batches in the background, prioritizing the
+ *    next ~3 minutes ahead of playheadMs. While a cue's translation isn't ready, returns
+ *    pending=true and text='' so the UI shows "Translating..." instead of English.
  * 3) 'audio-fallback' when YouTube has no track (e.g. live stream / disabled captions)
  * 4) 'unavailable' when the room has no valid YouTube video
+ * Also triggers background Key Topic extraction once cues are loaded (never blocks or breaks captions).
  * Never throws.
  */
 export async function getRoomVideoCaptions({
   room,
   language,
+  playheadMs = 0,
   fetcher,
   batchTranslator,
   skipQueue = false,
-  waitForTranslation = false
+  waitForTranslation = false,
+  batchSize,
+  firstBatchSize,
+  retryBatchSize,
+  retryDelayMs,
+  maxRetries,
+  hasViewers = null,
+  sleep,
+  io,
+  topicLlmCaller
 } = {}) {
   try {
     const videoId = extractYouTubeVideoId(room?.settings?.videoUrl)
@@ -402,6 +733,14 @@ export async function getRoomVideoCaptions({
       return { source: 'audio-fallback', status: 'waiting', videoId, cues: [] }
     }
 
+    if (room?.settings?.mode === 'video') {
+      try {
+        scheduleVideoTopicExtraction({ room, videoId, cues: rawCues, io, llmCaller: topicLlmCaller })
+      } catch (err) {
+        console.warn(`[topics] failed: could not schedule from captions (room=${room?._id}, videoId=${videoId}): ${err.message}`)
+      }
+    }
+
     if (!isSupportedTargetLanguage(language)) {
       return { source: 'youtube-track', status: 'ready', videoId, cues: [] }
     }
@@ -413,22 +752,35 @@ export async function getRoomVideoCaptions({
       return { source: 'youtube-track', status: 'ready', videoId, language, cues: cached }
     }
 
-    const job = startTrackTranslation({ room, videoId, rawCues, language, batchTranslator, skipQueue })
+    if (typeof hasViewers === 'function' && !hasViewers()) {
+      console.log(`[captions] skipped: no viewers watching videoId=${videoId} lang=${language}`)
+      return { source: 'youtube-track', status: 'waiting', videoId, language, cues: [] }
+    }
+
+    const job = startTrackTranslation({
+      room,
+      videoId,
+      rawCues,
+      language,
+      playheadMs,
+      batchTranslator,
+      skipQueue,
+      batchSize,
+      firstBatchSize,
+      retryBatchSize,
+      retryDelayMs,
+      maxRetries,
+      hasViewers,
+      sleep
+    })
     if (waitForTranslation) {
       const cues = await job
       return { source: 'youtube-track', status: 'ready', videoId, language, cues }
     }
 
-    // Return original English cues immediately while batches translate in the background
-    const englishCues = rawCues.map((c, idx) => ({
-      id: `${videoId}-${idx}`,
-      startMs: c.startMs,
-      endMs: c.endMs,
-      text: c.text,
-      originalText: c.text,
-      fallback: false
-    }))
-    return { source: 'youtube-track', status: 'translating', videoId, language, cues: englishCues }
+    // Return incremental progress cues (untranslated cues have pending=true, text='') while batches translate.
+    const progress = inFlightTrackProgress.get(trackKey) || buildPendingCues(videoId, rawCues)
+    return { source: 'youtube-track', status: 'translating', videoId, language, cues: progress.map(c => ({ ...c })) }
   } catch (err) {
     console.warn(`[captions] unexpected error in getRoomVideoCaptions: ${err.message}`)
     return { source: 'audio-fallback', status: 'waiting', videoId: null, cues: [] }

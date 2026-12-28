@@ -24,6 +24,7 @@ const {
   SUBTITLE_LANGUAGES,
   isValidSubtitleLanguage,
   isSupportedTargetLanguage,
+  isEchoedTranslation,
   translateChunk,
   translateChunkForLanguages,
   translateBatch,
@@ -90,9 +91,9 @@ describe('Live subtitle translation service & routes', () => {
   })
 
   describe('Language list validation', () => {
-    it('supports off and all 10 expected languages', () => {
+    it('supports off and all 7 expected languages', () => {
       const codes = SUBTITLE_LANGUAGES.map(l => l.code)
-      expect(codes).toEqual(['hi', 'mr', 'ta', 'bn', 'es', 'fr', 'de', 'ar', 'zh', 'ja'])
+      expect(codes).toEqual(['hi', 'mr', 'ta', 'bn', 'te', 'ml', 'gu'])
       expect(isValidSubtitleLanguage('off')).toBe(true)
       for (const code of codes) {
         expect(isValidSubtitleLanguage(code)).toBe(true)
@@ -100,12 +101,43 @@ describe('Live subtitle translation service & routes', () => {
       }
     })
 
-    it('rejects unsupported or invalid language codes', () => {
+    it('rejects removed, unsupported, or invalid language codes', () => {
       expect(isSupportedTargetLanguage('off')).toBe(false)
+      for (const removed of ['es', 'fr', 'de', 'ar', 'zh', 'ja']) {
+        expect(isValidSubtitleLanguage(removed)).toBe(false)
+        expect(isSupportedTargetLanguage(removed)).toBe(false)
+      }
       expect(isValidSubtitleLanguage('xx')).toBe(false)
       expect(isValidSubtitleLanguage('')).toBe(false)
       expect(isValidSubtitleLanguage(null)).toBe(false)
       expect(isValidSubtitleLanguage('english')).toBe(false)
+    })
+
+    it('names the language in full in translation prompts', async () => {
+      mockCallLLM.mockResolvedValueOnce('నమస్కారం')
+      await translateChunk('Hello', 'te')
+      expect(mockCallLLM).toHaveBeenCalledTimes(1)
+      expect(mockCallLLM.mock.calls[0][0]).toContain('into Telugu.')
+
+      mockCallLLM.mockResolvedValueOnce(JSON.stringify(['നമസ്കാരം']))
+      await translateBatch(['Hello'], 'ml', { skipQueue: true })
+      expect(mockCallLLM).toHaveBeenCalledTimes(2)
+      expect(mockCallLLM.mock.calls[1][0]).toContain('Translate to Malayalam.')
+    })
+
+    it('detects echoed English lines without false positives on numbers, math, names, short cues, or English', () => {
+      expect(isEchoedTranslation('Today we study Newton laws of motion', 'Today we study Newton laws of motion', 'te')).toBe(true)
+      expect(isEchoedTranslation('Today we study Newton laws of motion.', 'today we study newton laws of motion', 'hi')).toBe(true)
+      expect(isEchoedTranslation('Today we study Newton laws of motion', 'నేడు మనం న్యూటన్ గమన నియమాలను అధ్యయనం చేస్తాము', 'te')).toBe(false)
+
+      // False-positive guards
+      expect(isEchoedTranslation('Today we study Newton laws of motion', 'Today we study Newton laws of motion', 'en')).toBe(false)
+      expect(isEchoedTranslation('2026', '2026', 'hi')).toBe(false)
+      expect(isEchoedTranslation('42', '42', 'te')).toBe(false)
+      expect(isEchoedTranslation('f(x) = x^2 + 2x + 1', 'f(x) = x^2 + 2x + 1', 'hi')).toBe(false)
+      expect(isEchoedTranslation('Isaac Newton', 'Isaac Newton', 'ta')).toBe(false)
+      expect(isEchoedTranslation('Vishnu Kumar', 'Vishnu Kumar', 'ml')).toBe(false)
+      expect(isEchoedTranslation('ok yes', 'ok yes', 'gu')).toBe(false)
     })
   })
 
@@ -116,22 +148,22 @@ describe('Live subtitle translation service & routes', () => {
       const first = await translateChunkForLanguages({
         roomId: 'room-1',
         text: 'Hello class',
-        languages: ['hi', 'es', 'hi'], // duplicate language in same request
+        languages: ['hi', 'te', 'hi'], // duplicate language in same request
         translator
       })
       expect(translator).toHaveBeenCalledTimes(2)
       expect(first.get('hi').text).toBe('[hi] Hello class')
-      expect(first.get('es').text).toBe('[es] Hello class')
+      expect(first.get('te').text).toBe('[te] Hello class')
 
       const second = await translateChunkForLanguages({
         roomId: 'room-1',
         text: 'Hello class',
-        languages: ['hi', 'es'],
+        languages: ['hi', 'te'],
         translator
       })
       expect(translator).toHaveBeenCalledTimes(2)
       expect(second.get('hi').cached).toBe(true)
-      expect(second.get('es').cached).toBe(true)
+      expect(second.get('te').cached).toBe(true)
     })
 
     it('uses Redis cache when configured and ready', async () => {
@@ -144,21 +176,21 @@ describe('Live subtitle translation service & routes', () => {
       }
       const translator = jest.fn(async (text, lang) => `[${lang}] ${text}`)
 
-      await translateChunk('Photosynthesis', 'fr', { translator })
+      await translateChunk('Photosynthesis', 'ml', { translator })
       expect(mockRedis.client.set).toHaveBeenCalledTimes(1)
 
       // Clear in-memory cache to verify Redis hit works across instances
       clearTranslationState()
-      const hit = await translateChunk('Photosynthesis', 'fr', { translator })
+      const hit = await translateChunk('Photosynthesis', 'ml', { translator })
       expect(translator).toHaveBeenCalledTimes(1)
       expect(hit.cached).toBe(true)
-      expect(hit.text).toBe('[fr] Photosynthesis')
+      expect(hit.text).toBe('[ml] Photosynthesis')
     })
 
     it('caps overly long chunks before translating', async () => {
       const longText = 'a'.repeat(MAX_CHUNK_CHARS + 200)
       const translator = jest.fn(async (text) => text.toUpperCase())
-      const res = await translateChunk(longText, 'es', { translator })
+      const res = await translateChunk(longText, 'gu', { translator })
       expect(translator.mock.calls[0][0]).toHaveLength(MAX_CHUNK_CHARS)
       expect(res.originalText).toHaveLength(MAX_CHUNK_CHARS)
     })
@@ -184,11 +216,11 @@ describe('Live subtitle translation service & routes', () => {
         return 'Translated OK'
       })
 
-      const timedOut = await translateChunk('Gravity', 'de', { translator, timeoutMs: 15 })
+      const timedOut = await translateChunk('Gravity', 'mr', { translator, timeoutMs: 15 })
       expect(timedOut.fallback).toBe(true)
       expect(timedOut.text).toBe('Gravity')
 
-      const recovered = await translateChunk('Gravity', 'de', { translator, timeoutMs: 500 })
+      const recovered = await translateChunk('Gravity', 'mr', { translator, timeoutMs: 500 })
       expect(recovered.fallback).toBe(false)
       expect(recovered.text).toBe('Translated OK')
     })
@@ -222,7 +254,7 @@ describe('Live subtitle translation service & routes', () => {
         { startMs: 2000, endMs: 3000, text: 'C' },
         { startMs: 3000, endMs: 4000, text: 'D' }
       ]
-      const res = await translateCueBatches(cues, 'es', { batchSize: 2, batchTranslator, skipQueue: true })
+      const res = await translateCueBatches(cues, 'te', { batchSize: 2, batchTranslator, skipQueue: true })
       expect(batchTranslator).toHaveBeenCalledTimes(3) // 2 attempts for batch 1 + 1 for batch 2
       expect(res[0]).toMatchObject({ text: 'A', fallback: true })
       expect(res[1]).toMatchObject({ text: 'B', fallback: true })

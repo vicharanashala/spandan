@@ -7,12 +7,9 @@ export const SUBTITLE_LANGUAGE_OPTIONS = [
   { code: 'mr', label: 'Marathi' },
   { code: 'ta', label: 'Tamil' },
   { code: 'bn', label: 'Bengali' },
-  { code: 'es', label: 'Spanish' },
-  { code: 'fr', label: 'French' },
-  { code: 'de', label: 'German' },
-  { code: 'ar', label: 'Arabic' },
-  { code: 'zh', label: 'Chinese' },
-  { code: 'ja', label: 'Japanese' }
+  { code: 'te', label: 'Telugu' },
+  { code: 'ml', label: 'Malayalam' },
+  { code: 'gu', label: 'Gujarati' }
 ]
 
 const FONT_SIZES = {
@@ -136,6 +133,7 @@ function LiveCaptionsBar({
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           {visible.map((item, idx) => {
             const isOlder = visible.length === 2 && idx === 0
+            const isPending = Boolean(item.pending || (status === 'translating' && !item.text))
             return (
               <div
                 key={item.id}
@@ -145,8 +143,15 @@ function LiveCaptionsBar({
                   lineHeight: 1.45
                 }}
               >
-                <div style={{ fontSize: textSize, fontWeight: isOlder ? 400 : 500, color: 'var(--text-primary)' }}>
-                  {item.text}
+                <div
+                  style={{
+                    fontSize: textSize,
+                    fontWeight: isOlder || isPending ? 400 : 500,
+                    fontStyle: isPending ? 'italic' : 'normal',
+                    color: isPending ? 'var(--text-secondary)' : 'var(--text-primary)'
+                  }}
+                >
+                  {isPending ? 'Translating...' : item.text}
                 </div>
                 {showOriginal && item.originalText && item.originalText !== item.text && (
                   <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
