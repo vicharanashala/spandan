@@ -550,7 +550,7 @@ async function generateWithGoogle(prompt, model = config.googleModel, options = 
 }
 
 /**
- * Pick an enabled LLM provider, preferring `preferred` if configured.
+ * Pick an enabled LLM provider, preferring `preferred` when configured.
  */
 export function pickAvailableProvider(preferred = 'minimax') {
   if (preferred && AI_PROVIDERS[preferred]?.enabled) return preferred
@@ -561,7 +561,7 @@ export function pickAvailableProvider(preferred = 'minimax') {
 }
 
 /**
- * Call the configured pluggable LLM provider with a prompt.
+ * Call the configured pluggable LLM provider using the shared model settings.
  */
 export async function callLLM(prompt, provider = 'minimax', options = {}) {
   switch (provider) {

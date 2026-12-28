@@ -29,6 +29,16 @@ export default defineConfig(({ mode }) => {
           target: 'http://localhost:3001',
           changeOrigin: true
         },
+        '/spandan/api': {
+  target: 'http://localhost:3001',
+  changeOrigin: true,
+  rewrite: (path) => path.replace(/^\/spandan/, '')
+},
+'/spandan/socket.io': {
+  target: 'http://localhost:3001',
+  ws: true,
+  rewrite: (path) => path.replace(/^\/spandan/, '')
+},
         '/socket.io': {
           target: 'http://localhost:3001',
           ws: true
