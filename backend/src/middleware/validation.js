@@ -74,7 +74,8 @@ export const roomSettingsSchema = z.object({
   anonymousLeaderboard: z.boolean().optional(),
   classChime: z.boolean().optional(),
   anonymityPercent: z.number().int().min(0).max(100).optional(),   // dialog 0-100
-  revealBottomToStudents: z.boolean().optional()
+  revealBottomToStudents: z.boolean().optional(),
+  showOwnPositionToStudents: z.boolean().optional()
 })
 
 // Body of PUT /rooms/:id. The same route saves settings ({ settings }), edits the video link

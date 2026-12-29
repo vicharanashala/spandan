@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { getAIProviders } from '../services/questionService'
-import { Settings, X } from 'lucide-react'
+import { ChevronDown, Settings, X } from 'lucide-react'
 import { Ico } from './icons'
 
 const DIFFICULTY_LEVELS = ['easy', 'medium', 'hard']
@@ -27,6 +27,9 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
   const [localSettings, setLocalSettings] = useState(settings)
   const [providers, setProviders] = useState([])
   const [loadingProviders, setLoadingProviders] = useState(false)
+  // Advanced settings drop-down: closed by default, open when one of its settings is in use
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  useEffect(() => { if (isOpen) setAdvancedOpen(!!settings?.anonymousLeaderboard) }, [isOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (isOpen) {
@@ -506,6 +509,35 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
           </div>
         </div>
 
+        {/* Advanced settings: a drop-down of less common options, one group per topic (Leaderboard now;
+            later groups go in here as their own sub-headed blocks) */}
+        <div style={{ margin: '8px 0 16px', borderTop: '1px solid var(--border-color)' }}>
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen(o => !o)}
+            aria-expanded={advancedOpen}
+            aria-controls="advanced-settings"
+            style={{
+              width: '100%', display: 'flex', alignItems: 'center', gap: '8px', padding: '14px 0 4px',
+              background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left', color: 'var(--text-primary)'
+            }}
+          >
+            <span style={{ flex: 1 }}>
+              <span style={{ display: 'block', fontSize: '15px', fontWeight: '700' }}>Advanced settings</span>
+              <span style={{ display: 'block', marginTop: '2px', fontSize: '12px', fontWeight: '400', color: 'var(--text-secondary)' }}>
+                Optional settings most rooms can leave as they are.
+              </span>
+            </span>
+            <ChevronDown size={18} aria-hidden="true" style={{ flexShrink: 0, transition: 'transform 0.15s', transform: advancedOpen ? 'rotate(180deg)' : 'none' }} />
+          </button>
+        </div>
+
+        {advancedOpen && (
+        <div id="advanced-settings">
+        <h4 style={{ margin: '0 0 12px', fontSize: '12px', fontWeight: '700', letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
+          Leaderboard
+        </h4>
+
         {/* Anonymous Leaderboard */}
         <div style={{ marginBottom: '24px' }}>
           <label style={{
@@ -549,6 +581,46 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
 
           {localSettings.anonymousLeaderboard && (
             <div style={{ marginTop: '12px' }}>
+              {/* Show each student their own position — only meaningful while anonymous mode is on. */}
+              <div style={{ marginBottom: '16px' }}>
+                <label style={{
+                  display: 'block',
+                  marginBottom: '8px',
+                  fontSize: '13px',
+                  fontWeight: '500',
+                  color: 'var(--text-primary)'
+                }}>
+                  Show each student their own position
+                </label>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  {[{ label: 'Off', value: false }, { label: 'On', value: true }].map(opt => {
+                    const active = !!localSettings.showOwnPositionToStudents === opt.value
+                    return (
+                      <button
+                        key={opt.label}
+                        onClick={() => setLocalSettings(prev => ({ ...prev, showOwnPositionToStudents: opt.value }))}
+                        style={{
+                          flex: 1,
+                          padding: '10px 16px',
+                          borderRadius: '8px',
+                          border: active ? '2px solid var(--accent)' : '1px solid var(--border-color)',
+                          background: active ? '#dbeafe' : 'transparent',
+                          color: active ? 'var(--accent)' : 'var(--text-primary)',
+                          cursor: 'pointer',
+                          fontSize: '14px',
+                          fontWeight: active ? '600' : '400'
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  When On, each student also sees their own row with their name and rank, highlighted, even
+                  below the top 10. Nobody sees another student's name.
+                </p>
+              </div>
               <label style={{
                 display: 'block',
                 marginBottom: '8px',
@@ -556,7 +628,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
                 fontWeight: '500',
                 color: 'var(--text-primary)'
               }}>
-                Anonymity Percentage
+                Anonymity Percentage (Bottom {localSettings.anonymityPercent ?? 20}%)
               </label>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <input
@@ -630,9 +702,12 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
                   (lowest scorers); the rest of the board stays anonymised for them.
                 </p>
               </div>
+
             </div>
           )}
         </div>
+        </div>
+        )}
 
         </div>
 

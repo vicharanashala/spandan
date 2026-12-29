@@ -78,7 +78,7 @@ const roomSchema = new mongoose.Schema({
       MSQ: { type: Number, default: 0 }
     },
     // Anonymous leaderboard. When ON, students see only an anonymised top-N board (every row
-    // 'Anonymous #<rank>', no self-highlight); the teacher sees real names for the BOTTOM
+    // 'Anonymous #<rank>', no self-highlight, unless showOwnPositionToStudents); the teacher sees real names for the BOTTOM
     // anonymityPercent% of the class (the lowest scorers) and 'Anonymous #<rank>' for everyone else.
     // OFF = names shown as normal (default).
     anonymousLeaderboard: { type: Boolean, default: false },
@@ -89,7 +89,11 @@ const roomSchema = new mongoose.Schema({
     // Only meaningful while anonymousLeaderboard is ON. When the teacher turns this ON, students ALSO
     // see the real names of the bottom anonymityPercent% (the same lowest-scorer slice the teacher
     // sees) appended to their masked top-N board. OFF (default) = students see only the masked top-N.
-    revealBottomToStudents: { type: Boolean, default: false }
+    revealBottomToStudents: { type: Boolean, default: false },
+    // Only meaningful while anonymousLeaderboard is ON. When ON, each student also sees their OWN row
+    // (real name, rank and points, highlighted), even below the top N; everyone else stays masked and
+    // nobody sees another student's name. OFF (default) = a student cannot locate themselves.
+    showOwnPositionToStudents: { type: Boolean, default: false }
   }
 }, {
   timestamps: true

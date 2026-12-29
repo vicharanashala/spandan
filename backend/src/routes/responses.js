@@ -789,6 +789,8 @@ router.get('/leaderboard/:roomId', async (req, res) => {
     const anonPct = room?.settings?.anonymityPercent ?? 0
     // Only meaningful while anonymous is on: also show students the bottom-slice real names.
     const revealBottom = anonymous && !!room?.settings?.revealBottomToStudents
+    // Anonymous board, but each student may see their own position (teacher setting)
+    const showOwn = anonymous && !!room?.settings?.showOwnPositionToStudents
     const total = leaderboard.length
 
     // Students: top N + their own row (with ellipsis) — never the full board. Teachers: full board.
@@ -807,6 +809,17 @@ router.get('/leaderboard/:roomId', async (req, res) => {
         pct: anonPct, total, topN: LEADERBOARD_TOP_N, revealBottom
       })
       userRank = null
+      // Teacher lets students see their own position: their own row shows in the clear (in place of its
+      // masked row, or appended below the top N). Only the requester's own row; everyone else stays masked.
+      const own = showOwn ? leaderboard.find(e => e.studentId === currentUser._id.toString()) : null
+      if (own) {
+        userRank = own.rank
+        if (!visibleLeaderboard.some(e => e.studentId === own.studentId)) {
+          const at = visibleLeaderboard.findIndex(e => e.rank === own.rank && String(e.studentId).startsWith('anon-'))
+          if (at >= 0) visibleLeaderboard[at] = { ...own, isCurrentUser: true }
+          else visibleLeaderboard = [...visibleLeaderboard, { ...own, isCurrentUser: true }].sort((a, b) => a.rank - b.rank)
+        }
+      }
     } else {
       // Normal mode: top N + the user's own row appended if they're below the cutoff.
       const userEntry = leaderboard.find(e => e.studentId === currentUser._id.toString())
@@ -830,6 +843,7 @@ router.get('/leaderboard/:roomId', async (req, res) => {
       leaderboard: visibleLeaderboard,
       isTeacher,
       anonymous,
+      showOwn,
       userRank,
       totalParticipants: leaderboard.length,
       topN: LEADERBOARD_TOP_N

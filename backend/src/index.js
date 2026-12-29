@@ -209,10 +209,13 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
     // next per-segment broadcast. See anonymizeLeaderboard.js for the rule.
     const RoomModel = (await import('./models/Room.js')).default
     const anonDoc = await RoomModel.findById(roomId)
-      .select('settings.anonymousLeaderboard settings.anonymityPercent settings.revealBottomToStudents').lean()
+      .select('settings.anonymousLeaderboard settings.anonymityPercent settings.revealBottomToStudents settings.showOwnPositionToStudents').lean()
     const anonymous = !!anonDoc?.settings?.anonymousLeaderboard
     const anonPct = anonDoc?.settings?.anonymityPercent ?? 0
     const revealBottom = anonymous && !!anonDoc?.settings?.revealBottomToStudents
+    // Anonymous board, but each student may see their own position (teacher setting)
+    const showOwn = anonymous && !!anonDoc?.settings?.showOwnPositionToStudents
+    const hideSelf = anonymous && !showOwn
 
     // Cache ranks for "rank on submit" (refreshed only when the board settles — Option A). We also
     // stash the anonymous flag (as of this fold) so "rank on submit" can withhold a student's own rank
@@ -221,7 +224,7 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
     // mid-session toggle at the next fold, consistently across instances (shared Redis hash).
     if (isRedisReady()) {
       try {
-        const flat = { _total: String(full.length), _anon: anonymous ? '1' : '0' }
+        const flat = { _total: String(full.length), _anon: hideSelf ? '1' : '0' }
         rankByStudent.forEach((rank, sid) => { flat[sid] = String(rank) })
         const key = `live:ranks:${roomId}`
         await redis.client.del(key)
@@ -232,7 +235,7 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
       const s = getRoomState(String(roomId))
       s.rankByStudent = rankByStudent
       s.total = full.length
-      s.anon = anonymous
+      s.anon = hideSelf
     }
 
     if (roomCode) {
@@ -247,16 +250,19 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
         totalParticipants: full.length,
         topN: LEADERBOARD_TOP_N,
         anonymous,
+        showOwn,
         counts
       })
       // Private push: each student ranked BELOW the public cutoff gets ONLY their own row, on their
       // personal channel — so no student's browser ever receives the full ranking. Students inside
       // the top N are already in the public payload, so they need no personal push. Runs once per
       // segment; an emit to an offline user-room is a cheap no-op.
-      // SKIPPED entirely in anonymous mode: a student must not be able to locate their own rank.
-      if (!anonymous) {
+      // Anonymous mode: SKIPPED (a student must not be able to locate their own rank), unless the teacher
+      // lets students see their own position: then EVERY student gets their own row (the public rows are
+      // masked, so a top-N student also needs it to find themselves).
+      if (!hideSelf) {
         for (const e of full) {
-          if (e.rank > LEADERBOARD_TOP_N) {
+          if (e.rank > LEADERBOARD_TOP_N || showOwn) {
             io.to('user:' + e.studentId).emit('leaderboard:you', {
               rank: e.rank,
               studentId: e.studentId,

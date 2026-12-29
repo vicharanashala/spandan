@@ -96,7 +96,7 @@ export const HELP_SECTIONS = [
       'Time to answer — seconds students get per poll (1 to 300; default 30).',
       'Points per Question — maximum points for a correct answer (1 to 500; default 100). Faster correct answers earn more.',
       'Question Generator — the AI engine used to write questions (a default is preselected).',
-      'Anonymous Leaderboard — hide student names on the public board. With it on, Anonymity Percentage (default 20) sets the share of lowest scorers whose real names YOU still see; "Reveal bottom to students" shows that same slice by name to students too.',
+      'Anonymous Leaderboard (Settings → Advanced settings) — hide student names on the public board. With it on, "Anonymity Percentage (Bottom n%)" (default 20) sets the share of lowest scorers whose real names YOU still see; "Show bottom names to students" shows that same slice by name to students too; "Show each student their own position" lets every student see their own row (name and rank, highlighted) while everyone else stays anonymous.',
       'Click Save Settings. These defaults apply to auto-generated, pasted-text and manually created questions alike. You can reopen Settings any time; changes apply to questions generated after that.',
     ],
   },
@@ -183,7 +183,7 @@ export const HELP_SECTIONS = [
     routes: [],
     body: [
       'Students are ranked by points: correctness plus speed (faster correct answers earn more).',
-      'The board refreshes after each segment\'s questions close. With Anonymous Leaderboard on, students see "Anonymous #rank" rows; you still see real names for the bottom share set by Anonymity Percentage.',
+      'The board refreshes after each segment\'s questions close. With Anonymous Leaderboard on, students see "Anonymous #rank" rows; you still see real names for the bottom share set by "Anonymity Percentage (Bottom n%)". With "Show each student their own position" on, each student also sees their own row.',
       'When you End Room, the final board settles and the results page opens.',
     ],
   },
