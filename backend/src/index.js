@@ -239,22 +239,9 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
     }
 
     if (roomCode) {
-      // Public room push: the top N only (safe for every student to see) + the aggregate count. When
-      // anonymous is ON, every public row is masked to 'Anonymous #<rank>' (student viewer) BEFORE it
-      // leaves the server. anonymizeBoard returns NEW objects, so the shared cached `full` is untouched.
-      const publicBoard = full.slice(0, LEADERBOARD_TOP_N)
-      io.to(roomCode).emit('leaderboard:updated', {
-        leaderboard: anonymous
-          ? buildStudentBoard(full, { pct: anonPct, total: full.length, topN: LEADERBOARD_TOP_N, revealBottom })
-          : publicBoard,
-        totalParticipants: full.length,
-        topN: LEADERBOARD_TOP_N,
-        anonymous,
-        showOwn,
-        counts
-      })
-      // Private push: each student ranked BELOW the public cutoff gets ONLY their own row, on their
-      // personal channel — so no student's browser ever receives the full ranking. Students inside
+      // Private push, sent BEFORE the public board (so a page that places the own row inside the board never
+      // pairs the new board with last segment's row): each student ranked BELOW the public cutoff gets ONLY
+      // their own row, on their personal channel — so no student's browser ever receives the full ranking. Students inside
       // the top N are already in the public payload, so they need no personal push. Runs once per
       // segment; an emit to an offline user-room is a cheap no-op.
       // Anonymous mode: SKIPPED (a student must not be able to locate their own rank), unless the teacher
@@ -270,11 +257,26 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
               totalPoints: e.totalPoints,
               correctCount: e.correctCount,
               totalAnswered: e.totalAnswered,
-              totalParticipants: full.length
+              totalParticipants: full.length,
+              roomId: String(roomId) // the student's page ignores another room's row
             })
           }
         }
       }
+      // Public room push: the top N only (safe for every student to see) + the aggregate count. When
+      // anonymous is ON, every public row is masked to 'Anonymous #<rank>' (student viewer) BEFORE it
+      // leaves the server. anonymizeBoard returns NEW objects, so the shared cached `full` is untouched.
+      const publicBoard = full.slice(0, LEADERBOARD_TOP_N)
+      io.to(roomCode).emit('leaderboard:updated', {
+        leaderboard: anonymous
+          ? buildStudentBoard(full, { pct: anonPct, total: full.length, topN: LEADERBOARD_TOP_N, revealBottom })
+          : publicBoard,
+        totalParticipants: full.length,
+        topN: LEADERBOARD_TOP_N,
+        anonymous,
+        showOwn,
+        counts
+      })
     }
   } catch (err) {
     console.error('broadcastLeaderboard error:', err.message)

@@ -106,6 +106,7 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
       // Private channel: the fold pushes ONLY my own row when I'm ranked below the top 10.
       const handleYou = (row) => {
         if (isTeacherRef.current || !row) return
+        if (row.roomId && String(row.roomId) !== String(roomId)) return // another room's update (personal channel is per user)
         setMyRow(row)
         setError(null) // a live push means the server is reachable — clear any stale fetch error
         if (typeof row.totalParticipants === 'number') setTotalParticipants(row.totalParticipants)

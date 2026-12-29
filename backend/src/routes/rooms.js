@@ -4,7 +4,7 @@ import { authenticate } from '../middleware/auth.js'
 import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
 import { rebuildSnapshot } from '../services/resultsSnapshot.js'
-import { prewarmInsights } from '../services/insightsCache.js'
+import { prewarmInsights, invalidateInsights } from '../services/insightsCache.js'
 import { roomRole, checkRoomOwnership, checkRoomHost } from '../utils/roomOwnership.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
 import { getInvite, createInvite, revokeInvite, removeCohost, inviteByEmail, approveRequest, declineRequest, CohostError } from '../services/cohostService.js'
@@ -173,6 +173,10 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
       req.app.get('io')?.to(room.code).emit('room:chime', { enabled: updatedRoom.settings.classChime !== false })
       // Co-hosts: every host's console takes the saved settings at once (the saver ignores its own echo).
       req.app.get('io')?.to('hosts:' + room.code).emit('room:settings', { roomCode: room.code, settings: updatedRoom.settings, by: String(req.user._id) })
+      // Leaderboard privacy settings shape the results insights ("Your rank"): drop any cached copy
+      if (['anonymousLeaderboard', 'anonymityPercent', 'revealBottomToStudents', 'showOwnPositionToStudents'].some((k) => k in updates.settings)) {
+        invalidateInsights(room._id).catch(() => {})
+      }
     }
     
     // If room is being ended, emit socket event to notify all participants

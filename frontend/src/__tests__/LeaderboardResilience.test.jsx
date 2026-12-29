@@ -61,6 +61,22 @@ describe('Leaderboard — privacy render + resilience', () => {
       expect(screen.getByText('Anonymous #10')).toBeInTheDocument()
       expect(screen.getByText(/Me \(You\)/)).toBeInTheDocument()
     })
+    it("ignores another room's own row (the personal channel is per user, not per room)", async () => {
+      await live({ rank: 3, studentId: '999', studentName: 'Me', totalPoints: 980, correctCount: 5, totalAnswered: 10, roomId: 'other-room' })
+      expect(screen.queryByText(/\(You\)/)).toBeNull()
+      expect(screen.getByText('Anonymous #3')).toBeInTheDocument()
+    })
+    it('own row sent before the board (server order) is used by that board', async () => {
+      jest.useFakeTimers()
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'))
+      const socket = makeSocket()
+      render(<Leaderboard roomId="r1" token="t" socket={socket} userId="999" />)
+      await act(async () => { await Promise.resolve() })
+      act(() => socket.emit('leaderboard:you', { rank: 4, studentId: '999', studentName: 'Me', totalPoints: 970, correctCount: 5, totalAnswered: 10, totalParticipants: 20, roomId: 'r1' }))
+      act(() => socket.emit('leaderboard:updated', { leaderboard: masked(10), totalParticipants: 20, topN: 10, anonymous: true, showOwn: true }))
+      expect(screen.getByText(/Me \(You\)/)).toBeInTheDocument()
+      expect(screen.queryByText('Anonymous #4')).toBeNull()
+    })
     it('setting off: no own row even if one arrives', async () => {
       await live({ rank: 15, studentId: '999', studentName: 'Me', totalPoints: 500, correctCount: 3, totalAnswered: 10 }, { showOwn: false })
       expect(screen.queryByText(/\(You\)/)).toBeNull()

@@ -278,9 +278,9 @@ export function computeRoomInsights({ room, questions, responses, members, trans
   const me = new Map()
   if (meFor) {
     const ids = meFor === 'all' ? joinedIds : meFor
-    // Anonymous leaderboard: students are never told their own rank (same rule as GET /leaderboard,
-    // which withholds userRank so nobody can locate themselves on the board).
-    const rankHidden = anonymous
+    // Anonymous leaderboard: students are not told their own rank (same rule as GET /leaderboard, which
+    // withholds userRank so nobody can locate themselves), unless the teacher lets students see their own position.
+    const rankHidden = anonymous && !room?.settings?.showOwnPositionToStudents
     const noResponses = { byQ: new Map(), times: [] }
     for (const id of ids) {
       const st = String(id)
