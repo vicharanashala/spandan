@@ -1051,12 +1051,22 @@ function RoomDetailPage() {
     setTranscript(t)
     setSegmentTranscript(t.trim())
   }
-  const startTakenOverSegment = (seed) => {
+  const seedTakenOverSegment = (seed) => {
     seedTranscript(seed.text)
     handoffSeedRef.current = finalTranscriptRef.current
     setCurrentSegment(seed.segment)
-    resumeSecondsRef.current = seed.timeLeft
+    resumeSecondsRef.current = seed.timeLeft // the segment timer goes on from here when capture starts
+  }
+  const startTakenOverSegment = (seed) => {
+    seedTakenOverSegment(seed)
     startRecording({ resume: true })
+  }
+  // The replaced console: hand this segment to the host who took over (they continue it), then drop the local
+  // copy. Question Bank: if it could not be handed over, send it to the bank as a partial segment instead.
+  const handOverSegment = async () => {
+    const delivered = await hostSync.handoff({ text: finalTranscriptRef.current.trim(), segment: currentSegment, timeLeft: segmentTimeLeft })
+    if (!delivered && bankFlowRef.current) await sendPartialBankSegment()
+    seedTranscript('')
   }
   const applyHandoff = (d) => {
     const seed = handoffSeedRef.current
@@ -1078,7 +1088,7 @@ function RoomDetailPage() {
       const m = hostSync.mirror // the replaced driver's segment as last mirrored
       const again = await hostSync.claim(true)
       if (again.ok) {
-        const canContinue = !bankFlowRef.current && m && Number.isInteger(m.segment) && m.segment > 0 && m.timeLeft > 0
+        const canContinue = m && Number.isInteger(m.segment) && m.segment > 0 && m.timeLeft > 0
         return canContinue ? { seed: { text: m.text || '', segment: m.segment, timeLeft: Math.round(m.timeLeft) } } : true
       }
     }
@@ -1088,22 +1098,21 @@ function RoomDetailPage() {
 
   // Another host took over (or this console lost the lock): stop capturing here, keep what was captured.
   const handleCaptureTaken = async (by) => {
+    // by = the host who took over: they continue this segment. No host (the lock was lost): Question Bank keeps
+    // the partial segment as before.
     if (videoSessionActive) {
       if (isMeetingMode) {
-        await endMeetingSession()
+        await endMeetingSession({ partial: !by })
       } else {
         setVideoSessionActive(false)
         await stopRecording()
-        sendPartialBankSegment()
+        if (!by) sendPartialBankSegment()
       }
+      if (by) await handOverSegment()
     } else if (recordingActiveRef.current || micPaused) {
       await stopRecording()
-      if (bankFlowRef.current) sendPartialBankSegment()
-      else if (by) {
-        // Hand this segment to the host who took over (they continue it), then drop the local copy
-        hostSync.handoff({ text: finalTranscriptRef.current.trim(), segment: currentSegment, timeLeft: segmentTimeLeft })
-        seedTranscript('')
-      }
+      if (by) await handOverSegment()
+      else if (bankFlowRef.current) sendPartialBankSegment()
       setMicPaused(false)
     }
     setModelStatus(by ? `${by} is capturing now` : 'Capture moved to another console')
@@ -1247,11 +1256,53 @@ function RoomDetailPage() {
     setTimeout(seekToLiveEdge, 1200) // final catch for slow buffering/transition
   }
 
+  // A new tab-audio capture session: empty transcript and the next segment, or after a take-over the previous
+  // host's segment (its text so far, number and time left).
+  const resetCaptureSession = (seed) => {
+    transcriptionQueueRef.current = []; nextSequenceRef.current = 0
+    pendingSequenceRef.current = 0; isProcessingQueueRef.current = false
+    if (seed) { seedTakenOverSegment(seed); return }
+    setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
+    setSegmentTranscript(''); segmentTranscriptRef.current = ''
+    setCurrentSegment(segmentToStart({ lastUsed: lastSegmentRef.current, fresh: true }))
+  }
+
+  // Co-hosts, video mode: where the capturing host's video is (from its video:progress broadcasts)
+  const driverVideoRef = useRef(null) // { time, playing, at }
+  useEffect(() => {
+    if (!isVideoMode || !socket) return
+    const onProgress = (d) => { if (Number.isFinite(d?.time)) driverVideoRef.current = { time: d.time, playing: !!d.playing, at: Date.now() } }
+    socket.on('video:progress', onProgress)
+    return () => socket.off('video:progress', onProgress)
+  }, [isVideoMode, socket])
+  // After a take-over: move this player to where the class is. A live stream goes to its live edge, a recorded
+  // video to the previous host's position (plus the time since their last update while it played). Returns
+  // whether the class video was playing (then this player plays too).
+  const syncPlayerToClass = () => {
+    const p = ytPlayerRef.current
+    const d = driverVideoRef.current
+    if (!p || typeof p.seekTo !== 'function') return false
+    let ps = null
+    try { ps = p.getProgressState?.() } catch { /* ignore */ }
+    const live = (ps && ps.isLive === true) || videoIsLiveHint || isLiveStreamRef.current
+    const playing = live ? true : !!d?.playing
+    if (live) {
+      let edge = ps && Number.isFinite(ps.seekableEnd) ? ps.seekableEnd : 0
+      if (!(edge > 0) && typeof p.getDuration === 'function') edge = p.getDuration()
+      p.seekTo(edge > 0 ? edge : 1e7, true)
+    } else if (d) {
+      p.seekTo(Math.max(0, d.time + (d.playing ? (Date.now() - d.at) / 1000 : 0)), true)
+    }
+    if (playing) p.playVideo?.()
+    return playing
+  }
+
   // Acquire the tab's audio ONCE. getDisplayMedia re-prompts on every call, so the stream must persist
   // across the whole segment loop — unlike the mic path, which can re-acquire silently each segment.
   const beginVideoSession = async () => {
     if (isEnded || videoSessionActive) return
-    if (!(await ensureDriver())) return
+    const driver = await ensureDriver()
+    if (!driver) return
     try {
       // preferCurrentTab makes the browser's share picker default to THIS tab (and drop the
       // window/screen chooser), so the teacher just clicks "Share" once instead of hunting for the
@@ -1281,17 +1332,16 @@ function RoomDetailPage() {
       }
       selectedMimeTypeRef.current = selectedMimeType
 
-      // Fresh session state
-      setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
-      setSegmentTranscript(''); segmentTranscriptRef.current = ''
-      transcriptionQueueRef.current = []; nextSequenceRef.current = 0
-      pendingSequenceRef.current = 0; isProcessingQueueRef.current = false
-      setCurrentSegment(segmentToStart({ lastUsed: lastSegmentRef.current, fresh: true }))
+      // Fresh session state (or, after a take-over, the previous host's segment)
+      resetCaptureSession(driver.seed)
       setVideoSessionActive(true)
       setModelStatus('Ready - press play to begin')
 
+      // Took over: this player goes to where the class is (live edge, or the previous host's position) and
+      // keeps playing if theirs was playing, so capture continues at once.
+      const classPlaying = driver.seed ? syncPlayerToClass() : false
       // If the video is already playing, begin capturing immediately.
-      if (ytPlayerRef.current?.getPlayerState?.() === 1) {
+      if (classPlaying || ytPlayerRef.current?.getPlayerState?.() === 1) {
         recordingActiveRef.current = true
         setIsTranscribing(true); setModelStatus('Listening...')
         startTranscriptionWindow()
@@ -1344,11 +1394,12 @@ function RoomDetailPage() {
   const [meetingMicOn, setMeetingMicOn] = useState(false)
   const [meetingMicBusy, setMeetingMicBusy] = useState(false)
 
-  const endMeetingSession = async () => {
+  // partial: false after a take-over (the segment is handed to the new host instead of the Question Bank)
+  const endMeetingSession = async ({ partial = true } = {}) => {
     setVideoSessionActive(false)
     setMeetingMicOn(false)
     await stopRecording() // flushes the last window, stops the timer
-    sendPartialBankSegment()
+    if (partial) sendPartialBankSegment()
     meetingCaptureRef.current?.stop()
     meetingCaptureRef.current = null
     setModelStatus('Sharing stopped')
@@ -1357,7 +1408,8 @@ function RoomDetailPage() {
 
   const beginMeetingSession = async () => {
     if (isEnded || videoSessionActive) return
-    if (!(await ensureDriver())) return
+    const driver = await ensureDriver()
+    if (!driver) return
     try {
       const capture = await startMeetingCapture({ onEnded: () => { endMeetingSession() } })
       meetingCaptureRef.current = capture
@@ -1369,12 +1421,8 @@ function RoomDetailPage() {
       }
       selectedMimeTypeRef.current = selectedMimeType
 
-      // Fresh session state
-      setTranscript(''); finalTranscriptRef.current = ''; accumulatedTranscriptRef.current = ''
-      setSegmentTranscript(''); segmentTranscriptRef.current = ''
-      transcriptionQueueRef.current = []; nextSequenceRef.current = 0
-      pendingSequenceRef.current = 0; isProcessingQueueRef.current = false
-      setCurrentSegment(segmentToStart({ lastUsed: lastSegmentRef.current, fresh: true }))
+      // Fresh session state (or, after a take-over, the previous host's segment)
+      resetCaptureSession(driver.seed)
       setMeetingMicOn(false)
       setVideoSessionActive(true)
 
@@ -2160,7 +2208,7 @@ function RoomDetailPage() {
                           {isTranscribing ? <><Pause size={14} /> Pause listening</> : <><Play size={14} /> Resume listening</>}
                         </button>
                         <button
-                          onClick={endMeetingSession}
+                          onClick={() => endMeetingSession()}
                           style={{
                             flex: 1, padding: '9px 10px', fontSize: '12px', fontWeight: 600,
                             display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',

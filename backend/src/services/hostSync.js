@@ -322,15 +322,17 @@ export const registerHostSync = (io, socket, { verifyRoomHost, nameOf }) => {
   })
 
   // The replaced driver hands over its segment: delivered once, to the driver that took over, while it still drives.
-  socket.on('capture:handoff', async (data) => {
+  // The ack says whether it was delivered (if not, a Question Bank console sends its partial segment itself).
+  socket.on('capture:handoff', async (data, ack) => {
+    const done = reply(ack)
     const roomCode = data?.roomCode
-    if (typeof roomCode !== 'string' || typeof data?.text !== 'string' || !stillHost(roomCode)) return
+    if (typeof roomCode !== 'string' || typeof data?.text !== 'string' || !stillHost(roomCode)) return done({ ok: false })
     const room = await verifyRoomHost(socket, roomCode)
-    if (!room || !(await allow(socket, 'capture:handoff', room.code))) return
+    if (!room || !(await allow(socket, 'capture:handoff', room.code))) return done({ ok: false })
     const to = await kv.take(`live:handoff:${room._id}:${socket.id}`).catch(() => null)
-    if (!to) return // not the driver that was just replaced, or handed over already
+    if (!to) return done({ ok: false }) // not the driver that was just replaced, or handed over already
     const holder = await getCaptureHolder(String(room._id))
-    if (!holder || holder.socketId !== to) return // the new driver no longer drives
+    if (!holder || holder.socketId !== to) return done({ ok: false }) // the new driver no longer drives
     io.to(to).emit('capture:handoff', {
       roomCode: room.code,
       text: data.text.slice(-MAX_MIRROR_CHARS),
@@ -338,6 +340,7 @@ export const registerHostSync = (io, socket, { verifyRoomHost, nameOf }) => {
       timeLeft: Number.isFinite(data.timeLeft) && data.timeLeft > 0 ? Math.round(data.timeLeft) : null,
       by: await nameOf(socket)
     })
+    done({ ok: true })
   })
 
   // A generated batch opened the sender's review popup: open it for the other hosts too. Only well-formed

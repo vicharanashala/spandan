@@ -140,12 +140,12 @@ describe('capture lock', () => {
     expect(await a.fire('capture:claim', { roomCode: 'ROOM01' })).toMatchObject({ ok: true })
     expect(await b.fire('capture:claim', { roomCode: 'ROOM01', takeover: true })).toMatchObject({ ok: true })
     sent.length = 0
-    await c.fire('capture:handoff', { roomCode: 'ROOM01', text: 'forged', segment: 1, timeLeft: 300 }) // not the replaced driver
+    expect(await c.fire('capture:handoff', { roomCode: 'ROOM01', text: 'forged', segment: 1, timeLeft: 300 })).toEqual({ ok: false }) // not the replaced driver
     expect(sent.filter((e) => e.ev === 'capture:handoff')).toEqual([])
-    await a.fire('capture:handoff', { roomCode: 'ROOM01', text: 'what Asha said', segment: 2, timeLeft: 312.4 })
+    expect(await a.fire('capture:handoff', { roomCode: 'ROOM01', text: 'what Asha said', segment: 2, timeLeft: 312.4 })).toEqual({ ok: true })
     const got = sent.filter((e) => e.ev === 'capture:handoff')
     expect(got).toEqual([{ ch: 'sB', ev: 'capture:handoff', payload: { roomCode: 'ROOM01', text: 'what Asha said', segment: 2, timeLeft: 312, by: 'Asha' } }])
-    await a.fire('capture:handoff', { roomCode: 'ROOM01', text: 'again', segment: 2, timeLeft: 300 }) // once only
+    expect(await a.fire('capture:handoff', { roomCode: 'ROOM01', text: 'again', segment: 2, timeLeft: 300 })).toEqual({ ok: false }) // once only
     expect(sent.filter((e) => e.ev === 'capture:handoff')).toHaveLength(1)
   })
 

@@ -150,8 +150,14 @@ describe('useHostSync', () => {
   it('take-over handoff: the replaced console sends its segment; only the driver receives it', async () => {
     const onHandoff = jest.fn()
     const { socket, hook } = setup({ onHandoff })
-    act(() => hook.result.current.handoff({ text: 'owner said this', segment: 1, timeLeft: 540 }))
+    socket.setAck('capture:handoff', { ok: true })
+    let delivered
+    await act(async () => { delivered = await hook.result.current.handoff({ text: 'owner said this', segment: 1, timeLeft: 540 }) })
+    expect(delivered).toBe(true)
     expect(socket.emits).toContainEqual({ ev: 'capture:handoff', payload: { roomCode: 'ROOM01', text: 'owner said this', segment: 1, timeLeft: 540 } })
+    socket.setAck('capture:handoff', { ok: false })
+    await act(async () => { delivered = await hook.result.current.handoff({ text: 'x' }) })
+    expect(delivered).toBe(false) // not delivered: a Question Bank console sends its partial segment instead
     socket.fire('capture:handoff', { roomCode: 'ROOM01', text: 'x', segment: 1, timeLeft: 500, by: 'Asha' })
     expect(onHandoff).not.toHaveBeenCalled() // not driving: ignored
     socket.setAck('capture:claim', { ok: true, holder: { userId: 'me', name: 'Me' } })

@@ -118,9 +118,11 @@ export default function useHostSync({ socket, isConnected, roomCode, userId, liv
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
 
   // After being taken over: hand this console's segment (text so far, segment, time left) to the new driver.
-  const handoff = useCallback((payload) => {
-    if (socket && roomCode) socket.emit('capture:handoff', { roomCode, ...payload })
-  }, [socket, roomCode])
+  // Resolves true when the server delivered it.
+  const handoff = useCallback((payload) => new Promise((resolve) => {
+    if (!socket || !roomCode) return resolve(false)
+    socket.timeout(5000).emit('capture:handoff', { roomCode, ...payload }, (err, res) => resolve(!err && res?.ok === true))
+  }), [socket, roomCode])
 
   const shareDrafts = useCallback((kind, batchId, questions) => {
     if (socket && roomCode && live && questions?.length) socket.emit('drafts:ready', { roomCode, kind, batchId, questions })
