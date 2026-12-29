@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react'
 import useNow from '../hooks/useNow'
 import HelpButton from './HelpButton'
+import NotificationBell from './NotificationBell'
 import ThemeToggle from './ThemeToggle'
 import ProfileDropdown from './ProfileDropdown'
 import { Check, Copy, School } from 'lucide-react'
@@ -83,6 +84,7 @@ export function PageHeader({ icon, eyebrow, title, subtitle, meta, isMobile, chi
         {/* phones: the actions get their own row at the top (next to the menu button), the title below */}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0, justifyContent: 'flex-end' }}>
           {children}
+          <NotificationBell />
           <HelpButton />
           <ThemeToggle />
           <ProfileDropdown />

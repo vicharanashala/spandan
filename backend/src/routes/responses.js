@@ -5,7 +5,7 @@ import * as resultsSnapshot from '../services/resultsSnapshot.js'
 import { PICKS_EXPR, buildQuestionStats } from '../services/questionStats.js'
 import { computeRankedIncremental } from '../services/leaderboardCache.js'
 import { anonymizeBoard, buildStudentBoard } from '../services/anonymizeLeaderboard.js'
-import { checkRoomOwnership } from '../utils/roomOwnership.js'
+import { checkRoomHost, roomRole } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
 import { debug } from '../utils/debug.js'
@@ -301,7 +301,7 @@ router.get('/', authorize('teacher'), async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    if (room.teacher.toString() !== currentUser._id.toString()) {
+    if (!roomRole(room, currentUser._id)) {
       return res.status(403).json({ error: 'Not authorized to access responses for this room' })
     }
 
@@ -355,7 +355,7 @@ router.get('/stats/student/:studentId', async (req, res) => {
     if (currentUser.role === 'teacher') {
       // Verify the student is in one of the teacher's rooms
       const studentRoomMember = await RoomMember.find({ studentId })
-      const teacherRooms = await Room.find({ teacher: currentUser._id })
+      const teacherRooms = await Room.find({ $or: [{ teacher: currentUser._id }, { coHosts: currentUser._id }] })
       const teacherRoomIds = teacherRooms.map(r => r._id.toString())
       const hasAccess = studentRoomMember.some(m => teacherRoomIds.includes(m.roomId.toString()))
       
@@ -424,8 +424,8 @@ router.get('/stats/room/:roomId', async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    // Only the room owner (teacher) can view detailed stats
-    if (room.teacher.toString() !== currentUser._id.toString()) {
+    // Only the room's hosts (owner or co-host) can view detailed stats
+    if (!roomRole(room, currentUser._id)) {
       return res.status(403).json({ error: 'Not authorized to view this room\'s stats' })
     }
 
@@ -504,7 +504,7 @@ router.get('/room/:roomId/student/:studentId', async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
     
-    const isTeacher = room.teacher.toString() === currentUser._id.toString()
+    const isTeacher = !!roomRole(room, currentUser._id)
     const isSelf = currentUser._id.toString() === studentId
     
     // Allow if teacher owns room OR if student is viewing their own data
@@ -638,10 +638,10 @@ router.get('/counts/:roomId', async (req, res) => {
     const Room = (await import('../models/Room.js')).default
     const { roomId } = req.params
 
-    // Authorization: only the room's OWNING teacher may read per-question counts. This endpoint is
-    // used only by the teacher's room view; students receive live counts over the socket instead.
+    // Authorization: only the room's hosts (owner or co-host) may read per-question counts. This endpoint
+    // is used only by the teacher's room view; students receive live counts over the socket instead.
     const room = await Room.findById(roomId)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id)
     if (!ownership.ok) {
       return res.status(ownership.status).json({ error: ownership.error })
     }
@@ -680,7 +680,7 @@ router.post('/leaderboard/:roomId/segment-done', async (req, res) => {
     const Room = (await import('../models/Room.js')).default
     const { roomId } = req.params
     const room = await Room.findById(roomId)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id, { write: true })
     if (!ownership.ok) return res.status(ownership.status).json({ error: ownership.error })
     req.app.get('liveUpdates')?.scheduleSegmentFold(roomId)
     res.status(202).json({ success: true })
@@ -707,12 +707,12 @@ router.get('/insights/:roomId', async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(roomId)) return res.status(400).json({ error: 'Invalid room id' })
     const room = await Room.findById(roomId).lean()
     if (!room) return res.status(404).json({ error: 'Room not found' })
-    // Access, same rules as the other results reads: the OWNING teacher (checkRoomOwnership) gets the
+    // Access, same rules as the other results reads: the room's hosts (owner or co-host) get the
     // full payload at any time; a student only if they are a member of this room AND the room has
     // ended (the payload carries every correct option and explanation, so it must never be readable
     // while a poll could still be live). Anyone else → 403. authenticate() already runs for every
     // /api/responses route (mounted in index.js) and rejects unapproved teachers.
-    const isTeacher = req.user.role === 'teacher' && checkRoomOwnership(room, req.user._id).ok
+    const isTeacher = req.user.role === 'teacher' && checkRoomHost(room, req.user._id).ok
     if (!isTeacher) {
       if (req.user.role !== 'student') return res.status(403).json({ error: 'Not authorized to view this room' })
       const member = await RoomMember.findOne({ roomId, studentId: req.user._id }).lean()
@@ -756,9 +756,9 @@ router.get('/leaderboard/:roomId', async (req, res) => {
     const { roomId } = req.params
     const currentUser = req.user
 
-    // Check if teacher owns the room
+    // Check if teacher hosts the room (owner or co-host)
     const room = await Room.findById(roomId)
-    const isTeacher = room && room.teacher.toString() === currentUser._id.toString()
+    const isTeacher = !!roomRole(room, currentUser._id)
     
     // Check if student is a member of the room
     const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
@@ -853,7 +853,7 @@ router.get('/room/:roomId/export', async (req, res) => {
 
     const room = await Room.findById(roomId).lean()
     if (!room) return res.status(404).json({ error: 'Room not found' })
-    if (room.teacher.toString() !== currentUser._id.toString()) {
+    if (!roomRole(room, currentUser._id)) {
       return res.status(403).json({ error: 'Not authorized to export this room' })
     }
 

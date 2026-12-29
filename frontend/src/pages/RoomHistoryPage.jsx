@@ -89,7 +89,7 @@ function RoomHistoryPage() {
                   tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : '#64748b')}
                   title={room.name}
                   code={room.code}
-                  status={<Pill tone="#64748b">{`Ended ${room.endedAt ? new Date(room.endedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}`}</Pill>}
+                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#64748b">{`Ended ${room.endedAt ? new Date(room.endedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}`}</Pill>{room.role === 'cohost' && <Pill tone="#8b5cf6">Co-host</Pill>}</span>}
                   actionLabel="View Results →"
                   tourAction={i === 0 ? 'view-results' : undefined}
                   onAction={() => navigate(`/${isTeacher ? 'teacher' : 'student'}/room/${room._id}/results`)}

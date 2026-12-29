@@ -5,8 +5,18 @@ import Response from '../models/Response.js'
 import Transcript from '../models/Transcript.js'
 import QuestionReview from '../models/QuestionReview.js'
 import QuestionDraft from '../models/QuestionDraft.js'
+import LaunchClaim from '../models/LaunchClaim.js'
+import Notification from '../models/Notification.js'
 import { markUnused } from './questionBankService.js'
 import { invalidateRoomLive } from './roomLiveCache.js'
+import { clearInvitesOnEnd } from './cohostService.js'
+
+// What a student may see of a room: never the co-host list (teacher account ids) or the invite.
+export const forStudent = (room) => {
+  if (!room) return room
+  const { coHosts, coHostInvite, ...rest } = typeof room.toObject === 'function' ? room.toObject() : room
+  return rest
+}
 
 export const createRoom = async (name, teacherId, settings = {}) => {
   const room = new Room({
@@ -20,7 +30,7 @@ export const createRoom = async (name, teacherId, settings = {}) => {
 }
 
 export const getRoomById = async (id) => {
-  const room = await Room.findById(id).populate('teacher', 'name')
+  const room = await Room.findById(id).populate('teacher', 'name').populate('coHosts', 'name')
   if (!room) {
     throw new Error('Room not found')
   }
@@ -35,9 +45,12 @@ export const getRoomByCode = async (code) => {
   return room
 }
 
+// Rooms a teacher hosts: owned and co-hosted (each with role 'owner' | 'cohost').
+const hostedBy = (teacherId) => ({ $or: [{ teacher: teacherId }, { coHosts: teacherId }] })
+
 export const getRoomsByTeacher = async (teacherId, options = {}) => {
   const { skip = 0, limit = 100 } = options
-  const rooms = await Room.find({ teacher: teacherId })
+  const rooms = await Room.find(hostedBy(teacherId))
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)
@@ -51,10 +64,11 @@ export const getRoomsByTeacher = async (teacherId, options = {}) => {
   
   const countMap = new Map(questionCounts.map(q => [q._id.toString(), q.count]))
   
-  // Attach questionCount to each room
+  // Attach questionCount and the teacher's role to each room
   return rooms.map(room => ({
     ...room.toObject(),
-    questionCount: countMap.get(room._id.toString()) || 0
+    questionCount: countMap.get(room._id.toString()) || 0,
+    role: String(room.teacher) === String(teacherId) ? 'owner' : 'cohost'
   }))
 }
 
@@ -75,6 +89,7 @@ export const updateRoom = async (roomId, updates) => {
   if (updates && (updates.isActive === false || updates.endedAt)) {
     await invalidateRoomLive(roomId)
     markUnused(roomId) // Question Bank: questions still waiting become 'unused' (never throws, not awaited)
+    clearInvitesOnEnd(roomId).catch(() => {}) // co-host invites, personal invites and requests end with the room
   }
 
   return room
@@ -85,7 +100,7 @@ export const updateRoom = async (roomId, updates) => {
 // other), which was slow for teachers with many rooms and counted at most 50 questions per room.
 // Polls count every question in the room, whatever its status, as the old loop did.
 export const getTeacherSummary = async (teacherId) => {
-  const rooms = await Room.find({ teacher: teacherId }, { _id: 1, endedAt: 1 }).lean()
+  const rooms = await Room.find(hostedBy(teacherId), { _id: 1, endedAt: 1 }).lean()
   const roomIds = rooms.map(r => r._id)
   const [totalPolls, totalResponses] = roomIds.length
     ? await Promise.all([
@@ -110,19 +125,22 @@ export const deleteRoom = async (roomId) => {
   // Orphans (e.g. a Response whose room is gone) otherwise break student room-history and
   // skew per-room queries. The room doc is removed first (fail-fast on not-found); if a
   // cascade delete were to partially fail, the null-guards in the read paths still cope.
-  const [responses, members, questions, transcripts, reviews, drafts] = await Promise.all([
+  const [responses, members, questions, transcripts, reviews, drafts, claims, notes] = await Promise.all([
     Response.deleteMany({ roomId }),
     RoomMember.deleteMany({ roomId }),
     Question.deleteMany({ roomId }),
     Transcript.deleteMany({ roomId }),
     QuestionReview.deleteMany({ roomId }),
-    QuestionDraft.deleteMany({ roomId })
+    QuestionDraft.deleteMany({ roomId }),
+    LaunchClaim.deleteMany({ roomId }),
+    Notification.deleteMany({ 'data.roomId': String(roomId) }) // co-host invites / requests about this room
   ])
   console.log(
     `[rooms] deleted room ${roomId} + cascade: ` +
     `${responses.deletedCount} responses, ${members.deletedCount} members, ` +
     `${questions.deletedCount} questions, ${transcripts.deletedCount} transcripts, ` +
-    `${reviews.deletedCount} question reviews, ${drafts.deletedCount} question bank drafts`
+    `${reviews.deletedCount} question reviews, ${drafts.deletedCount} question bank drafts, ` +
+    `${claims.deletedCount} launch claims, ${notes.deletedCount} notifications`
   )
   return room
 }
@@ -156,6 +174,7 @@ export const deactivateRoom = async (roomId) => {
   // submits (Phase 3 response-window). Non-fatal if Redis is unavailable.
   await invalidateRoomLive(roomId)
   markUnused(roomId) // Question Bank: questions still waiting become 'unused' (never throws, not awaited)
+  clearInvitesOnEnd(roomId).catch(() => {})
 
   return room
 }
@@ -195,7 +214,7 @@ export const getRoomsByStudent = async (studentId) => {
   
   // Attach questionCount to each room and sort by most recent
   return allRooms.map(room => ({
-    ...room.toObject(),
+    ...forStudent(room),
     questionCount: countMap.get(room._id.toString()) || 0
   })).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
 }
@@ -246,7 +265,7 @@ export const getActiveRoomsByStudent = async (studentId) => {
   
   // Attach questionCount to each room and sort by most recent (from joinedAt if available)
   return rooms.map(room => ({
-    ...room.toObject(),
+    ...forStudent(room),
     questionCount: countMap.get(room._id.toString()) || 0
   })).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
 }

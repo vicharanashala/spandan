@@ -1,21 +1,22 @@
 import express from 'express'
 import { authenticate, authorize, requireApprovedTeacher } from '../middleware/auth.js'
-import { checkRoomOwnership } from '../utils/roomOwnership.js'
+import { checkRoomHost } from '../utils/roomOwnership.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
-import { submitBatch, retryBatch, listBank, rejectDraft } from '../services/questionBankService.js'
+import { submitBatch, retryBatch, listBank, rejectDraft, notifyHosts } from '../services/questionBankService.js'
 
-// /api/rooms/:id/bank — the Question Bank of a room (Session Mode "Question Bank"). Owner teacher only.
+// /api/rooms/:id/bank — the Question Bank of a room (Session Mode "Question Bank"). Room hosts only (owner or co-host).
 const router = express.Router({ mergeParams: true })
 
 router.use(authenticate, authorize('teacher'), requireApprovedTeacher)
 
-// Owner check for every bank route; writes also need a live room in Question Bank mode.
+// Host check for every bank route (co-hosts read-only once the room has ended); writes also need a live room
+// in Question Bank mode.
 const loadRoom = ({ write }) => async (req, res, next) => {
   try {
     if (!isObjectIdString(req.params.id)) return res.status(400).json({ error: 'Invalid room id' })
     const Room = (await import('../models/Room.js')).default
     const room = await Room.findById(req.params.id)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id, { write: write || req.method !== 'GET' })
     if (!ownership.ok) return res.status(ownership.status).json({ error: ownership.error })
     if (write) {
       if (room.endedAt || room.isActive === false) return res.status(400).json({ error: 'This room has ended' })
@@ -87,6 +88,7 @@ router.patch('/:draftId', loadRoom({ write: false }), async (req, res) => {
     if (req.body?.status !== 'rejected') return res.status(400).json({ error: "Only status 'rejected' can be set" })
     const draft = await rejectDraft(req.room._id, req.params.draftId)
     if (!draft) return res.status(409).json({ error: 'This question was already launched or rejected' })
+    notifyHosts(req.app.get('io'), req.room, { draftId: String(draft._id), status: 'rejected' }) // co-hosts' banks stay in step
     res.json({ success: true, status: draft.status })
   } catch (err) {
     console.error('[bank] reject failed:', err.message)

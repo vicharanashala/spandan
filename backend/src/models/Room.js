@@ -12,6 +12,30 @@ const roomSchema = new mongoose.Schema({
     ref: 'User',
     required: true
   },
+  // Co-hosts: other approved teachers the owner invited to run the room with them (same console; only the
+  // owner can end or delete the room). Empty for every room created before co-hosting existed.
+  coHosts: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  // The room's co-host invite: one link token + one 8-character code, reusable until the room ends or the
+  // owner revokes / regenerates it. select:false, because room documents are sent to students and co-hosts
+  // and the invite must only ever reach the owner (read it with .select('+coHostInvite')).
+  coHostInvite: {
+    type: new mongoose.Schema({ token: String, code: String, createdAt: Date }, { _id: false }),
+    select: false,
+    default: null
+  },
+  // Personal invites sent by email: only that teacher can use the token (stored as a SHA-256 hash; the raw token
+  // is only in their notification). Joining with one needs no approval.
+  coHostPersonal: {
+    type: [new mongoose.Schema({ user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, tokenHash: String, createdAt: Date }, { _id: false })],
+    select: false,
+    default: undefined
+  },
+  // Teachers who opened the room link / typed its code and wait for the owner to approve. Owner-only.
+  coHostRequests: {
+    type: [new mongoose.Schema({ user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, at: Date }, { _id: false })],
+    select: false,
+    default: undefined
+  },
   code: {
     type: String,
     unique: true
@@ -95,6 +119,11 @@ roomSchema.statics.findByCode = function(code) {
 
 // Teacher dashboards and access checks query rooms by teacher; index avoids a COLLSCAN.
 roomSchema.index({ teacher: 1, createdAt: -1 })
+// Co-hosted rooms in a teacher's lists, and invite lookups by link token or code (only rooms with an invite).
+roomSchema.index({ coHosts: 1, createdAt: -1 })
+roomSchema.index({ 'coHostInvite.code': 1 }, { unique: true, partialFilterExpression: { 'coHostInvite.code': { $type: 'string' } } })
+roomSchema.index({ 'coHostInvite.token': 1 }, { unique: true, partialFilterExpression: { 'coHostInvite.token': { $type: 'string' } } })
+roomSchema.index({ 'coHostPersonal.tokenHash': 1 }, { sparse: true })
 
 const Room = mongoose.model('Room', roomSchema)
 

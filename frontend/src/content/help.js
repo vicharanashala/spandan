@@ -136,6 +136,19 @@ export const HELP_SECTIONS = [
     ],
   },
   {
+    id: 'co-hosts', role: T, icon: UserPlus, title: 'Co-hosts: running a room together', ordered: true,
+    routes: [/^\/teacher\/cohost\//],
+    body: [
+      'In a live room, click Co-hosts in the console\'s top row. Share the co-host link or the 8-character code, or type a teacher\'s email to send them a personal invite in their notifications (no email is sent). Up to 5 co-hosts; they must be approved Spandan teachers.',
+      'With the link or code a teacher ASKS to join (from the link, or by typing the code in Co-host Room in the sidebar); you get a notification and approve or decline in the Co-hosts window. A personal email invite can only be used by that teacher, and they join directly. The room then appears in their Dashboard, Manage and Room History with a Co-host label.',
+      'Co-hosts get the same console as you: capture, Paste & Generate, Create Q, Approve & Launch, the Question Bank, Settings, leaderboard and results. Only you can end or delete the room, and only you invite or remove co-hosts.',
+      'One host captures at a time. The others see "Capturing: <name>" with the live transcript and segment timer. Take over (with a confirmation) moves capture to your console and stops it on theirs.',
+      'Every host gets the same review popup. The first Approve & Launch wins; the others see "Launched by <name>", and a question is never sent twice. Settings saved by any host apply to everyone at once.',
+      'The link, the code and email invites work until the room ends, for at most 24 hours (make a new link after that). Make a new link to stop the old one; Turn off invite stops new requests. Teachers who already joined stay until you remove them, also after the room ends (Co-hosts in the console). Co-hosts see the room\'s student names, emails and answers, and can still open its results after it ends.',
+      'The bell (left of the ⓘ button) collects your notifications: invites, requests to co-host your room and their answers, a co-host joining, or being removed from a room. A dot marks the unread ones; click one to open it.',
+    ],
+  },
+  {
     id: 'reviewing-launching', role: T, icon: CircleCheck, title: 'Reviewing & launching questions',
     routes: [],
     body: [

@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import QuestionDraft from '../models/QuestionDraft.js'
 import QuestionReview from '../models/QuestionReview.js'
 import Transcript from '../models/Transcript.js'
+import Room from '../models/Room.js'
 import { generateQuestions } from './questionService.js'
 import { getBankQueue, BANK_QUEUE, BANK_JOB, makeBullConnection } from './generationQueue.js'
 import { toSnapshot } from './questionReviewService.js'
@@ -35,8 +36,11 @@ const jobOptions = {
 }
 
 // Tell the room's teacher (every tab they have open) that the bank changed. Never sent to students.
-export const notifyTeacher = (io, teacherId, payload) => {
-  io?.to('user:' + String(teacherId)).emit('bank:updated', payload)
+// Tell every host of the room (owner + co-hosts) that the bank changed, on their private channels.
+export const notifyHosts = (io, room, payload) => {
+  for (const id of [room.teacher, ...(room.coHosts || [])]) {
+    io?.to('user:' + String(id?._id ?? id)).emit('bank:updated', payload)
+  }
 }
 
 // Save the generated questions of one batch. Safe to call twice for the same batch (unique batchId+position).
@@ -85,11 +89,11 @@ const startGeneration = async (transcript, room, io) => {
     try {
       const questions = await generateQuestions(transcript.text, config)
       const count = await saveBatchQuestions(transcript._id, questions, config.provider)
-      notifyTeacher(io, room.teacher, { segmentIndex: transcript.segmentIndex, status: 'done', count })
+      notifyHosts(io, room, { segmentIndex: transcript.segmentIndex, status: 'done', count })
     } catch (err) {
       console.error(`[bank] inline generation failed for ${transcript.batchId}:`, err.message)
       await markBatchFailed(transcript._id).catch(() => {})
-      notifyTeacher(io, room.teacher, { segmentIndex: transcript.segmentIndex, status: 'failed' })
+      notifyHosts(io, room, { segmentIndex: transcript.segmentIndex, status: 'failed' })
     }
   })
 }
@@ -202,7 +206,7 @@ export const markUnused = async (roomId) => {
   }
 }
 
-// API side of the worker queue: when a bank job finishes (or fails for good), tell the teacher. Both
+// API side of the worker queue: when a bank job finishes (or fails for good), tell the room's hosts. Both
 // backend instances hear every event, so a short Redis SET NX makes exactly one of them send it.
 export const startBankEvents = async (io) => {
   if (!getBankQueue()) return null
@@ -221,7 +225,8 @@ export const startBankEvents = async (io) => {
       const t = await Transcript.findById(job.data.transcriptId).select('roomId teacherId segmentIndex').lean()
       if (!t) return
       const count = status === 'done' ? await QuestionDraft.countDocuments({ roomId: t.roomId, segmentIndex: t.segmentIndex }) : 0
-      notifyTeacher(io, t.teacherId, { segmentIndex: t.segmentIndex, status, count })
+      const room = await Room.findById(t.roomId).select('teacher coHosts').lean()
+      notifyHosts(io, room || { teacher: t.teacherId }, { segmentIndex: t.segmentIndex, status, count })
     } catch (err) {
       console.error('[bank] event relay failed:', err.message)
     }

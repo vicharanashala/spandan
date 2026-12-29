@@ -29,6 +29,9 @@ const questionReviewSchema = new mongoose.Schema({
   decision: { type: String, enum: ['approved', 'rejected', 'skipped', 'unused'], required: true },
   // The question exactly as generated, before any teacher edit.
   generated: { type: snapshotSchema, required: true },
+  // Co-hosts: the host whose batch this was, when it reached the deciding host from another host's console
+  // (the server kept the batch as it was shared, so `generated` cannot be forged by the deciding client).
+  sharedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   // Approved only: the launched version as stored, and the Question it became.
   final: { type: snapshotSchema, default: null },
   questionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Question', default: null },

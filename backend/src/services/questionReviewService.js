@@ -49,6 +49,7 @@ const baseEntry = (review, { roomId, teacherId }) => {
     segmentIndex: Number.isInteger(review.segmentIndex) ? review.segmentIndex : null,
     batchId: review.batchId,
     position: Number.isInteger(review.position) ? review.position : null,
+    sharedBy: /^[a-f0-9]{24}$/.test(String(review.sharedBy || '')) ? review.sharedBy : null,
     generated
   }
 }

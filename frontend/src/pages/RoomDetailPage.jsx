@@ -14,6 +14,8 @@ import { submitBankBatch, getQuestionBank, rejectBankQuestion, retryBankBatch } 
 import QuestionBankPopup from '../components/QuestionBankPopup'
 import { settingsSummary, settingsDetails } from '../lib/settingsSummary'
 import EndRoomDialog from '../components/EndRoomDialog'
+import CohostDialog from '../components/CohostDialog'
+import { getCohostInvite } from '../services/cohostService'
 import SoundToggle from '../components/SoundToggle'
 import Leaderboard from '../components/Leaderboard'
 import ErrorBoundary from '../components/ErrorBoundary'
@@ -28,9 +30,11 @@ import { startBrowserTranscriber, stopBrowserTranscriber, transcribeWindow } fro
 import TranscriptionEngineNote from '../components/TranscriptionEngineNote'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
 import { startMeetingCapture } from '../lib/meetingAudio'
-import { showAlert } from '../lib/appDialog'
+import { showAlert, showConfirm } from '../lib/appDialog'
+import useHostSync from '../hooks/useHostSync'
+import { newReviewBatchId } from '../lib/reviewBatchId'
 import { API_URL } from '../config.js'
-import { ArrowLeft, Check, Clapperboard, Library, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, Power, RefreshCw, Settings, Square, Timer, Trophy, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Library, Copy, FileText, Headphones, Hourglass, LoaderCircle, Mic as MicIcon, MicOff, MonitorSpeaker, Pause, PenLine, Play, Power, RefreshCw, Settings, Square, Timer, Trophy, UserPlus, Users, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
 // Console action-row styles. Every item keeps its size (flexShrink 0): when space runs out the labels step down
@@ -86,6 +90,8 @@ function RoomDetailPage() {
   })
 
   const [room, setRoom] = useState(null)
+  const roomCodeRef = useRef(null) // the cleanup below runs with the first render's state; read the code from here
+  roomCodeRef.current = room?.code || null
   const [isLoading, setIsLoading] = useState(true)
   const [isRoomJoined, setIsRoomJoined] = useState(false)
   const [error, setError] = useState('')
@@ -159,6 +165,7 @@ function RoomDetailPage() {
   // kept and the microphone continues the same segment (Stop = pause, user decision 2026-12-24).
   const [micPaused, setMicPaused] = useState(false)
   const resumeSecondsRef = useRef(null)
+  const handoffSeedRef = useRef(null) // co-hosts: after a take-over, the seed text still waiting for the handoff, or null
   const [segmentTimerValue, setSegmentTimerValue] = useState(0) // frozen value when paused
   // Pending review state - when timer hits zero and questions auto-generated
   const [isPendingReview, setIsPendingReview] = useState(false)
@@ -185,6 +192,56 @@ function RoomDetailPage() {
   const [bankSegments, setBankSegments] = useState([])
   const [bankLoading, setBankLoading] = useState(false)
   const bankWaiting = bankSegments.reduce((n, seg) => n + seg.questions.filter(q => q.status === 'new').length, 0)
+
+  // ---- Co-hosts (hooks/useHostSync.js): one host captures at a time; the others follow the driver's
+  // transcript and get the same review popups. role comes from GET /rooms/:id ('owner' | 'cohost').
+  const isOwner = (room?.role || 'owner') === 'owner'
+  const [showCohosts, setShowCohosts] = useState(false)
+  const closeCohosts = useCallback(() => setShowCohosts(false), [])
+  // Header chip: how many co-hosts, and how many teachers are asking to join (owner only). Refreshed on load,
+  // when a request / join notification for this room arrives, and whenever the dialog reloads its list.
+  const [cohostCounts, setCohostCounts] = useState({ coHosts: 0, requests: 0 })
+  const refreshCohostCounts = useCallback(() => {
+    if (!room?._id || (room?.role || 'owner') !== 'owner') return
+    getCohostInvite(room._id).then((d) => setCohostCounts({ coHosts: (d.coHosts || []).length, requests: (d.requests || []).length })).catch(() => {})
+  }, [room?._id, room?.role])
+  useEffect(() => { refreshCohostCounts() }, [refreshCohostCounts])
+  useEffect(() => {
+    if (!socket || typeof socket.on !== 'function' || !room?._id) return
+    const onNew = (n) => { if (String(n?.data?.roomId) === String(room._id) && /^cohost:/.test(n?.type || '')) refreshCohostCounts() }
+    socket.on('notification:new', onNew)
+    return () => socket.off('notification:new', onNew)
+  }, [socket, room?._id, refreshCohostCounts])
+  const [reviewBatchId, setReviewBatchId] = useState(null)   // shared id of the open segment review popup
+  const [textBatchId, setTextBatchId] = useState(null)       // ... of the open Paste & Generate review popup
+  const [popupFromHost, setPopupFromHost] = useState(false)  // that popup was opened by another host's batch
+  const [textPopupFromHost, setTextPopupFromHost] = useState(false)
+  const [remoteDecisions, setRemoteDecisions] = useState({}) // batchId -> { position: { status, by } }
+  const addRemoteDecision = (batchId, position, status, by) =>
+    setRemoteDecisions(prev => ({ ...prev, [batchId]: { ...(prev[batchId] || {}), [position]: { status, by } } }))
+  const hostSync = useHostSync({
+    socket, isConnected, roomCode: room?.code, userId: user?._id, live: !!room && !room.endedAt,
+    callbacks: {
+      onTaken: (by) => handleCaptureTaken(by),
+      onDrafts: (d) => openHostReview(d),
+      onLaunched: (d) => { if (String(d.byId) !== String(user?._id)) addRemoteDecision(d.batchId, d.position, 'launched', d.by) },
+      onDecision: (d) => addRemoteDecision(d.batchId, d.position, 'rejected', d.by),
+      onSettings: (settings) => {
+        setRoomSettings(prev => ({ ...prev, ...settings }))
+        setRoom(prev => (prev ? { ...prev, settings: { ...prev.settings, ...settings } } : prev))
+      },
+      onRemoved: () => handleRemovedAsCohost(),
+      onHandoff: (d) => applyHandoff(d)
+    }
+  })
+  const othersDriving = hostSync.othersDriving
+  // The "<name> is capturing now" line follows the real driver (removed, released or another host took over)
+  useEffect(() => {
+    setModelStatus((s) => {
+      if (!/ is capturing now$|^Capture moved to another console$/.test(s)) return s
+      return othersDriving ? `${hostSync.holder?.name || 'Another host'} is capturing now` : 'Ready'
+    })
+  }, [othersDriving, hostSync.holder?.name]) // eslint-disable-line react-hooks/exhaustive-deps
   const [totalParticipants, setTotalParticipants] = useState(0)
   const [answerCounts, setAnswerCounts] = useState({}) // questionId -> count
 
@@ -196,8 +253,8 @@ function RoomDetailPage() {
     }
 
     return () => {
-      if (room?.code) {
-        leaveRoom(room.code, user?._id)
+      if (roomCodeRef.current) {
+        leaveRoom(roomCodeRef.current, user?._id) // also leaves the hosts channel, so another room's events stop
       }
       stopRecording()
       meetingCaptureRef.current?.stop() // release the shared meeting tab + mic
@@ -315,12 +372,18 @@ function RoomDetailPage() {
     }
   }, [socket, roomSettings.timeToAnswer])
 
+  // Co-hosts: while this console captures, the other hosts see its transcript and segment timer.
+  useEffect(() => {
+    if (!hostSync.isDriver) return
+    hostSync.sendMirror({ text: transcript, segment: currentSegment, timeLeft: segmentTimeLeft, paused: micPaused || isSegmentPaused })
+  }, [hostSync.isDriver, transcript, currentSegment, segmentTimeLeft, micPaused, isSegmentPaused]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Auto-scroll transcription
   useEffect(() => {
     if (transcriptRef.current) {
       transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight
     }
-  }, [transcript])
+  }, [transcript, hostSync.mirror?.text])
 
   // Start segment timer when recording
   useEffect(() => {
@@ -500,9 +563,7 @@ function RoomDetailPage() {
     }
 
     if (generated && generated.length > 0) {
-      setPendingQuestions(generated)
-      setShowQuestionPopup(true)
-      setIsPopupOpen(true)
+      openOwnReview(generated)
       // Questions are in hand and the review popup is up — NOW persist the transcript, fire-and-forget
       // so a slow/failed/hung save can never block the pipeline or lose the generated questions.
       // source defaults to 'audio' (real segment).
@@ -609,8 +670,12 @@ function RoomDetailPage() {
           points: roomSettings.points,
           segmentIndex: currentSegment
         }))
+        const tb = newReviewBatchId()
+        setTextBatchId(tb)
+        setTextPopupFromHost(false)
         setPendingTextQuestions(markedQuestions)
         setShowTextQuestionPopup(true)
+        hostSync.shareDrafts('paste', tb, markedQuestions)
         // Questions generated and the review popup is up — NOW persist the pasted source text,
         // fire-and-forget so a slow/failed/hung save can never block or delay generation. A paste
         // has no segment → source='paste' + sentinel segmentIndex -1 (never collides with audio).
@@ -691,7 +756,8 @@ function RoomDetailPage() {
   const closeEndConfirm = useCallback(() => { if (!isEndingRoom) setShowEndConfirm(false) }, [isEndingRoom])
 
   const handleEndRoom = async () => {
-    if (room.endedAt || isEndingRoom) return
+    if (room.endedAt || isEndingRoom || !isOwner) return
+    hostSync.release()
 
     setIsEndingRoom(true)
     try {
@@ -957,17 +1023,100 @@ function RoomDetailPage() {
       await stopRecording()
       if (bankFlowRef.current) {
         sendPartialBankSegment()
+        hostSync.release() // Question Bank: Stop ends this capture, another host may start
       } else {
         // Review flow: Stop = pause. Nothing is lost; the segment still ends when its timer runs out.
         setMicPaused(true)
         setModelStatus('Paused. Press the microphone to continue this segment.')
       }
     } else if (micPaused) {
+      if (!(await ensureDriver())) return
       resumeSecondsRef.current = segmentTimeLeft > 0 ? segmentTimeLeft : null
       startRecording({ resume: true })
     } else {
-      startRecording()
+      const driver = await ensureDriver()
+      if (!driver) return
+      if (driver.seed) startTakenOverSegment(driver.seed)
+      else startRecording()
     }
+  }
+
+  // Took over from another host: continue THEIR segment (same number, the time it had left, its transcript so far,
+  // from the live mirror). The replaced console then hands over its final text, which replaces this seed.
+  const seedTranscript = (text) => {
+    const t = text ? text.trim() + ' ' : ''
+    finalTranscriptRef.current = t
+    accumulatedTranscriptRef.current = t
+    segmentTranscriptRef.current = t.trim()
+    setTranscript(t)
+    setSegmentTranscript(t.trim())
+  }
+  const startTakenOverSegment = (seed) => {
+    seedTranscript(seed.text)
+    handoffSeedRef.current = finalTranscriptRef.current
+    setCurrentSegment(seed.segment)
+    resumeSecondsRef.current = seed.timeLeft
+    startRecording({ resume: true })
+  }
+  const applyHandoff = (d) => {
+    const seed = handoffSeedRef.current
+    if (seed === null || !d?.text || (d.segment && d.segment !== currentSegment)) return
+    handoffSeedRef.current = null
+    const now = finalTranscriptRef.current
+    const own = now.startsWith(seed) ? now.slice(seed.length) : now // what this console heard since taking over
+    const merged = d.text.trim() + ' ' + own.trim()
+    seedTranscript(merged.trim())
+  }
+
+  // Co-hosts: become the driver before capturing. If another host is capturing, ask before taking over.
+  const ensureDriver = async () => {
+    const res = await hostSync.claim(false)
+    if (res.ok) return true
+    if (res.holder) {
+      const yes = await showConfirm(`${res.holder.name || 'Another host'} is capturing this room right now. Take over? Their capture stops and yours starts.`, { title: 'Someone else is capturing', confirmLabel: 'Take over' })
+      if (!yes) return false
+      const m = hostSync.mirror // the replaced driver's segment as last mirrored
+      const again = await hostSync.claim(true)
+      if (again.ok) {
+        const canContinue = !bankFlowRef.current && m && Number.isInteger(m.segment) && m.segment > 0 && m.timeLeft > 0
+        return canContinue ? { seed: { text: m.text || '', segment: m.segment, timeLeft: Math.round(m.timeLeft) } } : true
+      }
+    }
+    showAlert(res.error || 'Capture could not start. Try again.', { title: "Couldn't start capture", tone: 'warning' })
+    return false
+  }
+
+  // Another host took over (or this console lost the lock): stop capturing here, keep what was captured.
+  const handleCaptureTaken = async (by) => {
+    if (videoSessionActive) {
+      if (isMeetingMode) {
+        await endMeetingSession()
+      } else {
+        setVideoSessionActive(false)
+        await stopRecording()
+        sendPartialBankSegment()
+      }
+    } else if (recordingActiveRef.current || micPaused) {
+      await stopRecording()
+      if (bankFlowRef.current) sendPartialBankSegment()
+      else if (by) {
+        // Hand this segment to the host who took over (they continue it), then drop the local copy
+        hostSync.handoff({ text: finalTranscriptRef.current.trim(), segment: currentSegment, timeLeft: segmentTimeLeft })
+        seedTranscript('')
+      }
+      setMicPaused(false)
+    }
+    setModelStatus(by ? `${by} is capturing now` : 'Capture moved to another console')
+    showAlert(by ? `${by} took over capture for this room. You can take it back from the capture button.` : 'Capture moved to another console of this room.', { title: 'Capture taken over', tone: 'info' })
+  }
+
+  // The owner removed this co-host: leave the console.
+  const handleRemovedAsCohost = async () => {
+    hostSync.release()
+    if (recordingActiveRef.current) await stopRecording()
+    meetingCaptureRef.current?.stop()
+    await showAlert('The room owner removed you as a co-host of this room.', { title: 'Removed from the room', tone: 'info' })
+    navigate('/teacher')
   }
 
   // --- Video Mode (Phase 2: teacher player + tab-audio capture into the existing pipeline) ---
@@ -1065,12 +1214,12 @@ function RoomDetailPage() {
     }
   }
   // Question Bank mode: no automatic chime at all (D5); Ring class is the only one.
-  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code, classChimeOn && !isBankFlow)
+  useGeneratedBatchCues(generatedPopupOpen, socket, room?.code, classChimeOn && !isBankFlow && !popupFromHost) // the generating host already rang
 
   const resumeTeacherVideo = () => {
     // Tell students the popup window is over so they resume + jump to the live edge (fire even if the
     // teacher's own player ref isn't ready).
-    if (socket && room?.code) socket.emit('video:resume', { roomCode: room.code })
+    if (socket && room?.code && !othersDriving) socket.emit('video:resume', { roomCode: room.code })
     const p = ytPlayerRef.current
     if (!p) return
     let ps = null
@@ -1102,6 +1251,7 @@ function RoomDetailPage() {
   // across the whole segment loop — unlike the mic path, which can re-acquire silently each segment.
   const beginVideoSession = async () => {
     if (isEnded || videoSessionActive) return
+    if (!(await ensureDriver())) return
     try {
       // preferCurrentTab makes the browser's share picker default to THIS tab (and drop the
       // window/screen chooser), so the teacher just clicks "Share" once instead of hunting for the
@@ -1121,6 +1271,7 @@ function RoomDetailPage() {
         setVideoSessionActive(false)
         await stopRecording()
         sendPartialBankSegment()
+        hostSync.release()
       })
       streamRef.current = stream
 
@@ -1201,10 +1352,12 @@ function RoomDetailPage() {
     meetingCaptureRef.current?.stop()
     meetingCaptureRef.current = null
     setModelStatus('Sharing stopped')
+    hostSync.release()
   }
 
   const beginMeetingSession = async () => {
     if (isEnded || videoSessionActive) return
+    if (!(await ensureDriver())) return
     try {
       const capture = await startMeetingCapture({ onEnded: () => { endMeetingSession() } })
       meetingCaptureRef.current = capture
@@ -1254,7 +1407,7 @@ function RoomDetailPage() {
   // Broadcast the teacher's video position so students can use it as their forward-seek ceiling
   // (lets a reloaded/late-joining student catch up to where the class is).
   useEffect(() => {
-    if (!isVideoMode || !socket || !room?.code) return
+    if (!isVideoMode || !socket || !room?.code || othersDriving) return
     const id = setInterval(() => {
       const p = ytPlayerRef.current
       if (p && typeof p.getCurrentTime === 'function') {
@@ -1263,15 +1416,15 @@ function RoomDetailPage() {
       }
     }, 2000)
     return () => clearInterval(id)
-  }, [isVideoMode, socket, room?.code])
+  }, [isVideoMode, socket, room?.code, othersDriving])
 
   // Hold students' video paused for the whole approval-popup window: pause the moment the popup OPENS
   // (after generation), not when the teacher's own video paused at segment-complete. Resume is handled
   // by resumeTeacherVideo() when the popup closes.
   useEffect(() => {
-    if (!isVideoMode || !showQuestionPopup || !socket || !room?.code) return
+    if (!isVideoMode || !showQuestionPopup || !socket || !room?.code || popupFromHost) return
     socket.emit('video:pause', { roomCode: room.code })
-  }, [showQuestionPopup, isVideoMode, socket, room?.code])
+  }, [showQuestionPopup, isVideoMode, socket, room?.code, popupFromHost])
 
   const clearTranscript = () => {
     setTranscript('')
@@ -1297,9 +1450,7 @@ function RoomDetailPage() {
       // startRecording when the teacher resumes).
       const questions = await generateQuestionsFromText(textToUse, currentSegment)
       if (questions && questions.length > 0) {
-        setPendingQuestions(questions)
-        setShowQuestionPopup(true)
-        setIsPopupOpen(true)
+        openOwnReview(questions)
         // Persist the transcript only once questions exist — fire-and-forget so it never blocks.
         // Live transcript → source 'audio'; segmentIndex matches the questions (currentSegment).
         markSegmentUsed(currentSegment)
@@ -1312,6 +1463,41 @@ function RoomDetailPage() {
       setGenerateQEnabled(true)
     }
     setIsGeneratingQuestions(false)
+  }
+
+  // Co-hosts: this console's own review popup gets a batch id the other hosts share (first launch wins).
+  const openOwnReview = (questions) => {
+    const id = newReviewBatchId()
+    setReviewBatchId(id)
+    setPopupFromHost(false)
+    setPendingQuestions(questions)
+    setShowQuestionPopup(true)
+    setIsPopupOpen(true)
+    hostSync.shareDrafts('segment', id, questions)
+  }
+  // Another host's batch: open the same popup here (only if no popup is open on this console).
+  const openHostReview = ({ kind, batchId, questions }) => {
+    if (!questions?.length) return
+    if (kind === 'paste') {
+      if (showTextQuestionPopup) return
+      setTextBatchId(batchId)
+      setTextPopupFromHost(true)
+      setPendingTextQuestions(questions)
+      setShowTextQuestionPopup(true)
+    } else {
+      if (showQuestionPopup) return
+      setReviewBatchId(batchId)
+      setPopupFromHost(true)
+      setPendingQuestions(questions)
+      setShowQuestionPopup(true)
+      setIsPopupOpen(true)
+    }
+  }
+  const closeHostReview = () => {
+    setShowQuestionPopup(false)
+    setIsPopupOpen(false)
+    setPendingQuestions([])
+    setPopupFromHost(false)
   }
 
   // Review log for generated questions. `meta` comes from the approval pop-up: { generated, batchId,
@@ -1434,6 +1620,7 @@ function RoomDetailPage() {
 
   const handleRejectQuestion = (question, meta) => {
     if (meta) logReviews('rejected', [meta], 'segment')
+    if (meta) hostSync.shareRejection(meta.batchId, meta.position)
   }
 
   // Handle approve from TextQuestionApprovalPopup (text-based questions)
@@ -1477,11 +1664,13 @@ function RoomDetailPage() {
 
   const handleTextQuestionReject = (question, meta) => {
     if (meta) logReviews('rejected', [meta], 'paste')
+    if (meta) hostSync.shareRejection(meta.batchId, meta.position)
   }
 
   const handleTextQuestionClose = () => {
     setShowTextQuestionPopup(false)
     setPendingTextQuestions([])
+    setTextPopupFromHost(false)
     // leaderboard fold fires via the pop-up-close watcher (textPopupWasOpenRef) on close
   }
 
@@ -1588,6 +1777,8 @@ function RoomDetailPage() {
   }
 
   const isEnded = !!room.endedAt
+  // Co-hosts: the driver's transcript while another host is capturing
+  const shownTranscript = othersDriving && !isRecording ? (hostSync.mirror?.text || '') : transcript
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', background: 'var(--bg-primary)', width: '100vw', maxWidth: '100vw', overflowX: 'hidden' }}>
@@ -1610,6 +1801,24 @@ function RoomDetailPage() {
             <div style={{ ...headerChip, padding: '6px 12px' }} aria-label={`${totalParticipants} joined`}>
               <Ico as={Users} /> <span style={{ fontSize: 18, fontWeight: 800 }}>{totalParticipants}</span> <span style={{ fontSize: 13, opacity: 0.85 }}>joined</span>
             </div>
+            {isOwner && (
+              <button type="button" data-tour="cohosts" onClick={() => setShowCohosts(true)}
+                aria-label={`Co-hosts: ${cohostCounts.coHosts}${cohostCounts.requests ? `, ${cohostCounts.requests} asking to join` : ''}. Open to invite or manage`}
+                title={isEnded ? 'Co-hosts of this room' : 'Invite or manage co-hosts'}
+                style={{ ...headerChip, padding: '6px 12px', fontSize: 13, fontWeight: 700, cursor: 'pointer', position: 'relative' }}>
+                <Ico as={UserPlus} /> Co-hosts · {cohostCounts.coHosts}
+                {cohostCounts.requests > 0 && (
+                  <span aria-hidden="true" style={{ marginLeft: 6, minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9, background: '#ef4444', color: 'white', fontSize: 11, lineHeight: '18px', textAlign: 'center' }}>
+                    {cohostCounts.requests}
+                  </span>
+                )}
+              </button>
+            )}
+            {!isOwner && (
+              <div style={{ ...headerChip, padding: '6px 12px', fontSize: 13, fontWeight: 700 }} title={`You co-host this room${room.teacher?.name ? ` with ${room.teacher.name}` : ''}. Only the owner can end it.`}>
+                Co-host{room.teacher?.name ? <span style={{ fontWeight: 500, opacity: 0.85 }}>&nbsp;· owner {room.teacher.name}</span> : null}
+              </div>
+            )}
           </div>
         } />
 
@@ -1686,7 +1895,15 @@ function RoomDetailPage() {
               </div>
             )}
 
-            {(isRecording || micPaused || activeQuestion) && <span aria-hidden="true" style={consoleDivider} />}
+            {/* Co-hosts: another host is capturing; show their segment timer */}
+            {!isRecording && !micPaused && othersDriving && hostSync.mirror?.timeLeft != null && (
+              <div role="timer" aria-label={`${hostSync.holder?.name || 'Another host'} capturing, segment ${hostSync.mirror.segment ?? ''}, ${formatTime(Math.max(0, Math.round(hostSync.mirror.timeLeft)))} left`} style={consoleChip('red')}>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: hostSync.mirror.paused ? 'var(--text-secondary)' : '#ef4444' }} />
+                <span className="seg-full">Segment</span><span className="seg-short">Seg</span> {hostSync.mirror.segment ?? ''} · <b style={{ fontSize: 16 }}>{formatTime(Math.max(0, Math.round(hostSync.mirror.timeLeft)))}</b>{hostSync.mirror.paused && <span> · paused</span>}
+              </div>
+            )}
+
+            {(isRecording || micPaused || activeQuestion || (othersDriving && hostSync.mirror?.timeLeft != null)) && <span aria-hidden="true" style={consoleDivider} />}
 
             {/* Chimes on/off for the whole class (teacher and every student) */}
             <span style={{ flexShrink: 0, display: 'inline-flex' }}>
@@ -1696,6 +1913,8 @@ function RoomDetailPage() {
                 labels={{ on: 'Class chime on — click to turn chimes off for everyone', off: 'Class chime off — click to turn chimes on for everyone' }}
               />
             </span>
+
+            <CohostDialog open={showCohosts && isOwner} roomId={room._id} ended={isEnded} onClose={closeCohosts} onChange={setCohostCounts} />
 
             {/* Settings Dropdown */}
             <div style={{ position: 'relative', flexShrink: 0 }} ref={settingsRef}>
@@ -1730,12 +1949,14 @@ function RoomDetailPage() {
 
             {/* End Room Button */}
             {!isEnded && (
-              <button data-tour="end-room" onClick={() => setShowEndConfirm(true)} title="End Room" aria-label="End Room" style={consoleBtn({ bg: '#ef4444', weight: 600 })}>
+              <button data-tour="end-room" onClick={() => { if (isOwner) setShowEndConfirm(true) }} disabled={!isOwner} aria-disabled={!isOwner}
+                title={isOwner ? 'End Room' : 'Only the room owner can end the room'} aria-label={isOwner ? 'End Room' : 'End Room (only the room owner can end the room)'}
+                style={{ ...consoleBtn({ bg: '#ef4444', weight: 600 }), ...(isOwner ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }}>
                 <span className="end-ico"><Ico as={Power} /></span><span className="lbl-end">End Room</span>
               </button>
             )}
             <EndRoomDialog
-              open={showEndConfirm && !isEnded}
+              open={showEndConfirm && !isEnded && isOwner}
               participants={totalParticipants}
               ending={isEndingRoom}
               onCancel={closeEndConfirm}
@@ -2160,11 +2381,21 @@ function RoomDetailPage() {
                 </p>
               )}
 
+              {othersDriving && !isEnded && (
+                <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '8px 12px', marginBottom: 10, borderRadius: 8, background: 'var(--nav-hover)', border: '1px solid var(--border-color)', fontSize: 13, color: 'var(--text-primary)' }}>
+                  <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
+                  <span><b>Capturing: {hostSync.holder?.name || 'another host'}</b>. You see their live transcript.</span>
+                  <button type="button" onClick={() => (isMeetingMode ? beginMeetingSession() : isVideoMode ? beginVideoSession() : toggleRecording())}
+                    style={{ marginLeft: 'auto', padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-primary)', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+                    Take over
+                  </button>
+                </div>
+              )}
               <div ref={transcriptRef} style={{
                 flex: 1,
                 fontSize: '15px',
                 lineHeight: '1.8',
-                color: transcript ? 'var(--text-primary)' : 'var(--text-secondary)',
+                color: shownTranscript ? 'var(--text-primary)' : 'var(--text-secondary)',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
                 // A long transcript scrolls INSIDE this box. Desktop: the box takes what is left of the
@@ -2174,7 +2405,7 @@ function RoomDetailPage() {
                 contain: isMobile ? undefined : 'size',
                 overflowY: 'auto'
               }}>
-                {transcript ? transcript : (
+                {shownTranscript ? shownTranscript : (
                   <span style={{ fontStyle: 'italic' }}>
                     Click the microphone to start real-time transcription.
                   </span>
@@ -2368,10 +2599,13 @@ function RoomDetailPage() {
       {showQuestionPopup && pendingQuestions.length > 0 && (
         <QuestionApprovalPopup
           questions={pendingQuestions}
+          batchId={reviewBatchId}
+          remoteStatus={reviewBatchId ? remoteDecisions[reviewBatchId] : null}
           onApprove={handleApproveQuestion}
           onReject={handleRejectQuestion}
-          onSkip={(items) => logReviews('skipped', items, 'segment')}
+          onSkip={popupFromHost ? undefined : (items) => logReviews('skipped', items, 'segment')} // the generating host logs skips
           onComplete={() => {
+            if (popupFromHost) { closeHostReview(); return } // capture belongs to the host who generated it
             // All questions reviewed - close popup and resume for next segment
             setShowQuestionPopup(false)
             setIsPopupOpen(false)
@@ -2397,6 +2631,7 @@ function RoomDetailPage() {
             // Timer will auto-start via the useEffect since isPendingReview is now false
           }}
           onClose={() => {
+            if (popupFromHost) { closeHostReview(); return }
             // Teacher manually closed popup - same as complete for next segment
             setShowQuestionPopup(false)
             setIsPopupOpen(false)
@@ -2485,9 +2720,11 @@ function RoomDetailPage() {
       {showTextQuestionPopup && pendingTextQuestions.length > 0 && (
         <TextQuestionApprovalPopup
           questions={pendingTextQuestions}
+          batchId={textBatchId}
+          remoteStatus={textBatchId ? remoteDecisions[textBatchId] : null}
           onApprove={handleTextQuestionApprove}
           onReject={handleTextQuestionReject}
-          onSkip={(items) => logReviews('skipped', items, 'paste')}
+          onSkip={textPopupFromHost ? undefined : (items) => logReviews('skipped', items, 'paste')}
           onClose={handleTextQuestionClose}
           onNext={handleTextQuestionClose}
           isLast={true}

@@ -18,7 +18,10 @@ function TextQuestionApprovalPopup({
   isLast,
   // Question Bank mode only: Ring class in the header (omitted in Review mode, which chimes on its own)
   onRing = null,
-  classChimeOn = true
+  classChimeOn = true,
+  // Co-hosts: one shared review batch (the generating host's id) and each other's decisions
+  batchId: sharedBatchId = null,
+  remoteStatus = null
 }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
@@ -30,11 +33,12 @@ function TextQuestionApprovalPopup({
     setPendingQuestions(questions || [])
     setCurrentIndex(0)
     setStatus({})
+    setRemoteBy({})
   }, [questions])
 
   // Review log: `questions` keeps each question exactly as generated (edits only touch
   // pendingQuestions), so every decision can be reported with its original.
-  const batchId = useMemo(() => newReviewBatchId(), [questions])
+  const batchId = useMemo(() => sharedBatchId || newReviewBatchId(), [questions, sharedBatchId])
   const skipsReportedRef = useRef(null)
   const reviewMeta = (i) => ({ generated: (questions || [])[i], batchId, position: i })
   // Questions still undecided when the pop-up closes are reported once as skipped. A caller that has
@@ -93,6 +97,29 @@ function TextQuestionApprovalPopup({
     if (next === -1) setTimeout(finish, 300)
     else if (currentIndex === index) setTimeout(() => setCurrentIndex(next), 300)
   })
+
+  // Co-hosts: another host launched or rejected a question of this shared batch (remoteStatus:
+  // index -> { status: 'launched' | 'rejected', by }). Shown with their name; a launch runs the live timer here too.
+  const [remoteBy, setRemoteBy] = useState({})
+  useEffect(() => {
+    if (!remoteStatus) return
+    const fresh = Object.entries(remoteStatus).filter(([i]) => !status[i])
+    if (!fresh.length) return
+    const st = { ...status }
+    const by = { ...remoteBy }
+    for (const [i, d] of fresh) {
+      st[i] = d.status
+      by[i] = d.by
+      if (d.status === 'launched') timer.start(Number(i), pendingQuestions[i]?.timeToAnswer || defaultTimeToAnswer)
+    }
+    setStatus(st)
+    setRemoteBy(by)
+    if (st[currentIndex]) {
+      const next = nextUnhandled(currentIndex, st)
+      if (next !== -1) setCurrentIndex(next)
+      else if (!timer.isActive && !fresh.some(([, d]) => d.status === 'launched')) finish(st)
+    }
+  }, [remoteStatus]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleReject = () => {
     if (status[currentIndex]) return
@@ -206,8 +233,8 @@ function TextQuestionApprovalPopup({
               </h2>
               <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
                 From pasted text • Review before sending to students
-                {currentStatus === 'launched' && <span style={{ color: '#10b981', fontWeight: '600' }}> · Launched</span>}
-                {currentStatus === 'rejected' && <span style={{ color: '#ef4444', fontWeight: '600' }}> · Rejected</span>}
+                {currentStatus === 'launched' && <span style={{ color: '#10b981', fontWeight: '600' }}> · Launched{remoteBy[currentIndex] ? ` by ${remoteBy[currentIndex]}` : ''}</span>}
+                {currentStatus === 'rejected' && <span style={{ color: '#ef4444', fontWeight: '600' }}> · Rejected{remoteBy[currentIndex] ? ` by ${remoteBy[currentIndex]}` : ''}</span>}
               </p>
             </div>
           </div>

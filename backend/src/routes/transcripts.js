@@ -4,6 +4,7 @@ import Room from '../models/Room.js'
 import RoomMember from '../models/RoomMember.js'
 import { authenticate } from '../middleware/auth.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
+import { roomRole, checkRoomHost } from '../utils/roomOwnership.js'
 
 const router = express.Router()
 
@@ -19,14 +20,12 @@ router.post('/', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Invalid roomId' })
     }
 
-    // Authorization: only the room's OWNING teacher may write a transcript for it. Without this,
-    // any authenticated user could POST a transcript against any roomId they knew.
+    // Authorization: only the room's hosts (owner or co-host) may write a transcript for it. Without
+    // this, any authenticated user could POST a transcript against any roomId they knew.
     const room = await Room.findById(roomId)
-    if (!room) {
-      return res.status(404).json({ error: 'Room not found' })
-    }
-    if (room.teacher.toString() !== req.user._id.toString()) {
-      return res.status(403).json({ error: 'Not authorized to add transcripts to this room' })
+    const access = checkRoomHost(room, req.user._id, { write: true })
+    if (!access.ok) {
+      return res.status(access.status).json({ error: access.status === 403 && access.error !== 'This room has ended' ? 'Not authorized to add transcripts to this room' : access.error })
     }
 
     const transcript = new Transcript({
@@ -63,8 +62,8 @@ router.get('/room/:roomId', authenticate, async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    // Check access: teacher owns room OR student is a member
-    const isTeacher = room.teacher.toString() === currentUser._id.toString()
+    // Check access: teacher hosts the room (owner or co-host) OR student is a member
+    const isTeacher = !!roomRole(room, currentUser._id)
     const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
 
     if (!isTeacher && !isStudentMember) {
@@ -97,8 +96,8 @@ router.get('/:roomId/:segmentIndex', authenticate, async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    // Check access: teacher owns room OR student is a member
-    const isTeacher = room.teacher.toString() === currentUser._id.toString()
+    // Check access: teacher hosts the room (owner or co-host) OR student is a member
+    const isTeacher = !!roomRole(room, currentUser._id)
     const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
 
     if (!isTeacher && !isStudentMember) {

@@ -41,9 +41,11 @@ describe('Dashboard stat cards', () => {
   it('makes a single summary request, with no per-room calls', async () => {
     renderPage()
     await waitFor(() => expect(screen.getByText('960')).toBeInTheDocument())
-    expect(global.fetch).toHaveBeenCalledTimes(1)
-    expect(global.fetch.mock.calls[0][0]).toBe('/spandan/api/rooms/stats/summary')
-    expect(global.fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer tok')
+    // The header's notification bell loads its own list; every other request is the one summary call
+    const calls = global.fetch.mock.calls.filter((c) => !String(c[0]).includes('/api/notifications'))
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0]).toBe('/spandan/api/rooms/stats/summary')
+    expect(calls[0][1].headers.Authorization).toBe('Bearer tok')
   })
 
   it('shows the four totals from the summary', async () => {

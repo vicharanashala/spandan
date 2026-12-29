@@ -61,15 +61,15 @@ function ManageRoomPage() {
                   tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : 'var(--accent)')}
                   title={room.name}
                   code={room.code}
-                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Active</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}{room.settings?.mode === 'meeting' && <Pill tone="#0ea5e9">Meeting</Pill>}</span>}
+                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Active</Pill>{room.role === 'cohost' && <Pill tone="#8b5cf6">Co-host</Pill>}{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}{room.settings?.mode === 'meeting' && <Pill tone="#0ea5e9">Meeting</Pill>}</span>}
                   meta={[`${room.questionCount || 0} question${room.questionCount === 1 ? '' : 's'}`]}
                   actionLabel="Manage →"
                   tourAction={i === 0 ? 'manage-button' : undefined}
                   onOpen={() => navigate(`/teacher/room/${room._id}`)}
                   onAction={() => navigate(`/teacher/room/${room._id}`)}
-                  extraActions={
+                  extraActions={room.role === 'cohost' ? null : (
                     <button type="button" aria-label={`Delete room ${room.name}`} title="Delete room" onClick={(e) => { e.stopPropagation(); handleDeleteRoom(room._id) }} style={iconButton('#ef4444')}><Ico as={Trash2} /></button>
-                  }
+                  )}
                 />
               ))}
             </div>

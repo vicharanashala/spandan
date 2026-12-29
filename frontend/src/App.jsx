@@ -15,6 +15,7 @@ import CreateRoomPage from './pages/CreateRoomPage'
 import ManageRoomPage from './pages/ManageRoomPage'
 import JoinRoomPage from './pages/JoinRoomPage'
 import RoomHistoryPage from './pages/RoomHistoryPage'
+import CohostJoinPage from './pages/CohostJoinPage'
 import RoomResultsPage from './pages/RoomResultsPage'
 import ProfilePage from './pages/ProfilePage'
 import HelpModal from './components/HelpModal'
@@ -109,6 +110,12 @@ function App() {
         <Route path="/teacher/room-history" element={
           <ProtectedRoute allowedRoles={['teacher']}>
             <RoomHistoryPage />
+          </ProtectedRoute>
+        } />
+        {/* Join as co-host: a typed code, a co-host link or a personal invite (key after '#', never in the path) */}
+        <Route path="/teacher/cohost" element={
+          <ProtectedRoute allowedRoles={['teacher']}>
+            <CohostJoinPage />
           </ProtectedRoute>
         } />
         <Route path="/teacher/room/:roomId" element={
