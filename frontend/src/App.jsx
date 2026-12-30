@@ -27,11 +27,13 @@ import ResearchNoticeGate from './components/ResearchNoticeGate'
 import ResearchOptOutDialog from './components/ResearchOptOutDialog'
 import AppDialog from './components/AppDialog'
 import { isTokenExpired } from './lib/jwt.js'
+import { useOfflineSync } from './hooks/useOfflineSync.js'
 
 function App() {
   const { isDark } = useThemeStore()
   const { token, isAuthenticated } = useAuthStore()
   const { connect, disconnect } = useSocketStore()
+  const { isOnline, pendingCount, isSyncing, syncNotice, flushQueue } = useOfflineSync()
 
   // On load, if the persisted token is already expired (e.g. the app was opened from a bookmark with a
   // cached session), drop it immediately so the user lands on the login screen with a clear message
@@ -70,6 +72,8 @@ function App() {
     }
   }, [isDark])
 
+  const showSyncPill = !isOnline || pendingCount > 0 || isSyncing || syncNotice
+
   return (
     <BrowserRouter basename="/spandan">
       {/* Mounted once for every page: the ⓘ help popup and the guided tour overlay (auto-starts per page). */}
@@ -82,6 +86,66 @@ function App() {
       {/* Research opt-out dialog, opened from the sidebar button above the profile card. */}
       <ResearchOptOutDialog />
       <AppDialog />
+      {showSyncPill && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            bottom: '16px',
+            right: '16px',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '10px 14px',
+            borderRadius: '10px',
+            fontSize: '13px',
+            fontWeight: 600,
+            color: '#fff',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.22)',
+            background: !isOnline
+              ? '#b45309'
+              : isSyncing
+                ? '#2563eb'
+                : pendingCount > 0
+                  ? '#d97706'
+                  : syncNotice?.kind === 'dropped'
+                    ? '#dc2626'
+                    : '#059669'
+          }}
+        >
+          <span>
+            {!isOnline
+              ? pendingCount > 0
+                ? `Offline — ${pendingCount} ${pendingCount === 1 ? 'answer' : 'answers'} saved locally`
+                : 'You are offline — answers will save locally'
+              : isSyncing
+                ? `Syncing ${pendingCount} saved ${pendingCount === 1 ? 'answer' : 'answers'}…`
+                : pendingCount > 0
+                  ? `${pendingCount} ${pendingCount === 1 ? 'answer' : 'answers'} waiting to sync`
+                  : syncNotice?.message}
+          </span>
+          {isOnline && pendingCount > 0 && !isSyncing && (
+            <button
+              type="button"
+              onClick={flushQueue}
+              style={{
+                padding: '4px 8px',
+                borderRadius: '6px',
+                border: '1px solid rgba(255,255,255,0.45)',
+                background: 'rgba(255,255,255,0.18)',
+                color: '#fff',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       <Routes>
         <Route path="/" element={<AuthPage />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
