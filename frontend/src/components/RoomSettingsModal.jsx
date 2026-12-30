@@ -20,6 +20,20 @@ export const SESSION_MODES = [
   { id: 'bank', label: 'Question Bank', hint: 'Capture keeps running. Each segment\'s questions are saved to the Question Bank; launch them when you choose.' }
 ]
 // Sum of the question type percentages; Save is allowed only when it is exactly 100.
+// Scoring split (Advanced settings → Scoring): correctness 50-100 %, speed = the rest (0-50 %); any whole
+// number, the arrows step by 5. Rooms saved before the setting existed have none and score 80 / 20 (backend
+// services/scoring.js uses the same default and range).
+export const SCORE_DEFAULT_CORRECTNESS = 80
+// The two linked scoring fields. A typed value is accepted only as a whole number in the field's range.
+const SCORE_FIELDS = [
+  { id: 'scoring-correctness', label: 'Correctness', min: 50, max: 100, fromCorrectness: (c) => c, toCorrectness: (v) => v },
+  { id: 'scoring-speed', label: 'Speed', min: 0, max: 50, fromCorrectness: (c) => 100 - c, toCorrectness: (v) => 100 - v }
+]
+const scoreTextValid = (f, text) => /^\d+$/.test(text) && Number(text) >= f.min && Number(text) <= f.max
+export const scoringCorrectness = (v) => {
+  const n = Number(v)
+  return (v !== null && v !== '' && Number.isInteger(n) && n >= 50 && n <= 100) ? n : SCORE_DEFAULT_CORRECTNESS
+}
 export const typeMixTotal = (mix) => ['MCQ', 'TF', 'MSQ'].reduce((sum, t) => sum + (Number((mix || DEFAULT_TYPE_MIX)[t]) || 0), 0)
 
 // sessionModeLocked: capture is running, so the Session Mode cannot change until it stops.
@@ -29,12 +43,18 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
   const [loadingProviders, setLoadingProviders] = useState(false)
   // Advanced settings drop-down: closed by default, open when one of its settings is in use
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  useEffect(() => { if (isOpen) setAdvancedOpen(!!settings?.anonymousLeaderboard) }, [isOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Scoring field being typed in ({ id, text }): shown as typed; once it is a whole number in range the other
+  // field follows at once. An invalid value (out of range, decimal) stays on screen with a message and blocks
+  // Save until it is fixed; a field left empty goes back to the last good value.
+  const [scoreDraft, setScoreDraft] = useState(null)
+  useEffect(() => { if (isOpen) setAdvancedOpen(!!settings?.anonymousLeaderboard || scoringCorrectness(settings?.scoringCorrectnessPercent) !== SCORE_DEFAULT_CORRECTNESS) }, [isOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (isOpen) {
-      // Clamp on open so a room saved under the old list (e.g. 20 or 30 min) shows an in-range value.
-      setLocalSettings({ ...settings, segmentTime: clampSegmentTime(settings?.segmentTime) })
+      // Clamp on open so a room saved under the old list (e.g. 20 or 30 min) shows an in-range value;
+      // a room with no scoring split yet shows (and saves) the default 80 / 20.
+      setLocalSettings({ ...settings, segmentTime: clampSegmentTime(settings?.segmentTime), scoringCorrectnessPercent: scoringCorrectness(settings?.scoringCorrectnessPercent) })
+      setScoreDraft(null)
       loadProviders()
     }
   }, [isOpen, settings])
@@ -54,9 +74,15 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
 
   const mixTotal = typeMixTotal(localSettings?.questionTypeMix)
   const mixValid = mixTotal === 100
+  const correctnessPct = scoringCorrectness(localSettings?.scoringCorrectnessPercent)
+  const maxPts = localSettings?.points || 100
+  const scoreField = scoreDraft && SCORE_FIELDS.find(f => f.id === scoreDraft.id)
+  const scoreInvalid = !!scoreField && scoreDraft.text !== '' && !scoreTextValid(scoreField, scoreDraft.text)
+  const canSave = mixValid && !scoreInvalid
+  const showAdvanced = advancedOpen || scoreInvalid // never hide an invalid scoring value that blocks Save
 
   const handleSave = () => {
-    if (!mixValid) return
+    if (!canSave) return
     onSave(localSettings)
     onClose()
   }
@@ -509,13 +535,13 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
           </div>
         </div>
 
-        {/* Advanced settings: a drop-down of less common options, one group per topic (Leaderboard now;
+        {/* Advanced settings: a drop-down of less common options, one group per topic (Leaderboard, Scoring;
             later groups go in here as their own sub-headed blocks) */}
         <div style={{ margin: '8px 0 16px', borderTop: '1px solid var(--border-color)' }}>
           <button
             type="button"
             onClick={() => setAdvancedOpen(o => !o)}
-            aria-expanded={advancedOpen}
+            aria-expanded={showAdvanced}
             aria-controls="advanced-settings"
             style={{
               width: '100%', display: 'flex', alignItems: 'center', gap: '8px', padding: '14px 0 4px',
@@ -528,11 +554,11 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
                 Optional settings most rooms can leave as they are.
               </span>
             </span>
-            <ChevronDown size={18} aria-hidden="true" style={{ flexShrink: 0, transition: 'transform 0.15s', transform: advancedOpen ? 'rotate(180deg)' : 'none' }} />
+            <ChevronDown size={18} aria-hidden="true" style={{ flexShrink: 0, transition: 'transform 0.15s', transform: showAdvanced ? 'rotate(180deg)' : 'none' }} />
           </button>
         </div>
 
-        {advancedOpen && (
+        {showAdvanced && (
         <div id="advanced-settings">
         <h4 style={{ margin: '0 0 12px', fontSize: '12px', fontWeight: '700', letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
           Leaderboard
@@ -706,6 +732,71 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
             </div>
           )}
         </div>
+
+        <h4 style={{ margin: '0 0 12px', fontSize: '12px', fontWeight: '700', letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
+          Scoring
+        </h4>
+
+        {/* Scoring split: correctness 50-100 %, speed 0-50 %, always adding up to 100 % (type any whole number;
+            the arrows step by 5). Only correctness is stored (scoringCorrectnessPercent); speed is the rest. */}
+        <div style={{ marginBottom: '24px' }}>
+          {/* The two fields wrap onto separate lines when the dialog is narrow (phones). */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+            {SCORE_FIELDS.map(f => (
+              <div key={f.id} style={{ flex: '1 1 170px' }}>
+                <label htmlFor={f.id} style={{ display: 'block', marginBottom: '8px', fontSize: '13px', fontWeight: '500', color: 'var(--text-primary)' }}>
+                  {f.label}
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <input
+                    id={f.id}
+                    type="number"
+                    onWheel={(e) => e.currentTarget.blur()}
+                    min={f.min}
+                    max={f.max}
+                    step="5"
+                    value={scoreDraft?.id === f.id ? scoreDraft.text : f.fromCorrectness(correctnessPct)}
+                    aria-invalid={scoreInvalid && scoreDraft.id === f.id}
+                    aria-describedby={scoreInvalid && scoreDraft.id === f.id ? 'scoring-error' : undefined}
+                    onChange={(e) => {
+                      const text = e.target.value
+                      setScoreDraft({ id: f.id, text })
+                      if (scoreTextValid(f, text)) {
+                        setLocalSettings(prev => ({ ...prev, scoringCorrectnessPercent: f.toCorrectness(Number(text)) }))
+                      }
+                    }}
+                    onBlur={() => {
+                      // Valid or empty: show the saved value again. Invalid: keep it (with the message) to fix.
+                      if (scoreDraft?.id === f.id && (scoreDraft.text === '' || scoreTextValid(f, scoreDraft.text))) setScoreDraft(null)
+                    }}
+                    style={{
+                      width: '100px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: scoreInvalid && scoreDraft.id === f.id ? '2px solid var(--danger, #dc2626)' : '1px solid var(--border-color)',
+                      background: 'var(--bg-primary)',
+                      color: 'var(--text-primary)',
+                      fontSize: '18px',
+                      fontWeight: '600',
+                      textAlign: 'center'
+                    }}
+                  />
+                  <span style={{ fontSize: '16px', color: 'var(--text-secondary)' }}>% ({f.min}-{f.max})</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          {scoreInvalid && (
+            <p id="scoring-error" role="alert" style={{ margin: '8px 0 0', fontSize: '12px', fontWeight: 600, color: 'var(--danger, #dc2626)' }}>
+              {scoreField.label} must be a whole number from {scoreField.min} to {scoreField.max}.
+            </p>
+          )}
+          <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {correctnessPct === 100
+              ? `A correct answer earns the full ${maxPts} points, however fast. A wrong answer earns 0.`
+              : `A correct answer earns ${Math.round(maxPts * correctnessPct / 100)} to ${maxPts} points: ${correctnessPct}% for being right, up to ${100 - correctnessPct}% more for answering fast. A wrong answer earns 0.`}
+          </p>
+        </div>
         </div>
         )}
 
@@ -715,8 +806,8 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
         <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
         <button
           onClick={handleSave}
-          disabled={!mixValid}
-          title={mixValid ? undefined : 'Question type distribution must add up to 100%'}
+          disabled={!canSave}
+          title={!mixValid ? 'Question type distribution must add up to 100%' : scoreInvalid ? `${scoreField.label} must be a whole number from ${scoreField.min} to ${scoreField.max}` : undefined}
           style={{
             width: '100%',
             padding: '12px',
@@ -726,8 +817,8 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
             color: 'white',
             fontSize: '14px',
             fontWeight: '600',
-            cursor: mixValid ? 'pointer' : 'not-allowed',
-            opacity: mixValid ? 1 : 0.5
+            cursor: canSave ? 'pointer' : 'not-allowed',
+            opacity: canSave ? 1 : 0.5
           }}
         >
           Save Settings

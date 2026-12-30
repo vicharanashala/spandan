@@ -108,7 +108,7 @@ export const TOURS = {
       { target: 'status-row', title: 'You are connected',
         body: 'The green dot means you are live in the room. The bell button mutes the question-time chime on this device. Leave exits the room (not possible once you have answered).' },
       { target: 'question-area', title: 'Questions appear here',
-        body: 'When the teacher launches a poll it takes over this screen with a countdown. Pick your answer before the timer ends — points reward speed as well as correctness.' },
+        body: 'When the teacher launches a poll it takes over this screen with a countdown. Pick your answer before the timer ends — a correct answer earns most of the points, and answering fast adds a bonus.' },
       { target: 'past-questions', title: 'What you have answered', body: 'Your earlier questions, your answer and whether it was correct.' },
       { target: 'leaderboard', title: 'The leaderboard', body: 'Updates after each segment\'s questions close. Your teacher may hide names (Anonymous #rank).' },
     ],

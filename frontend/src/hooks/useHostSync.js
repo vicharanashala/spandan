@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { TAB_ID } from '../lib/tabId.js'
 
 // Co-hosts: the live coordination between the hosts (owner + co-hosts) of one room. Server side:
 // backend/src/services/hostSync.js. One host captures audio at a time (the "driver"); the others see the
@@ -41,7 +42,13 @@ export default function useHostSync({ socket, isConnected, roomCode, userId, liv
     const onDrafts = (d) => { if (mine(d)) cb.current?.onDrafts?.(d) }
     const onLaunched = (d) => { if (mine(d)) cb.current?.onLaunched?.(d) }
     const onDecision = (d) => { if (mine(d)) cb.current?.onDecision?.(d) }
-    const onSettings = (d) => { if (mine(d) && d?.settings && String(d.by) !== me) cb.current?.onSettings?.(d.settings, d.by) } // this room only
+    // Every host console takes a settings save except the tab that made it (byTab); without byTab (older
+    // server) fall back to skipping the saver's whole account.
+    const onSettings = (d) => {
+      if (!mine(d) || !d?.settings) return // this room only
+      if (d.byTab ? d.byTab === TAB_ID : String(d.by) === me) return
+      cb.current?.onSettings?.(d.settings, d.by)
+    }
     const onRemoved = (d) => { if (mine(d)) cb.current?.onRemoved?.() }
     const onHandoff = (d) => { if (mine(d) && holdingRef.current) cb.current?.onHandoff?.(d) }
     socket.on('capture:state', onState)

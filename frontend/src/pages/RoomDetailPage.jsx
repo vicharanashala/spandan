@@ -10,6 +10,7 @@ import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
+import { TAB_ID, changedSettings } from '../lib/tabId.js'
 import { submitBankBatch, getQuestionBank, rejectBankQuestion, retryBankBatch } from '../services/questionBankService'
 import QuestionBankPopup from '../components/QuestionBankPopup'
 import { settingsSummary, settingsDetails } from '../lib/settingsSummary'
@@ -1149,8 +1150,8 @@ function RoomDetailPage() {
     setLinkSaving(true)
     setLinkError('')
     try {
-      // Merge with current settings so we never drop other keys; PUT /rooms/:id persists it.
-      await updateRoom(room._id, { settings: { ...roomSettings, mode: 'video', videoUrl: url } })
+      // Send only the changed keys; the server saves settings key by key, so the others are kept.
+      await updateRoom(room._id, { settings: { mode: 'video', videoUrl: url } })
       // Update local settings so videoId recomputes and the player reloads with the new video.
       setRoomSettings(prev => ({ ...prev, mode: 'video', videoUrl: url }))
       setEditingLink(false)
@@ -1216,7 +1217,7 @@ function RoomDetailPage() {
     setRoomSettings(newSettings)
     if (next) setSoundEnabled(true) // the teacher hears it again on this device too
     try {
-      await updateRoom(room._id, { settings: newSettings })
+      await updateRoom(room._id, { settings: { classChime: next } }) // only this key: other settings stay as saved
     } catch (err) {
       console.error('Failed to save the class chime setting:', err)
       setRoomSettings(prev => ({ ...prev, classChime: !next }))
@@ -1976,16 +1977,20 @@ function RoomDetailPage() {
                 settings={roomSettings}
                 sessionModeLocked={isRecording || isPendingReview}
                 onSave={async (newSettings) => {
+                  // Persist only what this dialog changed (the server saves settings key by key), so a copy of
+                  // the settings that is out of date in this tab can't overwrite another host's newer values.
+                  const changed = changedSettings(roomSettings, newSettings)
                   setRoomSettings(newSettings)
-                  // Persist settings to backend
+                  if (!Object.keys(changed).length) { setShowSettings(false); return }
                   try {
                     await fetch(`${API_URL}/rooms/${room._id}`, {
                       method: 'PUT',
                       headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${token}`
+                        'Authorization': `Bearer ${token}`,
+                        'X-Spandan-Tab': TAB_ID
                       },
-                      body: JSON.stringify({ settings: newSettings })
+                      body: JSON.stringify({ settings: changed })
                     })
                   } catch (err) {
                     console.error('Failed to save room settings:', err)

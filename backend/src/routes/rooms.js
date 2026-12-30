@@ -5,6 +5,7 @@ import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
 import { rebuildSnapshot } from '../services/resultsSnapshot.js'
 import { prewarmInsights, invalidateInsights } from '../services/insightsCache.js'
+import { setRoomScoring } from '../services/roomLiveCache.js'
 import { roomRole, checkRoomOwnership, checkRoomHost } from '../utils/roomOwnership.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
 import { getInvite, createInvite, revokeInvite, removeCohost, inviteByEmail, approveRequest, declineRequest, CohostError } from '../services/cohostService.js'
@@ -171,11 +172,18 @@ router.put('/:id', authenticate, authorize('teacher'), requireApprovedTeacher, v
     // lock / unlock at once (late joiners get it on room:join).
     if (updates.settings && updatedRoom?.settings) {
       req.app.get('io')?.to(room.code).emit('room:chime', { enabled: updatedRoom.settings.classChime !== false })
-      // Co-hosts: every host's console takes the saved settings at once (the saver ignores its own echo).
-      req.app.get('io')?.to('hosts:' + room.code).emit('room:settings', { roomCode: room.code, settings: updatedRoom.settings, by: String(req.user._id) })
+      // Hosts: every host console — co-hosts and the saver's own other tabs/devices — takes the saved
+      // settings at once; only the saving tab (X-Spandan-Tab) ignores its own echo.
+      const byTab = /^[A-Za-z0-9-]{1,64}$/.test(req.get('X-Spandan-Tab') || '') ? req.get('X-Spandan-Tab') : null
+      req.app.get('io')?.to('hosts:' + room.code).emit('room:settings', { roomCode: room.code, settings: updatedRoom.settings, by: String(req.user._id), byTab })
       // Leaderboard privacy settings shape the results insights ("Your rank"): drop any cached copy
       if (['anonymousLeaderboard', 'anonymityPercent', 'revealBottomToStudents', 'showOwnPositionToStudents'].some((k) => k in updates.settings)) {
         invalidateInsights(room._id).catch(() => {})
+      }
+      // A new scoring split must reach the next answer: write it into the shared split cache (its own key,
+      // so a launch racing this save can't put the old value back). Awaited so the next answer sees it.
+      if ((room.settings?.scoringCorrectnessPercent ?? null) !== (updatedRoom.settings.scoringCorrectnessPercent ?? null)) {
+        await setRoomScoring(room._id, updatedRoom.settings.scoringCorrectnessPercent).catch(() => {})
       }
     }
     

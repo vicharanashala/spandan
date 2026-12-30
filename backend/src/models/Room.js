@@ -93,7 +93,11 @@ const roomSchema = new mongoose.Schema({
     // Only meaningful while anonymousLeaderboard is ON. When ON, each student also sees their OWN row
     // (real name, rank and points, highlighted), even below the top N; everyone else stays masked and
     // nobody sees another student's name. OFF (default) = a student cannot locate themselves.
-    showOwnPositionToStudents: { type: Boolean, default: false }
+    showOwnPositionToStudents: { type: Boolean, default: false },
+    // Scoring split (Advanced settings → Scoring): share of a question's max points for a CORRECT answer;
+    // the rest (100 - this) is the speed share, scaled by time remaining. Whole number 50-100; wrong = 0.
+    // Rooms saved before this existed have no value and score with the default (services/scoring.js).
+    scoringCorrectnessPercent: { type: Number, default: 80, min: 50, max: 100 }
   }
 }, {
   timestamps: true

@@ -625,7 +625,7 @@ async function setLiveQuestion(roomId, questionId) {
     // The grace covers in-flight/late submits; once it passes, POST /responses refuses that poll, so
     // a bot can no longer back-fill answers to polls that have already moved on. (The last poll of a
     // session is never superseded, so it stays open until the room ends — see the POST guard.)
-    const room = await Room.findById(roomId).select('currentQuestion')
+    const room = await Room.findById(roomId).select('currentQuestion settings.scoringCorrectnessPercent')
     const outgoing = room?.currentQuestion
     if (outgoing && String(outgoing) !== String(questionId)) {
       await Question.updateOne({ _id: outgoing }, { $set: { closeAt: new Date(Date.now() + GRACE) } })
@@ -636,7 +636,7 @@ async function setLiveQuestion(roomId, questionId) {
     // Refresh the shared room-live cache so POST /responses can check the live poll without a Mongo
     // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
     const { setRoomLive } = await import('./services/roomLiveCache.js')
-    await setRoomLive(roomId, questionId)
+    await setRoomLive(roomId, questionId, room?.settings?.scoringCorrectnessPercent)
   } catch { /* non-fatal */ }
 }
 

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { API_URL } from '../config.js'
+import { TAB_ID } from '../lib/tabId.js'
 
 export const useRoomStore = create((set, get) => ({
   rooms: [],
@@ -196,7 +197,8 @@ export const useRoomStore = create((set, get) => ({
         method: 'PUT',
         headers: { 
           'Authorization': `Bearer ${authToken}`,
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          'X-Spandan-Tab': TAB_ID
         },
         body: JSON.stringify(updates)
       })

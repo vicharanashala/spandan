@@ -141,6 +141,18 @@ describe('useHostSync', () => {
     expect(cb.onRemoved).toHaveBeenCalled()
   })
 
+  it('settings echo: only the saving TAB skips it; the same teacher\'s other tabs/devices take it', () => {
+    const { TAB_ID } = require('../lib/tabId.js')
+    const onSettings = jest.fn()
+    const { socket } = setup({ onSettings })
+    socket.fire('room:settings', { roomCode: 'ROOM01', settings: { scoringCorrectnessPercent: 60 }, by: 'me', byTab: TAB_ID }) // this tab saved
+    socket.fire('room:settings', { roomCode: 'ROOM01', settings: { scoringCorrectnessPercent: 65 }, by: 'me', byTab: 'another-tab-of-mine' })
+    socket.fire('room:settings', { roomCode: 'ROOM01', settings: { scoringCorrectnessPercent: 70 }, by: 'other', byTab: 'cohost-tab' })
+    expect(onSettings).toHaveBeenCalledTimes(2)
+    expect(onSettings).toHaveBeenNthCalledWith(1, { scoringCorrectnessPercent: 65 }, 'me')
+    expect(onSettings).toHaveBeenNthCalledWith(2, { scoringCorrectnessPercent: 70 }, 'other')
+  })
+
   it('the mirrored transcript shows on the other consoles', () => {
     const { socket, hook } = setup()
     socket.fire('transcript:mirror', { roomCode: 'ROOM01', text: 'hello class', segment: 2, timeLeft: 120, paused: false })

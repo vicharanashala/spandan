@@ -72,10 +72,22 @@ export const getRoomsByTeacher = async (teacherId, options = {}) => {
   }))
 }
 
+// Settings are written key by key ($set 'settings.<key>'), never as one replaced object: a console tab
+// holding an older copy of the settings (another device, a disconnected co-host, a tab opened before a
+// deploy) only overwrites the keys it actually sends, so it can't silently reset the others (e.g. the
+// scoring split). Keys are the validated roomSettingsSchema keys (unknown keys are dropped upstream).
+export const toSettingsSet = (updates) => {
+  if (!updates || !updates.settings || typeof updates.settings !== 'object') return updates
+  const { settings, ...rest } = updates
+  const flat = { ...rest }
+  for (const [k, v] of Object.entries(settings)) flat['settings.' + k] = v
+  return flat
+}
+
 export const updateRoom = async (roomId, updates) => {
   const room = await Room.findByIdAndUpdate(
     roomId,
-    { $set: updates },
+    { $set: toSettingsSet(updates) },
     { new: true, runValidators: true }
   )
 
