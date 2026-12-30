@@ -12,8 +12,10 @@ import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
-import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, MonitorSpeaker, TriangleAlert, Trophy, X } from 'lucide-react'
+import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Clock, Hourglass, Lightbulb, Mic, MonitorSpeaker, RefreshCw, TriangleAlert, Trophy, X, Zap } from 'lucide-react'
 import { Ico } from '../components/icons'
+import { enqueueResponse } from '../lib/offlineQueue.js'
+import { OFFLINE_SYNCED_EVENT, OFFLINE_RESOLVED_EVENT } from '../hooks/useOfflineSync.js'
 
 // Spread the ~N students' navigation to the results page over this window (ms). When a big room
 // ends, all students receive room:ended at once; without a spread they'd all hit the results
@@ -35,6 +37,8 @@ function StudentRoomPage() {
   const [currentQuestion, setCurrentQuestion] = useState(null)
   const [selectedOptions, setSelectedOptions] = useState([]) // Array for MSQ support
   const [submitted, setSubmitted] = useState(false)
+  const [submitStatus, setSubmitStatus] = useState('idle') // idle | submitting | submitted | queued | synced | auto_saved | auto_saved_queued | poll_closed
+  const [lastSavedNotice, setLastSavedNotice] = useState(null)
   const [hasAnsweredPoll, setHasAnsweredPoll] = useState(false) // Track if student has answered at least one poll
   const [timeLeft, setTimeLeft] = useState(0)
   const [results, setResults] = useState(null)
@@ -43,6 +47,17 @@ function StudentRoomPage() {
   const [sessionEnded, setSessionEnded] = useState(false) // room ended → show interstitial while we stagger navigation
   const timerIntervalRef = useRef(null)
   const resultsNavTimerRef = useRef(null)
+  const currentQuestionRef = useRef(null)
+  const selectedOptionsRef = useRef([])
+  const submittedRef = useRef(false)
+  const roomRef = useRef(null)
+  const userRef = useRef(null)
+
+  useEffect(() => { currentQuestionRef.current = currentQuestion }, [currentQuestion])
+  useEffect(() => { selectedOptionsRef.current = selectedOptions }, [selectedOptions])
+  useEffect(() => { submittedRef.current = submitted }, [submitted])
+  useEffect(() => { roomRef.current = room }, [room])
+  useEffect(() => { userRef.current = user }, [user])
 
   // Video mode: students watch independently (pause + rewind allowed, no forward-seek), and the
   // player pauses locally while a question is live.
@@ -114,6 +129,8 @@ function StudentRoomPage() {
       setCurrentQuestion(data)
       setSelectedOptions([])
       setSubmitted(false)
+      setSubmitStatus('idle')
+      setLastSavedNotice(null)
       setTimeLeft(data.timer || 30)
       
       if (data.question && data.question.timeToAnswer) {
@@ -131,9 +148,10 @@ function StudentRoomPage() {
           if (prev <= 1) {
             clearInterval(timerIntervalRef.current)
             timerIntervalRef.current = null
+            autoSaveSelectedIfPending()
             // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
+            if (roomRef.current?._id && userRef.current?._id) {
+              fetchPastResponses(roomRef.current._id, userRef.current._id)
             }
             setCurrentQuestion(null)
             return 0
@@ -149,10 +167,11 @@ function StudentRoomPage() {
         clearInterval(timerIntervalRef.current)
         timerIntervalRef.current = null
       }
+      autoSaveSelectedIfPending()
       
       // Only fetch if room and user are available
-      if (room?._id && user?._id) {
-        fetchPastResponses(room._id, user._id)
+      if (roomRef.current?._id && userRef.current?._id) {
+        fetchPastResponses(roomRef.current._id, userRef.current._id)
       }
       setResults(data?.results || null)
       setCurrentQuestion(null)
@@ -169,6 +188,8 @@ function StudentRoomPage() {
       setCurrentQuestion(question)
       setSelectedOptions([])
       setSubmitted(false)
+      setSubmitStatus('idle')
+      setLastSavedNotice(null)
       setTimeLeft(question.timeToAnswer || 30)
       
       timerIntervalRef.current = setInterval(() => {
@@ -176,9 +197,10 @@ function StudentRoomPage() {
           if (prev <= 1) {
             clearInterval(timerIntervalRef.current)
             timerIntervalRef.current = null
+            autoSaveSelectedIfPending()
             // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
+            if (roomRef.current?._id && userRef.current?._id) {
+              fetchPastResponses(roomRef.current._id, userRef.current._id)
             }
             setCurrentQuestion(null)
             return 0
@@ -312,35 +334,96 @@ function StudentRoomPage() {
     }
   }
 
-  const handleSubmitAnswer = async () => {
-    if (selectedOptions.length === 0 || submitted || !currentQuestion) return
+  // Listen for background sync results so this room immediately refreshes pastResponses
+  // and upgrades any "Saved offline" notice to "Synced!" in real time.
+  useEffect(() => {
+    const onSynced = (e) => {
+      const { roomId, questionId, autoSaved } = e.detail || {}
+      const activeRoomId = roomRef.current?._id
+      const activeUserId = userRef.current?._id
+      if (roomId && activeRoomId && String(roomId) === String(activeRoomId)) {
+        const curQid = currentQuestionRef.current?._id || currentQuestionRef.current?.question?._id
+        if (questionId && curQid && String(questionId) === String(curQid)) {
+          setSubmitStatus('synced')
+        }
+        setLastSavedNotice({
+          kind: 'synced',
+          message: autoSaved
+            ? 'Auto-saved answer synced with server!'
+            : 'Queued offline answer synced with server!'
+        })
+        if (activeUserId) fetchPastResponses(activeRoomId, activeUserId)
+      }
+    }
 
-    const questionId = currentQuestion._id || currentQuestion.question?._id
-    const tta = currentQuestion.timeToAnswer || 30
-    // Freeze responseTime at CLICK time. Scoring is based on this value, NOT on when the request
-    // is actually sent, so the send-jitter below can never change a student's points.
-    const responseTime = tta - timeLeft
-    const roomId = room?._id
-    const studentId = user?._id
+    const onResolved = (e) => {
+      const { roomId, questionId, reason } = e.detail || {}
+      const activeRoomId = roomRef.current?._id
+      const activeUserId = userRef.current?._id
+      if (roomId && activeRoomId && String(roomId) === String(activeRoomId)) {
+        const curQid = currentQuestionRef.current?._id || currentQuestionRef.current?.question?._id
+        if (reason === 'poll_closed') {
+          if (questionId && curQid && String(questionId) === String(curQid)) {
+            setSubmitStatus('poll_closed')
+          }
+          setLastSavedNotice({
+            kind: 'closed',
+            message: 'Your saved answer reached the server after the poll closed.'
+          })
+        } else if (activeUserId) {
+          fetchPastResponses(activeRoomId, activeUserId)
+        }
+      }
+    }
 
-    // Lock the UI immediately so the student sees their answer registered and cannot double-submit,
-    // even though the network POST itself is deferred by a small random delay.
-    setSubmitted(true)
-    setHasAnsweredPoll(true) // Prevent accidental leave after answering
+    window.addEventListener(OFFLINE_SYNCED_EVENT, onSynced)
+    window.addEventListener(OFFLINE_RESOLVED_EVENT, onResolved)
+    return () => {
+      window.removeEventListener(OFFLINE_SYNCED_EVENT, onSynced)
+      window.removeEventListener(OFFLINE_RESOLVED_EVENT, onResolved)
+    }
+  }, [])
+
+  const submitPayload = async ({ questionId, roomId, studentId, chosenOptions, responseTime, autoSaved = false }) => {
+    const payload = {
+      roomId,
+      questionId,
+      studentId,
+      selectedOptions: chosenOptions,
+      responseTime,
+      autoSaved
+    }
+
+    // Pre-flight offline check (Issue #156): skip a doomed network call & jitter, queue immediately.
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueResponse(payload)
+      setSubmitStatus(autoSaved ? 'auto_saved_queued' : 'queued')
+      setLastSavedNotice({
+        kind: 'queued',
+        message: autoSaved
+          ? 'Option auto-saved offline — will sync automatically when back online.'
+          : 'Answer saved offline — will sync automatically when back online.'
+      })
+      return
+    }
 
     // Client-side jitter: spread submissions across 0–2s so a synchronized classroom of 500+ does
-    // not all hit POST /responses in the same instant. A simultaneous burst saturates the 2-core
-    // event loop and starves the next question's broadcast (the missed-poll root cause); smearing
-    // the sends flattens that peak. responseTime is already frozen above, so points are unaffected.
-    const jitterMs = Math.floor(Math.random() * 2000)
+    // not all hit POST /responses in the same instant. Skip jitter on timer-expiry auto-save.
+    if (!autoSaved) {
+      const jitterMs = Math.floor(Math.random() * 2000)
+      if (jitterMs > 0) await new Promise(resolve => setTimeout(resolve, jitterMs))
+    }
 
-    console.log('[StudentRoom] Submitting answer:', {
-      questionId, roomId, studentId, selectedOptions, timeToAnswer: tta, timeLeft, responseTime, jitterMs
-    })
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueResponse(payload)
+      setSubmitStatus(autoSaved ? 'auto_saved_queued' : 'queued')
+      setLastSavedNotice({
+        kind: 'queued',
+        message: 'Answer saved offline — will sync automatically when back online.'
+      })
+      return
+    }
 
-    if (jitterMs > 0) await new Promise(resolve => setTimeout(resolve, jitterMs))
-
-    // Save to MongoDB
     try {
       const saveResponse = await fetch(`${API_URL}/responses`, {
         method: 'POST',
@@ -352,23 +435,120 @@ function StudentRoomPage() {
           roomId,
           questionId,
           studentId,
-          selectedOptions,
+          selectedOptions: chosenOptions,
           responseTime
         })
       })
-      const saveData = await saveResponse.json()
-      console.log('[StudentRoom] Response saved:', saveData)
 
-      // Phase 1: the server emits the throttled leaderboard/answer-count updates itself from this
-      // authenticated POST — the client no longer emits points:update / response:submit. The
-      // leaderboard (incl. this student's own row) refreshes once per segment, not per submit.
+      if (saveResponse.ok) {
+        const saveData = await saveResponse.json()
+        console.log('[StudentRoom] Response saved:', saveData)
+        setSubmitStatus(autoSaved ? 'auto_saved' : 'submitted')
+        if (autoSaved) {
+          setLastSavedNotice({
+            kind: 'synced',
+            message: 'Time ran out — your selected option was auto-saved!'
+          })
+        }
+        if (roomId && studentId) {
+          fetchPastResponses(roomId, studentId)
+        }
+        return
+      }
+
+      if (saveResponse.status === 409) {
+        const data = await saveResponse.json().catch(() => ({}))
+        const isClosed = data.code === 'poll_closed' || /closed/i.test(data.error || '')
+        if (isClosed) {
+          setSubmitStatus('poll_closed')
+          setLastSavedNotice({
+            kind: 'closed',
+            message: 'This poll already closed before your answer arrived.'
+          })
+        } else {
+          setSubmitStatus('submitted')
+        }
+        if (roomId && studentId) fetchPastResponses(roomId, studentId)
+        return
+      }
+
+      if (saveResponse.status >= 500 || saveResponse.status === 408 || saveResponse.status === 429) {
+        await enqueueResponse(payload)
+        setSubmitStatus(autoSaved ? 'auto_saved_queued' : 'queued')
+        setLastSavedNotice({
+          kind: 'queued',
+          message: 'Connection hiccup — answer saved locally and will auto-sync.'
+        })
+        return
+      }
+
+      console.error('Response rejected by server:', saveResponse.status)
     } catch (err) {
-      console.error('Failed to save response:', err)
+      // Network failure (Issue #156): save locally to IndexedDB instead of silently losing the answer.
+      console.warn('Network error saving response — queueing offline:', err)
+      await enqueueResponse(payload)
+      setSubmitStatus(autoSaved ? 'auto_saved_queued' : 'queued')
+      setLastSavedNotice({
+        kind: 'queued',
+        message: autoSaved
+          ? 'Option auto-saved offline — will sync automatically when back online.'
+          : 'Answer saved offline — will sync automatically when back online.'
+      })
     }
+  }
 
-    if (roomId && studentId) {
-      fetchPastResponses(roomId, studentId)
+  const autoSaveSelectedIfPending = () => {
+    const q = currentQuestionRef.current
+    const chosen = selectedOptionsRef.current
+    const r = roomRef.current
+    const u = userRef.current
+    if (!q || submittedRef.current || !Array.isArray(chosen) || chosen.length === 0 || !r?._id || !u?._id) {
+      return
     }
+    const questionId = q._id || q.question?._id
+    if (!questionId) return
+    const tta = q.timeToAnswer || q.question?.timeToAnswer || 30
+    submittedRef.current = true
+    setSubmitted(true)
+    setHasAnsweredPoll(true)
+    setSubmitStatus('submitting')
+    submitPayload({
+      questionId,
+      roomId: r._id,
+      studentId: u._id,
+      chosenOptions: chosen,
+      responseTime: tta,
+      autoSaved: true
+    })
+  }
+
+  const handleSubmitAnswer = async () => {
+    if (selectedOptions.length === 0 || submitted || !currentQuestion) return
+
+    const questionId = currentQuestion._id || currentQuestion.question?._id
+    const tta = currentQuestion.timeToAnswer || currentQuestion.question?.timeToAnswer || 30
+    // Freeze responseTime at CLICK time so send-jitter or offline delay never penalizes points.
+    const responseTime = Math.max(0, tta - timeLeft)
+    const roomId = room?._id
+    const studentId = user?._id
+
+    submittedRef.current = true
+    setSubmitted(true)
+    setHasAnsweredPoll(true)
+    setSubmitStatus('submitting')
+
+    console.log('[StudentRoom] Submitting answer:', {
+      questionId, roomId, studentId, selectedOptions, timeToAnswer: tta, timeLeft, responseTime
+    })
+
+    await submitPayload({
+      questionId,
+      roomId,
+      studentId,
+      chosenOptions: selectedOptions,
+      responseTime,
+      autoSaved: false
+    })
   }
 
   const leaveSession = () => {
@@ -727,12 +907,43 @@ function StudentRoomPage() {
                 <div style={{
                   textAlign: 'center',
                   padding: '20px',
-                  background: 'rgba(255,255,255,0.1)',
-                  borderRadius: '12px'
+                  borderRadius: '12px',
+                  background: (submitStatus === 'queued' || submitStatus === 'auto_saved_queued')
+                    ? 'rgba(245,158,11,0.28)'
+                    : submitStatus === 'poll_closed'
+                      ? 'rgba(239,68,68,0.28)'
+                      : (submitStatus === 'synced' || submitStatus === 'auto_saved')
+                        ? 'rgba(16,185,129,0.28)'
+                        : 'rgba(255,255,255,0.12)',
+                  border: (submitStatus === 'queued' || submitStatus === 'auto_saved_queued')
+                    ? '1.5px solid rgba(251,191,36,0.85)'
+                    : submitStatus === 'poll_closed'
+                      ? '1.5px solid rgba(252,165,165,0.85)'
+                      : '1px solid rgba(255,255,255,0.25)'
                 }}>
-                  <p style={{ fontSize: '18px', fontWeight: '600' }}><Ico as={CircleCheck} /> Answer Submitted</p>
-                  <p style={{ fontSize: '14px', opacity: 0.9, marginTop: '8px' }}>
-                    Waiting for next question...
+                  <p style={{ fontSize: '18px', fontWeight: '700', margin: 0 }}>
+                    {submitStatus === 'submitting'
+                      ? <><Ico as={RefreshCw} /> Sending Answer…</>
+                      : submitStatus === 'queued'
+                        ? <><Ico as={Clock} /> Saved Offline — Will Sync Automatically</>
+                        : submitStatus === 'auto_saved_queued'
+                          ? <><Ico as={Clock} /> Auto-Saved Offline — Will Sync Automatically</>
+                          : submitStatus === 'synced'
+                            ? <><Ico as={CircleCheck} /> Synced with Server!</>
+                            : submitStatus === 'auto_saved'
+                              ? <><Ico as={Zap} /> Auto-Saved Before Close</>
+                              : submitStatus === 'poll_closed'
+                                ? <><Ico as={TriangleAlert} /> Poll Closed Before Arrival</>
+                                : <><Ico as={CircleCheck} /> Answer Submitted</>}
+                  </p>
+                  <p style={{ fontSize: '14px', opacity: 0.92, marginTop: '8px', marginBottom: 0 }}>
+                    {(submitStatus === 'queued' || submitStatus === 'auto_saved_queued')
+                      ? 'No internet right now. Your answer is safely stored on this device and will send the moment you reconnect.'
+                      : submitStatus === 'poll_closed'
+                        ? 'The answer arrived after the poll grace window closed.'
+                        : submitStatus === 'submitting'
+                          ? 'Confirming with the server…'
+                          : 'Waiting for next question...'}
                   </p>
                 </div>
               ) : (
@@ -761,6 +972,41 @@ function StudentRoomPage() {
               Leaderboard keeps its socket subscription and updates ONLY on the once-per-segment
               leaderboard:updated push, instead of re-fetching on every poll's remount. */}
           <div style={{ display: currentQuestion ? 'none' : 'flex', flexDirection: 'column', gap: '24px' }}>
+              {lastSavedNotice && (
+                <div
+                  role="status"
+                  style={{
+                    padding: '14px 18px',
+                    borderRadius: 'var(--radius)',
+                    fontSize: '14px',
+                    fontWeight: '600',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '12px',
+                    background: lastSavedNotice.kind === 'queued'
+                      ? 'color-mix(in srgb, #d97706 14%, var(--bg-card))'
+                      : lastSavedNotice.kind === 'closed'
+                        ? 'color-mix(in srgb, #dc2626 14%, var(--bg-card))'
+                        : 'color-mix(in srgb, #059669 14%, var(--bg-card))',
+                    border: `1.5px solid ${lastSavedNotice.kind === 'queued' ? '#d97706' : lastSavedNotice.kind === 'closed' ? '#dc2626' : '#059669'}`,
+                    color: 'var(--text-primary)'
+                  }}
+                >
+                  <span>
+                    <Ico as={lastSavedNotice.kind === 'queued' ? Clock : lastSavedNotice.kind === 'closed' ? TriangleAlert : CircleCheck} />{' '}
+                    {lastSavedNotice.message}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLastSavedNotice(null)}
+                    aria-label="Dismiss notice"
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', fontWeight: 700 }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
               {/* Active question area placeholder — hidden in video mode (the player fills this space) */}
               {!isVideoMode && (
               <div data-tour="question-area" style={{
