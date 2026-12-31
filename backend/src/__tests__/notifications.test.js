@@ -90,19 +90,24 @@ describe('notifications', () => {
       const inv = (await as(owner).post(`/api/rooms/${room._id}/cohost-invite`)).body.invite
       await as(teacher).post('/api/cohost/accept', { key: inv.code }).expect(200)
       await as(teacher).post('/api/cohost/accept', { key: inv.code }).expect(200)
+      await waitForCount({ userId: owner._id, type: 'cohost:request' }, 1) // notify() is not awaited by the route
+      await settle() // a second (duplicate) request note would land in this window
       const body = await listOf(owner)
       expect(body.notifications).toHaveLength(1)
       expect(body.notifications[0]).toMatchObject({ type: 'cohost:request', title: `Tara asks to co-host ${room.name}`, link: `/teacher/room/${room._id}`, read: false })
       expect(emitted).toContainEqual(expect.objectContaining({ ch: 'user:' + owner._id, ev: 'notification:new' }))
       await as(owner).post(`/api/rooms/${room._id}/cohost-requests/${teacher._id}/approve`).expect(200)
+      await waitForCount({ userId: teacher._id, type: 'cohost:approved' }, 1)
       expect((await listOf(teacher)).notifications[0]).toMatchObject({ type: 'cohost:approved', title: `You can now co-host ${room.name}`, link: `/teacher/room/${room._id}` })
       await as(other).post('/api/cohost/accept', { key: inv.code }).expect(200)
       await as(owner).post(`/api/rooms/${room._id}/cohost-requests/${other._id}/decline`).expect(200)
+      await waitForCount({ userId: other._id, type: 'cohost:declined' }, 1)
       expect((await listOf(other)).notifications[0]).toMatchObject({ type: 'cohost:declined' })
     })
     it('a removed co-host is notified', async () => {
       const room = await mkRoom({ coHosts: [teacher._id] })
       await as(owner).del(`/api/rooms/${room._id}/cohosts/${teacher._id}`).expect(200)
+      await waitForCount({ userId: teacher._id, type: 'cohost:removed' }, 1)
       const body = await listOf(teacher)
       expect(body.notifications[0]).toMatchObject({ type: 'cohost:removed', title: `You were removed as co-host of ${room.name}` })
     })
@@ -124,6 +129,7 @@ describe('notifications', () => {
       expect((await as(teacher).post('/api/cohost/preview', { key })).body).toMatchObject({ needsApproval: false })
       expect((await as(teacher).post('/api/cohost/accept', { key })).body).toEqual({ roomId: String(room._id), already: false })
       expect((await Room.findById(room._id)).coHosts.map(String)).toContain(String(teacher._id))
+      await waitForCount({ userId: owner._id, type: 'cohost:joined' }, 1)
       expect((await listOf(owner)).notifications[0]).toMatchObject({ type: 'cohost:joined', title: `Tara joined ${room.name} as co-host` })
       const stored = await Room.findById(room._id).select('+coHostPersonal').lean()
       expect(JSON.stringify(stored)).not.toContain(key) // stored hashed only (and used up on joining)
