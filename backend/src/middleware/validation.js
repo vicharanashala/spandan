@@ -63,6 +63,7 @@ export const roomSettingsSchema = z.object({
   segmentTime: z.number().int().min(1).max(15).optional(),         // whole minutes; dialog 1-15
   questionsPerSegment: z.number().int().min(1).max(10).optional(), // dialog 1-10
   difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
+  adaptiveDifficulty: z.boolean().optional(),
   questionProvider: z.enum(['minimax', 'openai', 'anthropic', 'google']).optional(),
   questionTypeMix: z.object({
     MCQ: z.number().int().min(0).max(100).optional(),
