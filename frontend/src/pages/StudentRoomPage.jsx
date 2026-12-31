@@ -59,6 +59,9 @@ function StudentRoomPage() {
   const studentPlayerRef = useRef(null)
   const teacherVideoTimeRef = useRef(null) // { time, playing, at } — teacher position for the forward-seek ceiling
   const capSuppressUntilRef = useRef(0) // performance.now() until which the forward cap is suspended (post-poll live-edge resume)
+  // The socket effect's new-question handler, so joinSession (outside that effect) can show a
+  // question that is already live when the student joins.
+  const newQuestionHandlerRef = useRef(null)
   const [isLiveStream, setIsLiveStream] = useState(false)
   // True while the teacher's question-approval popup is open. The student video stays paused for the
   // WHOLE popup window (across every question the teacher launches from it), not just per-question.
@@ -177,7 +180,8 @@ function StudentRoomPage() {
       setCurrentQuestion(question)
       setSelectedOptions([])
       setSubmitted(false)
-      setTimeLeft(question.timeToAnswer || 30)
+      // A question restored on refresh / reconnect carries the seconds really left (from the server).
+      setTimeLeft(question.secondsLeft || question.timeToAnswer || 30)
       
       timerIntervalRef.current = setInterval(() => {
         setTimeLeft(prev => {
@@ -199,9 +203,15 @@ function StudentRoomPage() {
     // Self-heal after a socket reconnect: the store re-joins the room automatically, but a
     // question pushed WHILE we were briefly disconnected would have been missed. Re-pull the
     // room's questions so any missed one surfaces without the student manually refreshing.
-    const handleReconnect = () => {
+    const handleReconnect = async () => {
       if (room?._id && user?._id) {
         fetchPastResponses(room._id, user._id)
+        try {
+          const freshRoom = await joinRoomByCode(roomCode)
+          if (freshRoom?.currentQuestion && !freshRoom.endedAt) {
+            handleNewQuestion(freshRoom.currentQuestion)
+          }
+        } catch (e) { /* non-fatal */ }
       }
     }
 
@@ -221,6 +231,7 @@ function StudentRoomPage() {
       if (r === 'blocked') setSoundBlocked(true)
     }
 
+    newQuestionHandlerRef.current = handleNewQuestion
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
     socket.on('new_question', handleNewQuestion)
@@ -260,6 +271,12 @@ function StudentRoomPage() {
     try {
       const roomData = await joinRoomByCode(roomCode)
       setRoom(roomData)
+      // If a question is still running, show it immediately on join/refresh (the server sends null
+      // once its time is over).
+      if (roomData?.currentQuestion && !roomData.endedAt) {
+        newQuestionHandlerRef.current?.(roomData.currentQuestion)
+      }
+
       applyClassChime(roomData?.settings?.classChime !== false)
       if (user?._id && socket) {
         // Join via socket - room:joined confirms the student was added to RoomMember

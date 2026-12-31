@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/auth.js'
 import { authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { validate, createRoomSchema, roomUpdateSchema } from '../middleware/validation.js'
 import { rebuildSnapshot } from '../services/resultsSnapshot.js'
+import { roomForStudent } from '../services/pollWindow.js'
 import { prewarmInsights, invalidateInsights } from '../services/insightsCache.js'
 import { setRoomScoring } from '../services/roomLiveCache.js'
 import { roomRole, checkRoomOwnership, checkRoomHost } from '../utils/roomOwnership.js'
@@ -115,7 +116,7 @@ router.get('/join/:code', authenticate, authorize('student'), async (req, res) =
       { upsert: true, new: true }
     )
     
-    res.json({ room: forStudent(room) })
+    res.json({ room: roomForStudent(forStudent(room)) })
   } catch (error) {
     const status = error.message === 'Room not found' ? 404 : 500
     res.status(status).json({ error: error.message })

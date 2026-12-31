@@ -74,32 +74,34 @@ describe('updateRoom saves settings key by key', () => {
   })
 })
 
+const LAUNCHED_AT = '2026-12-31T10:00:00.000Z' // the launch time is cached next to the split
+
 describe('split cache (live:scoring:<room>)', () => {
   it('a launch seeds the split; answers read it from Redis', async () => {
     const room = await makeRoom({ scoringCorrectnessPercent: 60 })
-    await live.setRoomLive(room._id, 'q1', 60)
+    await live.setRoomLive(room._id, 'q1', LAUNCHED_AT, 60)
     const state = await live.getRoomLive(Room, room._id)
-    expect(state).toEqual({ currentQuestion: 'q1', endedAt: null, scoringCorrectnessPercent: 60 })
+    expect(state).toEqual({ currentQuestion: 'q1', launchedAt: LAUNCHED_AT, endedAt: null, scoringCorrectnessPercent: 60 })
   })
 
   it('race: a launch that read the old split AFTER a save cannot put the old value back', async () => {
     const room = await makeRoom({ scoringCorrectnessPercent: 60 })
-    await live.setRoomLive(room._id, 'q1', 60)
+    await live.setRoomLive(room._id, 'q1', LAUNCHED_AT, 60)
     await live.setRoomScoring(room._id, 75) // save lands
-    await live.setRoomLive(room._id, 'q2', 60) // a launch that had read 60 before the save finishes now
+    await live.setRoomLive(room._id, 'q2', LAUNCHED_AT, 60) // a launch that had read 60 before the save finishes now
     expect((await live.getRoomLive(Room, room._id)).scoringCorrectnessPercent).toBe(75)
   })
 
   it('save before the first launch: the launch seed does not override it', async () => {
     const room = await makeRoom({ scoringCorrectnessPercent: 60 })
     await live.setRoomScoring(room._id, 90)
-    await live.setRoomLive(room._id, 'q1', 60)
+    await live.setRoomLive(room._id, 'q1', LAUNCHED_AT, 60)
     expect((await live.getRoomLive(Room, room._id)).scoringCorrectnessPercent).toBe(90)
   })
 
   it('a failed write drops the key, so answers read the fresh split from Mongo', async () => {
     const room = await makeRoom({ scoringCorrectnessPercent: 60 })
-    await live.setRoomLive(room._id, 'q1', 60)
+    await live.setRoomLive(room._id, 'q1', LAUNCHED_AT, 60)
     await Room.updateOne({ _id: room._id }, { $set: { 'settings.scoringCorrectnessPercent': 85 } })
     mockRedis.client.failSet = true
     await live.setRoomScoring(room._id, 85)
@@ -112,7 +114,7 @@ describe('split cache (live:scoring:<room>)', () => {
 
   it('room end drops both keys; Redis off reads Mongo', async () => {
     const room = await makeRoom({ scoringCorrectnessPercent: 55 })
-    await live.setRoomLive(room._id, 'q1', 55)
+    await live.setRoomLive(room._id, 'q1', LAUNCHED_AT, 55)
     await live.invalidateRoomLive(room._id)
     expect(mockRedis.client.store.size).toBe(0)
     mockRedis.enabled = false

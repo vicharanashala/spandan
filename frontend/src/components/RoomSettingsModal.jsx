@@ -3,6 +3,7 @@ import { getAIProviders } from '../services/questionService'
 import { ChevronDown, Settings, X } from 'lucide-react'
 import { Ico } from './icons'
 
+const MAX_GENERATORS = 2 // question generators that can be used together
 const DIFFICULTY_LEVELS = ['easy', 'medium', 'hard']
 // Segment Time is a free whole-minute input, 1–15 min (was a fixed 1/2/3/5/10/15/20/30 button list).
 const SEGMENT_MIN = 1
@@ -41,6 +42,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
   const [localSettings, setLocalSettings] = useState(settings)
   const [providers, setProviders] = useState([])
   const [loadingProviders, setLoadingProviders] = useState(false)
+  const [generatorsOpen, setGeneratorsOpen] = useState(false)
   // Advanced settings drop-down: closed by default, open when one of its settings is in use
   const [advancedOpen, setAdvancedOpen] = useState(false)
   // Scoring field being typed in ({ id, text }): shown as typed; once it is a whole number in range the other
@@ -55,6 +57,7 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
       // a room with no scoring split yet shows (and saves) the default 80 / 20.
       setLocalSettings({ ...settings, segmentTime: clampSegmentTime(settings?.segmentTime), scoringCorrectnessPercent: scoringCorrectness(settings?.scoringCorrectnessPercent) })
       setScoreDraft(null)
+      setGeneratorsOpen(false)
       loadProviders()
     }
   }, [isOpen, settings])
@@ -87,6 +90,33 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
     onClose()
   }
 
+  // Question generators: Auto on its own, or up to MAX_GENERATORS chosen ones (used together for speed).
+  // Stored as questionProvider (first) + secondQuestionProvider (second, '' when there is none).
+  const selectedGenerators = [...new Set([localSettings?.questionProvider || 'auto', localSettings?.secondQuestionProvider])].filter(Boolean)
+  const isAuto = selectedGenerators[0] === 'auto'
+  const generatorLimitReached = !isAuto && selectedGenerators.length >= MAX_GENERATORS
+  const toggleGenerator = (id) => {
+    let next
+    if (id === 'auto') next = ['auto']
+    else if (selectedGenerators.includes(id)) next = selectedGenerators.filter(g => g !== id)
+    else next = [...selectedGenerators.filter(g => g !== 'auto'), id].slice(0, MAX_GENERATORS)
+    setLocalSettings(prev => ({ ...prev, questionProvider: next[0] || 'auto', secondQuestionProvider: next[1] || '' }))
+  }
+  const generatorLabel = (id) => {
+    const p = providers.find(x => x.id === id)
+    return p ? `${p.icon} ${p.name}` : id
+  }
+  const hasKey = (id) => providers.some(p => p.id === id && p.enabled)
+  const nameOf = (id) => providers.find(p => p.id === id)?.name || id
+  const autoPair = ['google', 'groq', 'openrouter', 'nvidia'].filter(hasKey).slice(0, 2) // same order as the backend
+  const generatorHint = isAuto
+    ? (autoPair.length > 1 ? `Auto uses ${autoPair.map(nameOf).join(' and ')} together.` : 'Auto uses a generator that is available.')
+    : generatorLimitReached
+      ? `${nameOf(selectedGenerators[0])} writes the Basic and Advanced questions. ${nameOf(selectedGenerators[1])} writes the Intermediate ones and evaluates all of them.`
+      : providers.filter(p => p.enabled && p.id !== 'auto').length > 1
+        ? 'You can select one more generator to get questions faster.'
+        : 'Only one generator has an API key, so questions are generated with that one.'
+
   // Escape closes without saving, like the X.
   useEffect(() => {
     if (!isOpen) return
@@ -96,10 +126,6 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
   }, [isOpen, onClose])
 
   if (!isOpen) return null
-
-  // Only generators that can actually run are offered; the room's current one is always kept in the
-  // list so an older room set to a now-unavailable generator still shows its value.
-  const shownProviders = providers.filter(p => p.enabled || p.id === (localSettings.questionProvider || 'minimax'))
 
   return (
     <div 
@@ -360,39 +386,217 @@ function RoomSettingsModal({ isOpen, onClose, settings, onSave, sessionModeLocke
 
         {/* Question Generator Model */}
         <div style={{ marginBottom: '20px' }}>
-          <label style={{
-            display: 'block',
+          <div id="question-generator-label" style={{
             marginBottom: '8px',
             fontSize: '14px',
             fontWeight: '500',
             color: 'var(--text-primary)'
           }}>
-            Question Generator
-          </label>
-          <select
-            value={localSettings.questionProvider || 'minimax'}
-            onChange={(e) => setLocalSettings(prev => ({ ...prev, questionProvider: e.target.value }))}
+            Question Generator (select up to {MAX_GENERATORS})
+          </div>
+          <button
+            type="button"
+            id="question-generator"
+            aria-labelledby="question-generator-label question-generator"
+            aria-expanded={generatorsOpen}
+            onClick={() => setGeneratorsOpen(o => !o)}
             style={{
               width: '100%',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '8px',
               padding: '10px 12px',
               borderRadius: '8px',
               border: '1px solid var(--border-color)',
               background: 'var(--bg-primary)',
               color: 'var(--text-primary)',
               fontSize: '14px',
+              textAlign: 'left',
               cursor: 'pointer'
             }}
           >
-            {loadingProviders ? (
-              <option value="">Loading providers...</option>
-            ) : (
-              shownProviders.map(p => (
-                <option key={p.id} value={p.id} disabled={!p.enabled}>
-                  {p.icon} {p.name} {!p.enabled && '(not available)'}
-                </option>
-              ))
-            )}
-          </select>
+            <span>{loadingProviders ? 'Loading providers...' : selectedGenerators.map(generatorLabel).join('  +  ')}</span>
+            <ChevronDown size={16} aria-hidden="true" style={{ flexShrink: 0, transform: generatorsOpen ? 'rotate(180deg)' : 'none' }} />
+          </button>
+          {generatorsOpen && !loadingProviders && (
+            <div role="group" aria-labelledby="question-generator-label" style={{
+              marginTop: '4px',
+              padding: '4px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-color)',
+              background: 'var(--bg-primary)'
+            }}>
+              {providers.map(p => {
+                const checked = selectedGenerators.includes(p.id)
+                // A chosen generator can always be unticked, even if its key was removed since.
+                const disabled = !checked && (!p.enabled || (generatorLimitReached && p.id !== 'auto'))
+                return (
+                  <label key={p.id} style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '8px',
+                    fontSize: '14px',
+                    color: 'var(--text-primary)',
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    opacity: disabled ? 0.5 : 1
+                  }}>
+                    <input type="checkbox" checked={checked} disabled={disabled} onChange={() => toggleGenerator(p.id)} />
+                    <span>{p.icon} {p.name}{!p.enabled && ' (No API Key)'}</span>
+                  </label>
+                )
+              })}
+            </div>
+          )}
+          {!loadingProviders && (
+            <div style={{ marginTop: '4px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              {generatorHint}
+            </div>
+          )}
+        </div>
+
+        {/* Multi-Agent Question Generation */}
+        <div style={{ marginBottom: '20px' }}>
+          <label style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            marginBottom: '10px',
+            fontSize: '14px',
+            fontWeight: '500',
+            color: 'var(--text-primary)'
+          }}>
+            <span>🤖 Multi-Agent Generation</span>
+            <button
+              onClick={() => setLocalSettings(prev => ({ ...prev, multiAgentEnabled: !prev.multiAgentEnabled }))}
+              style={{
+                padding: '4px 12px',
+                borderRadius: '20px',
+                border: 'none',
+                fontSize: '12px',
+                fontWeight: '600',
+                cursor: 'pointer',
+                background: localSettings.multiAgentEnabled ? '#10b981' : 'var(--bg-secondary)',
+                color: localSettings.multiAgentEnabled ? 'white' : 'var(--text-secondary)',
+                transition: 'all 0.2s ease'
+              }}
+            >
+              {localSettings.multiAgentEnabled ? 'ON' : 'OFF'}
+            </button>
+          </label>
+
+          {localSettings.multiAgentEnabled && (
+            <div style={{
+              background: 'var(--bg-secondary)',
+              borderRadius: '10px',
+              padding: '12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
+            }}>
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                Select which agents to run (each generates a question for you to compare):
+              </div>
+              {[
+                { id: 'agent_1', label: '⚡ Agent 1 — Basic', color: '#f59e0b' },
+                { id: 'agent_2', label: '🎯 Agent 2 — Intermediate', color: '#3b82f6' },
+                { id: 'agent_3', label: '🧠 Agent 3 — Advanced', color: '#10b981' }
+              ].map(agent => {
+                const isActive = (localSettings.activeAgents || ['agent_1', 'agent_2', 'agent_3']).includes(agent.id)
+                const activeAgents = localSettings.activeAgents || ['agent_1', 'agent_2', 'agent_3']
+                const canDeselect = activeAgents.filter(a => a !== agent.id).length >= 1
+
+                return (
+                  <button
+                    key={agent.id}
+                    onClick={() => {
+                      if (isActive && !canDeselect) return // must have at least 1
+                      const current = localSettings.activeAgents || ['agent_1', 'agent_2', 'agent_3']
+                      const next = isActive
+                        ? current.filter(a => a !== agent.id)
+                        : [...current, agent.id]
+                      setLocalSettings(prev => ({ ...prev, activeAgents: next }))
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      border: isActive ? `2px solid ${agent.color}` : '2px solid transparent',
+                      background: isActive ? `${agent.color}15` : 'var(--bg-primary)',
+                      color: 'var(--text-primary)',
+                      fontSize: '13px',
+                      fontWeight: isActive ? '600' : '400',
+                      cursor: (isActive && !canDeselect) ? 'not-allowed' : 'pointer',
+                      opacity: (isActive && !canDeselect) ? 0.7 : 1,
+                      transition: 'all 0.2s ease'
+                    }}
+                  >
+                    <span style={{
+                      width: '18px',
+                      height: '18px',
+                      borderRadius: '4px',
+                      border: isActive ? `2px solid ${agent.color}` : '2px solid var(--border-color)',
+                      background: isActive ? agent.color : 'transparent',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '11px',
+                      color: 'white',
+                      flexShrink: 0
+                    }}>
+                      {isActive && '✓'}
+                    </span>
+                    {agent.label}
+                  </button>
+                )
+              })}
+              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                Agents run in parallel • At least 1 required
+              </div>
+
+              {/* Who launches the question: the teacher, or Agent 4's recommendation automatically */}
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '10px' }}>
+                Question launch:
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {[
+                  { id: 'manual', label: '👩‍🏫 Teacher selects' },
+                  { id: 'auto', label: '⭐ Auto-launch Agent 4’s pick' }
+                ].map(opt => {
+                  const isActive = (localSettings.launchMode || 'manual') === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => setLocalSettings(prev => ({ ...prev, launchMode: opt.id }))}
+                      aria-pressed={isActive}
+                      style={{
+                        flex: 1,
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: isActive ? '2px solid #f59e0b' : '2px solid transparent',
+                        background: isActive ? '#f59e0b15' : 'var(--bg-primary)',
+                        color: 'var(--text-primary)',
+                        fontSize: '13px',
+                        fontWeight: isActive ? '600' : '400',
+                        cursor: 'pointer',
+                        transition: 'all 0.2s ease'
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                {(localSettings.launchMode || 'manual') === 'auto'
+                  ? 'Agent 4’s recommended question launches after a short countdown you can cancel; the next one follows when its answer time ends. Questions Agent 4 isn’t sure about wait for you.'
+                  : 'You compare the agents’ questions and launch the one you choose.'}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Question Type Distribution */}

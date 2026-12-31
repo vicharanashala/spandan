@@ -114,28 +114,34 @@ describe.each([
 })
 
 describe('Room Settings', () => {
+  const openGenerators = async (current) => {
+    const button = await screen.findByRole('button', { name: current })
+    fireEvent.click(button)
+  }
   const settings = { segmentTime: 2, questionsPerSegment: 2, difficulty: 'medium', questionProvider: 'minimax', questionTypeMix: { MCQ: 50, TF: 30, MSQ: 20 }, timeToAnswer: 30, points: 100 }
 
   it('Escape closes it without saving', async () => {
     const onClose = jest.fn(); const onSave = jest.fn()
     render(<RoomSettingsModal isOpen onClose={onClose} settings={settings} onSave={onSave} />)
-    await waitFor(() => expect(screen.getByRole('option', { name: /MiniMax/ })).toBeInTheDocument())
+    await openGenerators(/MiniMax/)
     esc()
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onSave).not.toHaveBeenCalled()
   })
 
-  it('offers only generators that can run (no "No API Key" entries)', async () => {
+  // The generator list has checkboxes (up to two can be chosen).
+  it('a generator that cannot run is shown but cannot be chosen', async () => {
     render(<RoomSettingsModal isOpen onClose={() => {}} settings={settings} onSave={() => {}} />)
-    await waitFor(() => expect(screen.getByRole('option', { name: /MiniMax/ })).toBeInTheDocument())
-    expect(screen.queryByRole('option', { name: /OpenAI/ })).toBeNull()
-    expect(screen.queryByText(/No API Key/)).toBeNull()
+    await openGenerators(/MiniMax/)
+    expect(screen.getByRole('checkbox', { name: /MiniMax/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /OpenAI.*No API Key/ })).toBeDisabled()
   })
 
   it("keeps a room's current generator visible even if it is no longer available", async () => {
     render(<RoomSettingsModal isOpen onClose={() => {}} settings={{ ...settings, questionProvider: 'openai' }} onSave={() => {}} />)
-    await waitFor(() => expect(screen.getByRole('option', { name: /OpenAI \(not available\)/ })).toBeInTheDocument())
-    expect(screen.queryByRole('option', { name: /Claude/ })).toBeNull()
+    await openGenerators(/OpenAI/)
+    expect(screen.getByRole('checkbox', { name: /OpenAI/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /OpenAI/ })).toBeEnabled() // it can still be unticked
   })
 
   it('a mouse-wheel scroll over a number box does not change it (the box loses focus)', () => {

@@ -9,6 +9,7 @@ import QuestionApprovalPopup from '../components/QuestionApprovalPopup'
 import TextQuestionApprovalPopup from '../components/TextQuestionApprovalPopup'
 import CreateQuestionOverlay from '../components/CreateQuestionOverlay'
 import TextToQuestionsPopup from '../components/TextToQuestionsPopup'
+import MultiAgentQuestionPopup from '../components/MultiAgentQuestionPopup'
 import RoomSettingsModal from '../components/RoomSettingsModal'
 import { TAB_ID, changedSettings } from '../lib/tabId.js'
 import { submitBankBatch, getQuestionBank, rejectBankQuestion, retryBankBatch } from '../services/questionBankService'
@@ -30,6 +31,7 @@ import { transcribeAudioWithRetry, getTranscriptionStatus, decodeToPcm16k, pcmTo
 import { startBrowserTranscriber, stopBrowserTranscriber, transcribeWindow } from '../services/browserTranscriber'
 import TranscriptionEngineNote from '../components/TranscriptionEngineNote'
 import { requestQuestionGeneration, fetchAllRoomQuestions, logQuestionReviews } from '../services/questionService'
+import { requestMultiAgentGeneration } from '../services/multiAgentService'
 import { startMeetingCapture } from '../lib/meetingAudio'
 import { showAlert, showConfirm } from '../lib/appDialog'
 import useHostSync from '../hooks/useHostSync'
@@ -160,6 +162,20 @@ function RoomDetailPage() {
   const [showGeneratingPopup, setShowGeneratingPopup] = useState(false)
   const [pendingTextQuestions, setPendingTextQuestions] = useState([])
   const [generatedQuestions, setGeneratedQuestions] = useState([])
+  // Texts of the room's most recent questions, sent with each generation request so the AI does not
+  // repeat a question or concept already asked in this room (generation rule 7).
+  const previousQuestionTexts = () =>
+    generatedQuestions.slice(0, 30).map(q => q?.question).filter(t => typeof t === 'string' && t.trim())
+  // Multi-Agent state
+  const [showMultiAgentPopup, setShowMultiAgentPopup] = useState(false)
+  const [multiAgentResults, setMultiAgentResults] = useState(null)
+  const [evaluatorResults, setEvaluatorResults] = useState([])
+  const [providerNotes, setProviderNotes] = useState([]) // why an AI did not do its share
+  const [multiAgentTranscriptInfo, setMultiAgentTranscriptInfo] = useState(null)
+  const [isMultiAgentGenerating, setIsMultiAgentGenerating] = useState(false)
+  // Last multi-agent request ({ text, typeMixOverride }) so Regenerate re-runs the SAME source and
+  // type rules — a Paste regenerate must keep its MCQ/TF override, not fall back to the room mix.
+  const lastMultiAgentRequestRef = useRef(null)
   // Segment pause/resume state
   const [isSegmentPaused, setIsSegmentPaused] = useState(false)
   // Normal mode, Review flow: the teacher pressed Stop mid-segment. The transcript and the timer are
@@ -175,10 +191,14 @@ function RoomDetailPage() {
     segmentTime: 10,
     questionsPerSegment: 5,
     difficulty: 'medium',
-    questionProvider: 'minimax',
-    questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 },
+    questionProvider: 'auto',
+    secondQuestionProvider: '',
+    questionTypeMix: { MCQ: 50, TF: 30, MSQ: 20 },
     timeToAnswer: 30,
     points: 100,
+    multiAgentEnabled: true,
+    activeAgents: ['agent_1', 'agent_2', 'agent_3'],
+    launchMode: 'manual', // 'auto' = launch Agent 4's recommended question automatically
     classChime: true,
     questionFlow: 'segment'
   })
@@ -545,6 +565,24 @@ function RoomDetailPage() {
     // Auto-generate questions FIRST. The transcript save is intentionally NOT done before this and
     // never gates generation — a failed/hung transcript POST used to abort the whole segment with no
     // questions. We save the transcript only after questions are produced (below), fire-and-forget.
+
+    // --- Multi-Agent branch ---
+    if (roomSettings.multiAgentEnabled) {
+      try {
+        console.log('[SEGMENT] Multi-agent generation...')
+        await handleMultiAgentGenerate(textToUse, 'segment')
+        markSegmentUsed(currentSegment)
+        saveTranscript(room._id, currentSegment, textToUse, roomSettings.segmentTime * 60)
+          .catch((err) => console.error('[SEGMENT] Failed to save transcript:', err))
+      } catch (error) {
+        console.error('[SEGMENT] Multi-agent generation failed:', error)
+        window.alert('Multi-agent generation failed. You can use the manual "Generate Q" button.')
+        setGenerateQEnabled(true)
+      }
+      return
+    }
+
+    // --- Single-agent branch (existing) ---
     let generated = null
     try {
       console.log('[SEGMENT] Auto-generating questions...')
@@ -621,8 +659,10 @@ function RoomDetailPage() {
       const data = await requestQuestionGeneration(text, {
         numQuestions: roomSettings.questionsPerSegment,
         difficulty: roomSettings.difficulty,
-        provider: roomSettings.questionProvider || 'minimax',
-        questionTypeMix: roomSettings.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 }
+        provider: roomSettings.questionProvider || 'auto',
+        secondProvider: roomSettings.secondQuestionProvider || null,
+        questionTypeMix: roomSettings.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 },
+        previousQuestions: previousQuestionTexts()
       }, { signal: genAbortRef.current.signal })
 
       setIsGeneratingQuestions(false)
@@ -648,17 +688,42 @@ function RoomDetailPage() {
     setIsGeneratingFromText(true)
 
     try {
-      const typeMix = mode === 'TF'
+      // Resolve the type mix from the mode selected in the paste popup
+      const resolvedTypeMix = mode === 'TF'
         ? { MCQ: 0, TF: 100, MSQ: 0 }
-        : (roomSettings.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 })
+        : mode === 'MCQ'
+          ? { MCQ: 100, TF: 0, MSQ: 0 }
+          : null // null = use room default mix
+
+      // --- Multi-Agent branch for paste flow ---
+      if (roomSettings.multiAgentEnabled) {
+        setShowGeneratingPopup(false)
+        try {
+          await handleMultiAgentGenerate(text, 'paste', resolvedTypeMix)
+          saveTranscript(room._id, -1, text, 0, 'paste')
+            .catch((err) => console.error('[PASTE] Failed to save transcript:', err))
+        } catch (error) {
+          console.error('[PASTE] Multi-agent generation failed:', error)
+          setPastedText(text)
+          setShowTextToQuestions(true)
+          window.alert('Multi-agent generation failed: ' + error.message)
+        }
+        setIsGeneratingFromText(false)
+        return
+      }
+
+      // --- Single-agent branch (existing) ---
+      const typeMix = resolvedTypeMix || (roomSettings.questionTypeMix || { MCQ: 0, TF: 100, MSQ: 0 })
 
       genAbortRef.current = new AbortController()
       // Helper handles both the sync response and the async (jobId → poll) path.
       const data = await requestQuestionGeneration(text, {
         numQuestions: roomSettings.questionsPerSegment,
         difficulty: roomSettings.difficulty,
-        provider: roomSettings.questionProvider || 'minimax',
-        questionTypeMix: typeMix
+        provider: roomSettings.questionProvider || 'auto',
+        secondProvider: roomSettings.secondQuestionProvider || null,
+        questionTypeMix: typeMix,
+        previousQuestions: previousQuestionTexts()
       }, { signal: genAbortRef.current.signal })
 
       setIsGeneratingFromText(false)
@@ -1482,8 +1547,90 @@ function RoomDetailPage() {
     segmentTranscriptRef.current = ''
   }
 
+  // --- Multi-Agent generation handler (shared by segment, paste, and manual flows) ---
+  // questionTypeMixOverride: when the paste popup forces TF mode, pass { MCQ:0, TF:100, MSQ:0 }
+  const handleMultiAgentGenerate = async (text, source = 'segment', questionTypeMixOverride = null) => {
+    setIsMultiAgentGenerating(true)
+    setShowGeneratingPopup(true)
+    if (source !== 'regenerate') {
+      lastMultiAgentRequestRef.current = { text, typeMixOverride: questionTypeMixOverride }
+    }
+
+    try {
+      const result = await requestMultiAgentGeneration(text, {
+        numQuestions: roomSettings.questionsPerSegment || 2, // use the room-configured questions per segment
+        difficulty: roomSettings.difficulty,
+        questionTypeMix: questionTypeMixOverride || roomSettings.questionTypeMix || { MCQ: 50, TF: 30, MSQ: 20 },
+        agents: roomSettings.activeAgents || ['agent_1', 'agent_2', 'agent_3'],
+        provider: roomSettings.questionProvider || 'auto',
+        secondProvider: roomSettings.secondQuestionProvider || null,
+        previousQuestions: previousQuestionTexts()
+      })
+
+      setShowGeneratingPopup(false)
+      setIsMultiAgentGenerating(false)
+
+      if (result.success && result.agentResults) {
+        setMultiAgentResults(result.agentResults)
+        setEvaluatorResults(result.evaluatorResults || [])
+        setProviderNotes(result.providerNotes || [])
+        setMultiAgentTranscriptInfo(result.transcriptInfo || null)
+        setShowMultiAgentPopup(true)
+        setIsPopupOpen(true)
+      } else {
+        throw new Error(result.error || 'No results returned')
+      }
+    } catch (error) {
+      setShowGeneratingPopup(false)
+      setIsMultiAgentGenerating(false)
+      throw error // let the caller handle UI fallback
+    }
+  }
+
+  // --- Multi-Agent approve: save selected question + launch to students ---
+  const handleMultiAgentApprove = async (question, agentInfo) => {
+    try {
+      const response = await fetch(`${API_URL}/questions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          roomId: room._id,
+          type: question.type,
+          question: question.question,
+          options: question.options,
+          explanation: question.explanation,
+          segmentIndex: question.segmentIndex || currentSegment,
+          timeToAnswer: question.timeToAnswer || roomSettings.timeToAnswer || 30,
+          points: question.points || roomSettings.points || 100,
+          status: 'approved',
+          agent: question.agent || agentInfo?.agentId || null,
+          efficiencyLevel: question.efficiencyLevel || agentInfo?.efficiencyLevel || null,
+          launchStatus: 'launched'
+        })
+      })
+
+      if (response.ok) {
+        const data = await response.json()
+        setGeneratedQuestions(prev => [data.question, ...prev])
+
+        // Emit to students via socket (same as existing launch flow)
+        if (socket && isConnected) {
+          socket.emit('new_question', {
+            roomCode: room.code,
+            question: data.question
+          })
+        }
+      }
+    } catch (error) {
+      console.error('Failed to save multi-agent question:', error)
+    }
+  }
+
   const handleManualGenerateQuestions = async () => {
-    const textToUse = segmentTranscript.trim() || transcript
+    const textToUse = segmentTranscript.trim() || transcript.trim() || finalTranscriptRef.current?.trim()
     if (!textToUse) {
       showAlert('There is no transcript yet to generate questions from. Start recording, or use Paste & Generate.', { title: 'No transcript yet', tone: 'warning' })
       return
@@ -1497,6 +1644,18 @@ function RoomDetailPage() {
       // it targets `currentSegment` (matching handleSegmentComplete) and does NOT advance the counter
       // — it re-does segment N, it does not move to N+1 (the next segment is bumped later by
       // startRecording when the teacher resumes).
+
+      // Multi-agent rooms: the 3 agents + Agent 4, with the room's question type distribution
+      // (the review popup opens when handleMultiAgentGenerate resolves).
+      if (roomSettings.multiAgentEnabled) {
+        await handleMultiAgentGenerate(textToUse, 'manual')
+        markSegmentUsed(currentSegment)
+        saveTranscript(room._id, currentSegment, textToUse, roomSettings.segmentTime * 60)
+          .catch((err) => console.error('[MANUAL] Failed to save transcript:', err))
+        return
+      }
+
+      // Single-agent rooms
       const questions = await generateQuestionsFromText(textToUse, currentSegment)
       if (questions && questions.length > 0) {
         openOwnReview(questions)
@@ -1510,8 +1669,9 @@ function RoomDetailPage() {
       console.error('Manual question generation failed:', error)
       showAlert('Failed to generate questions: ' + error.message, { title: "Couldn't generate questions" })
       setGenerateQEnabled(true)
+    } finally {
+      setIsGeneratingQuestions(false)
     }
-    setIsGeneratingQuestions(false)
   }
 
   // Co-hosts: this console's own review popup gets a batch id the other hosts share (first launch wins).
@@ -2406,7 +2566,7 @@ function RoomDetailPage() {
                       would reset the running segment's text). aria-disabled, not disabled, so the hover text shows. */}
                   <button
                     onClick={isBankFlow ? undefined : handleManualGenerateQuestions}
-                    disabled={!isBankFlow && (isGeneratingQuestions || !transcript || !generateQEnabled)}
+                    disabled={!isBankFlow && (isGeneratingQuestions || isMultiAgentGenerating || (!transcript && !segmentTranscript) || !generateQEnabled)}
                     aria-disabled={isBankFlow || undefined}
                     title={isBankFlow ? 'Not needed in Question Bank mode: every segment\'s questions go to the bank automatically' : undefined}
                     style={{
@@ -2417,8 +2577,8 @@ function RoomDetailPage() {
                       borderRadius: '6px',
                       fontSize: '12px',
                       fontWeight: '500',
-                      cursor: isBankFlow || isGeneratingQuestions || !transcript || !generateQEnabled ? 'not-allowed' : 'pointer',
-                      opacity: isBankFlow || isGeneratingQuestions || !transcript || !generateQEnabled ? 0.6 : 1,
+                      cursor: isBankFlow || isGeneratingQuestions || isMultiAgentGenerating || (!transcript && !segmentTranscript) || !generateQEnabled ? 'not-allowed' : 'pointer',
+                      opacity: isBankFlow || isGeneratingQuestions || isMultiAgentGenerating || (!transcript && !segmentTranscript) || !generateQEnabled ? 0.6 : 1,
                       display: 'flex',
                       alignItems: 'center',
                       gap: '4px'
@@ -2783,6 +2943,46 @@ function RoomDetailPage() {
           isLast={true}
           onRing={isBankFlow ? ringClass : null}
           classChimeOn={classChimeOn}
+        />
+      )}
+
+      {/* Multi-Agent Question Comparison Popup */}
+      {showMultiAgentPopup && multiAgentResults && (
+        <MultiAgentQuestionPopup
+          agentResults={multiAgentResults}
+          evaluatorResults={evaluatorResults}
+          providerNotes={providerNotes}
+          transcriptInfo={multiAgentTranscriptInfo}
+          launchMode={roomSettings.launchMode || 'manual'}
+          onApprove={handleMultiAgentApprove}
+          onClose={() => {
+            setShowMultiAgentPopup(false)
+            setMultiAgentResults(null)
+            setEvaluatorResults([])
+            setMultiAgentTranscriptInfo(null)
+            setIsPopupOpen(false)
+            setIsPendingReview(false)
+            setGenerateQEnabled(true)
+          }}
+          onRegenerate={async () => {
+            // Replay the request that produced these results (same text + same type override),
+            // so a Paste regenerate stays on the pasted text and its MCQ/TF mode.
+            const last = lastMultiAgentRequestRef.current
+            const textToUse = last?.text || pastedText || segmentTranscript.trim() || transcript.trim()
+            if (!textToUse || textToUse.length < 20) {
+              alert('Transcript is too short to regenerate questions.')
+              return
+            }
+            try {
+              // Don't null out results — the popup stays visible with isRegenerating=true
+              // handleMultiAgentGenerate will replace results atomically when done
+              await handleMultiAgentGenerate(textToUse, 'regenerate', last?.typeMixOverride || null)
+            } catch (error) {
+              alert('Regeneration failed: ' + error.message)
+            }
+          }}
+          isRegenerating={isMultiAgentGenerating}
+          roomSettings={roomSettings}
         />
       )}
 

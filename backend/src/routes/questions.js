@@ -1,6 +1,7 @@
 import express from 'express'
 import { authenticate, authorize, requireApprovedTeacher } from '../middleware/auth.js'
 import { generateQuestions, AI_PROVIDERS } from '../services/questionService.js'
+import { generateMultiAgentQuestions, getAllAgents } from '../services/multiAgentService.js'
 import { getGenerationQueue } from '../services/generationQueue.js'
 import { stripObject } from '../utils/sanitize.js'
 import { checkRoomHost, roomRole } from '../utils/roomOwnership.js'
@@ -11,6 +12,15 @@ import { claimDraft, linkDraft, releaseDraft, notifyHosts } from '../services/qu
 import { answerKeyProblem } from '../services/answerKey.js'
 
 const router = express.Router()
+
+// Earlier question texts sent by the teacher page so new questions don't repeat them (rule 7).
+// Only short strings are kept, at most the last 30, so a client can't inflate the AI prompt.
+const cleanPreviousQuestions = (list) =>
+  (Array.isArray(list) ? list : [])
+    .filter(q => typeof q === 'string')
+    .map(q => q.replace(/\s+/g, ' ').trim().slice(0, 200))
+    .filter(Boolean)
+    .slice(-30)
 
 // Apply authentication to all routes
 router.use(authenticate)
@@ -30,7 +40,15 @@ router.get('/providers', (req, res) => {
   })
 })
 
-// POST /api/questions/generate - Generate questions from transcript
+// GET /api/questions/agents - Get available multi-agent configs for the settings UI
+router.get('/agents', (req, res) => {
+  res.json({
+    success: true,
+    agents: getAllAgents()
+  })
+})
+
+// POST /api/questions/generate - Generate questions from transcript (single-agent, existing)
 // Authorization: teacher only
 // Limits for POST /generate. One request used to be able to ask for numQuestions: 1e9 (the worker built
 // a billion-entry array and crashed in a loop) or send a 10 MB transcript to the paid LLM.
@@ -56,7 +74,9 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
       numQuestions = 2, 
       difficulty = 'medium',
       provider = 'minimax',
-      questionTypeMix = null
+      secondProvider = null,
+      questionTypeMix = null,
+      previousQuestions = []
     } = config || {}
 
     if (typeof transcript !== 'string' || transcript.trim().length === 0) {
@@ -78,7 +98,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
       return res.status(400).json({ success: false, error: 'Invalid question type mix' })
     }
 
-    const jobConfig = { numQuestions, difficulty, provider, questionTypeMix }
+    const jobConfig = { numQuestions, difficulty, provider, secondProvider, questionTypeMix, previousQuestions: cleanPreviousQuestions(previousQuestions) }
 
     // Async path (Redis/BullMQ): enqueue and return a jobId immediately, freeing the connection.
     // The client polls GET /questions/jobs/:jobId for the result.
@@ -107,6 +127,60 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
     res.status(500).json({
       success: false,
       error: error.message || 'Failed to generate questions'
+    })
+  }
+})
+
+// POST /api/questions/generate-multi - Multi-agent question generation
+// Runs 1–3 agents in parallel, each with a different efficiency profile, on the room's provider(s).
+// Returns grouped results so the teacher can compare and select.
+// Authorization: teacher only
+router.post('/generate-multi', authorize('teacher'), requireApprovedTeacher, async (req, res) => {
+  try {
+    const { transcript, config } = req.body
+    const {
+      numQuestions = 1,          // questions per agent (default 1 for comparison)
+      difficulty = 'medium',
+      questionTypeMix = null,
+      agents = ['agent_1', 'agent_2', 'agent_3'],  // which agents to run
+      provider = 'auto',
+      secondProvider = null,     // optional second AI provider, used in parallel for speed
+      previousQuestions = []
+    } = config || {}
+
+    if (!transcript || transcript.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Transcript is required'
+      })
+    }
+
+    if (!Array.isArray(agents) || agents.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'At least one agent must be specified'
+      })
+    }
+
+    console.log(`[generate-multi] Starting multi-agent generation: ${agents.length} agent(s), ${numQuestions} Q/agent, provider=${provider}`)
+
+    const result = await generateMultiAgentQuestions(transcript, {
+      numQuestions,
+      difficulty,
+      questionTypeMix,
+      agents,
+      provider,
+      secondProvider,
+      previousQuestions: cleanPreviousQuestions(previousQuestions)
+    })
+
+    console.log(`[generate-multi] Complete in ${result.totalElapsed}s`)
+    res.json(result)
+  } catch (error) {
+    console.error('Multi-agent generation error:', error)
+    res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to generate multi-agent questions'
     })
   }
 })

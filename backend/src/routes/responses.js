@@ -9,6 +9,7 @@ import { anonymizeBoard, buildStudentBoard } from '../services/anonymizeLeaderbo
 import { checkRoomHost, roomRole } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
+import { answerDeadline } from '../services/pollWindow.js'
 import { debug } from '../utils/debug.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
 const router = express.Router()
@@ -131,8 +132,9 @@ router.post('/', authorize('student'), async (req, res) => {
     }
 
     // Phase 3 — response-window enforcement. A poll is answerable only while it is the room's LIVE
-    // poll (room.currentQuestion), or briefly after it is superseded (until its closeAt = next-launch
-    // time + POLL_RESPONSE_GRACE_MS, which covers in-flight/late submits — see setLiveQuestion). Any
+    // poll (room.currentQuestion) and its own timer + grace has not run out (services/pollWindow.js),
+    // or briefly after it is superseded (until its closeAt = next-launch time + POLL_RESPONSE_GRACE_MS,
+    // which covers in-flight/late submits — see setLiveQuestion). Any
     // other case — an old poll a bot tries to back-fill, a never-launched question, or ANY poll once
     // the room has ended — is refused. This does not weaken the live poll (still answerable) and
     // reveals nothing; it only closes the back-fill hole. Room is read fresh (the live pointer must
@@ -148,6 +150,11 @@ router.post('/', authorize('student'), async (req, res) => {
       const fresh = await Question.findById(questionId).select('closeAt')
       const closeAt = fresh?.closeAt ? new Date(fresh.closeAt).getTime() : 0
       if (!closeAt || Date.now() >= closeAt) {
+        return res.status(409).json({ error: 'poll_closed' })
+      }
+    } else {
+      const deadline = answerDeadline(roomLive.launchedAt, question.timeToAnswer)
+      if (deadline !== null && Date.now() >= deadline) {
         return res.status(409).json({ error: 'poll_closed' })
       }
     }

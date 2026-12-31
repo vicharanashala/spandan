@@ -51,6 +51,7 @@ export const createRoomSchema = z.object({
 // Room settings as saved from the Settings dialog (PUT /rooms/:id with { settings }). Ranges mirror
 // the dialog's own clamps (RoomSettingsModal.jsx) so a value the UI lets a teacher pick is never
 // rejected here; the schema exists to stop out-of-range values arriving by any other path.
+const AI_PROVIDER_IDS = ['minimax', 'openai', 'anthropic', 'google', 'groq', 'openrouter', 'nvidia']
 export const roomSettingsSchema = z.object({
   allowLateJoin: z.boolean().optional(),
   showResultsImmediately: z.boolean().optional(),
@@ -63,7 +64,9 @@ export const roomSettingsSchema = z.object({
   segmentTime: z.number().int().min(1).max(15).optional(),         // whole minutes; dialog 1-15
   questionsPerSegment: z.number().int().min(1).max(10).optional(), // dialog 1-10
   difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
-  questionProvider: z.enum(['minimax', 'openai', 'anthropic', 'google']).optional(),
+  questionProvider: z.enum(['auto', ...AI_PROVIDER_IDS]).optional(),
+  secondQuestionProvider: z.enum(['', ...AI_PROVIDER_IDS]).nullable().optional(), // '' = one generator only
+  launchMode: z.enum(['manual', 'auto']).optional(),
   questionTypeMix: z.object({
     MCQ: z.number().int().min(0).max(100).optional(),
     TF: z.number().int().min(0).max(100).optional(),

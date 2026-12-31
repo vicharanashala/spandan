@@ -52,6 +52,12 @@ const roomSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Question'
   },
+  // When currentQuestion was launched (server clock). Gives a refreshing student the seconds really
+  // left and lets POST /responses refuse answers once the poll's time is over.
+  currentQuestionLaunchedAt: {
+    type: Date,
+    default: null
+  },
   settings: {
     allowLateJoin: { type: Boolean, default: true },
     showResultsImmediately: { type: Boolean, default: true },
@@ -72,6 +78,8 @@ const roomSchema = new mongoose.Schema({
     questionsPerSegment: { type: Number, default: 5 },
     difficulty: { type: String, default: 'medium' },
     questionProvider: { type: String, default: 'minimax' },
+    // Optional second AI provider used at the same time as the first, for speed ('' = one only).
+    secondQuestionProvider: { type: String, default: '' },
     questionTypeMix: {
       MCQ: { type: Number, default: 0 },
       TF: { type: Number, default: 100 },
@@ -90,6 +98,16 @@ const roomSchema = new mongoose.Schema({
     // see the real names of the bottom anonymityPercent% (the same lowest-scorer slice the teacher
     // sees) appended to their masked top-N board. OFF (default) = students see only the masked top-N.
     revealBottomToStudents: { type: Boolean, default: false },
+    // --- Multi-Agent Question Generation settings ---
+    // When ON, question generation runs 3 AI agents (60%, 75%, 90%) instead of a single provider.
+    // The teacher sees all results and picks which question to launch.
+    multiAgentEnabled: { type: Boolean, default: false },
+    // Which agents to run when multi-agent is enabled. Subset of ['agent_1','agent_2','agent_3'].
+    activeAgents: { type: [String], default: ['agent_1', 'agent_2', 'agent_3'] },
+    // Who launches a multi-agent question: 'manual' = the teacher selects one of the agents'
+    // candidates; 'auto' = Agent 4's recommended question is launched automatically (the teacher
+    // can still cancel, and slots Agent 4 isn't confident about fall back to manual).
+    launchMode: { type: String, enum: ['manual', 'auto'], default: 'manual' },
     // Only meaningful while anonymousLeaderboard is ON. When ON, each student also sees their OWN row
     // (real name, rank and points, highlighted), even below the top N; everyone else stays masked and
     // nobody sees another student's name. OFF (default) = a student cannot locate themselves.

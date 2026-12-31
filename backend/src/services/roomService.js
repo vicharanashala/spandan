@@ -38,7 +38,9 @@ export const getRoomById = async (id) => {
 }
 
 export const getRoomByCode = async (code) => {
-  const room = await Room.findOne({ code: code.toUpperCase() }).populate('teacher', 'name')
+  const room = await Room.findOne({ code: code.toUpperCase() })
+    .populate('teacher', 'name')
+    .populate('currentQuestion')
   if (!room) {
     throw new Error('Room not found')
   }

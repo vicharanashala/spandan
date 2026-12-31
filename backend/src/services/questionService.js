@@ -4,6 +4,9 @@ import Question from '../models/Question.js'
 import Response from '../models/Response.js'
 import Room from '../models/Room.js'
 import { config, AI_PROVIDERS } from '../config.js'
+import { callGemini } from '../agents/geminiClient.js'
+import { callProviders, resolveProviders } from '../agents/providerRace.js'
+import { TEACHER_QUESTION_RULES } from '../agents/questionRules.js'
 import { answerKeyProblem } from './answerKey.js'
 
 // Re-export for convenience
@@ -174,95 +177,221 @@ export const getQuestionResults = async (questionId) => {
 
 // Question Type Mix helper
 function getQuestionTypeMix(numQuestions) {
-  const types = []
-  
-  if (numQuestions === 1) {
-    types.push('MCQ')
-  } else if (numQuestions === 2) {
-    types.push('MCQ', 'TF')
-  } else if (numQuestions === 3) {
-    types.push('MCQ', 'TF', 'MSQ')
-  } else {
-    const mcqCount = Math.round(numQuestions * 0.5)
-    const tfCount = Math.round(numQuestions * 0.3)
-    const msqCount = numQuestions - mcqCount - tfCount
-    
-    for (let i = 0; i < mcqCount; i++) types.push('MCQ')
-    for (let i = 0; i < tfCount; i++) types.push('TF')
-    for (let i = 0; i < msqCount; i++) types.push('MSQ')
-  }
-  
-  return types.slice(0, numQuestions)
+  return Array(numQuestions).fill('MCQ')
 }
 
 // Generate question types from provided mix percentages
 function generateFromMix(questionTypeMix, numQuestions) {
-  const { MCQ = 0, TF = 100, MSQ = 0 } = questionTypeMix
-  const total = MCQ + TF + MSQ
+  if (!questionTypeMix) {
+    return getQuestionTypeMix(numQuestions)
+  }
 
-  // Guard against an all-zero mix (avoids divide-by-zero → NaN counts)
+  const { MCQ = 0, TF = 0, MSQ = 0 } = questionTypeMix
+  const mcqVal = Number(MCQ) || 0
+  const tfVal = Number(TF) || 0
+  const msqVal = Number(MSQ) || 0
+  const total = mcqVal + tfVal + msqVal
+
   if (total <= 0) {
     return getQuestionTypeMix(numQuestions)
   }
 
-  const mcqCount = Math.round((MCQ / total) * numQuestions)
-  const tfCount = Math.round((TF / total) * numQuestions)
-  const msqCount = numQuestions - mcqCount - tfCount
-  
+  if (numQuestions === 1) {
+    const r = Math.random() * total
+    if (r < mcqVal) return ['MCQ']
+    if (r < mcqVal + tfVal) return ['TF']
+    return ['MSQ']
+  }
+
+  let mcqCount = Math.round((mcqVal / total) * numQuestions)
+  let tfCount = Math.round((tfVal / total) * numQuestions)
+  let msqCount = Math.round((msqVal / total) * numQuestions)
+
+  let currentTotal = mcqCount + tfCount + msqCount
+  while (currentTotal < numQuestions) {
+    if (mcqVal >= tfVal && mcqVal >= msqVal) mcqCount++
+    else if (tfVal >= msqVal) tfCount++
+    else msqCount++
+    currentTotal++
+  }
+  while (currentTotal > numQuestions) {
+    if (msqCount > 0) msqCount--
+    else if (tfCount > 0) tfCount--
+    else if (mcqCount > 0) mcqCount--
+    currentTotal--
+  }
+
   const types = []
   for (let i = 0; i < mcqCount; i++) types.push('MCQ')
   for (let i = 0; i < tfCount; i++) types.push('TF')
   for (let i = 0; i < msqCount; i++) types.push('MSQ')
-  
-  // Shuffle to mix them up nicely
+
   for (let i = types.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [types[i], types[j]] = [types[j], types[i]]
   }
-  
+
   return types.slice(0, numQuestions)
 }
 
-// Build prompt for question generation
-export function buildQuestionPrompt(transcript, questionTypes, difficulty) {
+// How many earlier questions from the room are shown to the model so it does not repeat them.
+export const MAX_PREVIOUS_QUESTIONS = 30
+
+export const TYPE_NAMES = { MCQ: 'MCQ (multiple choice)', TF: 'TF (True/False)', MSQ: 'MSQ (multiple select)' }
+
+// The JSON shape of each question type, shown to the model.
+const FORMAT_EXAMPLES = {
+  MCQ: `    {
+      "type": "MCQ",
+      "question": "The question text here?",
+      "options": [
+        { "text": "Option A", "isCorrect": true },
+        { "text": "Option B", "isCorrect": false },
+        { "text": "Option C", "isCorrect": false },
+        { "text": "Option D", "isCorrect": false }
+      ],
+      "answer": "A",
+      "explanation": "Brief explanation of the answer"
+    }`,
+  TF: `    {
+      "type": "TF",
+      "question": "The statement here?",
+      "options": [
+        { "text": "True", "isCorrect": true },
+        { "text": "False", "isCorrect": false }
+      ],
+      "answer": "True",
+      "explanation": "Brief explanation"
+    }`,
+  MSQ: `    {
+      "type": "MSQ",
+      "question": "The question here?",
+      "options": [
+        { "text": "Option A", "isCorrect": true },
+        { "text": "Option B", "isCorrect": false },
+        { "text": "Option C", "isCorrect": true },
+        { "text": "Option D", "isCorrect": false }
+      ],
+      "answer": ["A", "C"],
+      "explanation": "Brief explanation of which options are correct"
+    }`
+}
+
+// Build prompt for question generation.
+// options.previousQuestions — question texts already asked in this room (rule 7: no repetition).
+// options.turnedDown — [{ question, reason }] this agent's own questions that Agent 4 rejected.
+export function buildQuestionPrompt(transcript, questionTypes, difficulty, agentProfile = null, options = {}) {
+  const diff = String(difficulty || 'medium').toLowerCase()
+  const previousQuestions = (Array.isArray(options.previousQuestions) ? options.previousQuestions : [])
+    .map(q => String(q || '').replace(/\s+/g, ' ').trim().slice(0, 200))
+    .filter(Boolean)
+    .slice(-MAX_PREVIOUS_QUESTIONS)
+
+  let relativeHierarchy = '';
+  let bloomEmphasis = '';
+  let toughness = '';
+  let comprehension = '';
+  let sentenceLengthRule = '- One sentence each. Answerable in ~15 seconds.';
+
+  if (agentProfile === 'basic') {
+    relativeHierarchy = `DIFFICULTY TIER: LEVEL 1 of 3 (EASIEST).
+- This is the BASIC level: questions must be straightforward, direct, and foundational.
+- Direct definition or explicit fact check directly from the transcript text.
+- Must be the easiest of all three agents. No deceptive wording, no subtle traps.`;
+    bloomEmphasis = 'Focus purely on Remember and direct Understand levels. Straightforward definitions, key concepts, and clearly stated facts.';
+    toughness = 'Easiest tier: direct, clear comprehension. Anyone who paid basic attention should answer with ease.';
+    comprehension = '- Test direct comprehension using definitions, examples, and key points explicitly stated in the transcript.';
+    sentenceLengthRule = '- MUST be very short and concise (under 15 words if possible).';
+  } else if (agentProfile === 'intermediate') {
+    relativeHierarchy = `DIFFICULTY TIER: LEVEL 2 of 3 (MODERATE).
+- CRITICAL RULE: Intermediate MUST NOT be harder than Advanced!
+- It should test standard understanding: why a concept is used, what purpose it serves, or how two mentioned ideas relate.
+- Moderate difficulty: more thoughtful than Basic, but straightforward and fair.
+- DO NOT use tricky wording, deceptive technicalities, or subtle edge-case traps (those belong strictly to Advanced).`;
+    bloomEmphasis = 'Focus on Understand and Apply levels. Tests core purpose, main functionality, and clear relationships between ideas mentioned in the transcript.';
+    toughness = 'Moderate tier: tests solid understanding of what was taught without trick questions. Clearly easier and more direct than Advanced, but deeper than Basic.';
+    comprehension = '- Test understanding of the purpose or relationship of concepts directly stated in the transcript.';
+    sentenceLengthRule = '- One clear, balanced sentence.';
+  } else if (agentProfile === 'advanced') {
+    relativeHierarchy = `DIFFICULTY TIER: LEVEL 3 of 3 (HARDEST).
+- CRITICAL RULE: Advanced MUST unambiguously be the most challenging and thought-provoking question of the three agents!
+- It tests deep analytical precision: subtle distinctions (e.g. necessary vs sufficient conditions, defining criteria vs benefits), evaluating whether a nuanced statement strictly holds, or catching subtle misconceptions.
+- Must still use only the transcript vocabulary and context, but requires the highest cognitive precision.`;
+    bloomEmphasis = 'Focus on Analyze and Evaluate levels. Tests subtle boundaries, precise necessary conditions, or evaluating subtle misconceptions.';
+    toughness = 'Hardest tier: Requires careful analytical discernment. Must be clearly more challenging than both Basic and Intermediate.';
+    comprehension = '- Test analytical precision and subtle distinction strictly within the transcript concepts.';
+    sentenceLengthRule = '- One precise, carefully crafted sentence.';
+  } else {
+    // Normal single-agent mode behavior
+    bloomEmphasis = diff === 'easy'
+      ? 'Since difficulty is EASY, lean toward the Understand and Apply levels — but still test genuine comprehension and simple inference, never rote recall.'
+      : diff === 'hard'
+        ? 'Since difficulty is HARD, skew toward the Analyze and Evaluate levels — most questions should require multi-step reasoning or spotting a subtly flawed inference.'
+        : 'For MEDIUM difficulty, balance across Understand, Apply, Analyze and Evaluate, with a slight lean toward Analyze.'
+        
+    toughness = 'Genuinely thoughtful — it must make the student reason, never go out of context.';
+    comprehension = '- Test comprehension, inference and reasoning strictly based on the session content.';
+    sentenceLengthRule = '- One sentence each. Answerable in ~15 seconds.';
+  }
+
   const typeInstructions = questionTypes.map((type, index) => {
     switch (type) {
       case 'MCQ':
-        return `${index + 1}. MCQ: One-sentence question with 4 options (A–D), exactly ONE correct; the 3 distractors must be plausible misconceptions. Mark the correct answer.`
+        if (agentProfile === 'basic') return `${index + 1}. MCQ: A direct question with 4 options testing a core definition or fact from the transcript. Exactly ONE correct.`;
+        if (agentProfile === 'intermediate') return `${index + 1}. MCQ: A question with 4 options testing how or why a concept is used in the transcript. Clear and direct, not tricky. Exactly ONE correct.`;
+        if (agentProfile === 'advanced') return `${index + 1}. MCQ: A challenging question with 4 options testing precise analysis or subtle distinctions. Exactly ONE correct; distractors should be plausible misconceptions.`;
+        return `${index + 1}. MCQ: A question with 4 options (A–D), exactly ONE correct; the 3 distractors must be plausible misconceptions drawn strictly from the transcript context. Mark the correct answer.`
       case 'TF':
-        return `${index + 1}. T/F: A single-sentence statement that is a plausible-sounding but subtly right OR subtly wrong generalization/inference. Mark the correct answer.`
+        if (agentProfile === 'basic') return `${index + 1}. T/F: A short, direct factual statement explicitly stated in the transcript. Mark whether it is True or False.`;
+        if (agentProfile === 'intermediate') return `${index + 1}. T/F: A clear statement testing the core purpose or relationship of a concept from the transcript. Mark whether it is True or False. (Do not make it a tricky edge case; keep it clearly simpler than Advanced).`;
+        if (agentProfile === 'advanced') return `${index + 1}. T/F: A challenging statement testing a subtle distinction (such as necessary condition vs outcome) using the transcript's concepts. Mark whether it is True or False.`;
+        return `${index + 1}. T/F: A statement that is plausible-sounding but subtly right OR subtly wrong based strictly on the transcript. Mark the correct answer.`
       case 'MSQ':
-        return `${index + 1}. MSQ: One-sentence question with 2–4 correct options (out of 4–5); every unmarked option must be a plausible misconception. Mark ALL correct options.`
+        return `${index + 1}. MSQ: A question with 2–4 correct options (out of 4–5); all options must be strictly within the transcript context. Mark ALL correct options.`
       default:
         return ''
     }
   }).join('\n')
 
-  // Bloom emphasis follows the teacher-set difficulty (guides the model only; never saved/shown).
-  const diff = String(difficulty || 'medium').toLowerCase()
-  const bloomEmphasis = diff === 'easy'
-    ? 'Since difficulty is EASY, lean toward the Understand and Apply levels — but still test genuine comprehension and simple inference, never rote recall.'
-    : diff === 'hard'
-      ? 'Since difficulty is HARD, skew toward the Analyze and Evaluate levels — most questions should require multi-step reasoning or spotting a subtly flawed inference.'
-      : 'For MEDIUM difficulty, balance across Understand, Apply, Analyze and Evaluate, with a slight lean toward Analyze.'
+  // Show only the requested formats: an MCQ example in a True/False-only request invites an MCQ answer.
+  const usedTypes = Object.keys(FORMAT_EXAMPLES).filter(t => questionTypes.includes(t))
+  const formatExamples = usedTypes.map(t => FORMAT_EXAMPLES[t]).join(',\n')
+  const onlyTypes = `The teacher fixed these types. Use ONLY ${usedTypes.map(t => TYPE_NAMES[t]).join(' and ')} questions, whatever the difficulty level; a question of any other type is discarded.`
 
-  return `You are an expert educational assessment designer. Using ONLY the session content below, write ${questionTypes.length} high-quality quiz questions that test understanding and inference — NOT recall.
+  const previousBlock = previousQuestions.length > 0
+    ? `\nALREADY ASKED IN THIS ROOM (do NOT repeat these questions, and do not re-test the same concept with different wording):\n${previousQuestions.map(q => `- ${q}`).join('\n')}\n`
+    : ''
+  const turnedDown = options.turnedDown || []
+  const turnedDownBlock = turnedDown.length > 0
+    ? `\nYOUR EARLIER QUESTIONS THAT THE REVIEWER TURNED DOWN (write about a different idea from the session, and do not make the same mistake):\n${turnedDown.map(t => `- "${t.question}" — ${t.reason}`).join('\n')}\n`
+    : ''
+
+  return `You are an expert educational assessment designer. Using ONLY the session content below, write ${questionTypes.length} high-quality quiz questions.
 
 SESSION CONTENT:
 ${transcript}
 
-DIFFICULTY: ${difficulty.toUpperCase()}
+${agentProfile ? `${relativeHierarchy}` : `DIFFICULTY: ${difficulty.toUpperCase()}`}
 
 QUESTION TYPES (produce exactly these, in this order):
 ${typeInstructions}
+${onlyTypes}
 
 HOW TO WRITE GOOD QUESTIONS:
-- One sentence each. Answerable in ~15 seconds, but genuinely tough — it must make the student reason, never a simple fact lookup or a restatement of a line.
-- Test comprehension, inference and reasoning: rephrase a concept to check real understanding; introduce a NEW example/scenario and test whether the logic still holds; ask WHY something is true or false; or present a plausible generalization that is subtly wrong.
+${sentenceLengthRule}
+- ${toughness}
+${comprehension}
 - ${bloomEmphasis} (Bloom levels only guide YOU while writing — do not label or mention them anywhere in the output.)
-- Inference beyond what is explicitly stated is encouraged, as long as it is clearly supported by the content's own logic.
-- Distractors and false statements must target REAL misconceptions: intuitive and plausible, wrong only on careful thought — never obviously wrong.
+- STRICT CONTEXT AND VOCABULARY RULE: Every question, statement, and option MUST stay strictly within the context of the transcript. The words, terminology, and concepts in the question and options MUST be taken directly from the transcript. Do NOT introduce outside topics, external domains, or hypothetical scenarios not mentioned in the transcript.
+- Distractors and false statements must be plausible within the transcript's subject matter — never obviously wrong or completely out of context.
 - The "explanation" is a brief "why" that TEACHES: state what makes the answer correct and why the tempting alternative is wrong, in one or two sentences.
+
+${TEACHER_QUESTION_RULES}
+
+NO GIVEAWAYS: a question must not give away its own answer, or the answer to another question in the set. Leave out the numbers or facts that would let someone answer without having followed the session.
+  BAD:  "The number of schools (about 500) is larger than the number of colleges (about 800)."
+  GOOD: "The number of schools is larger than the number of colleges."
+${previousBlock}${turnedDownBlock}
 
 WORDING:
 - Write each question so it stands on its own as a direct subject-knowledge question.
@@ -274,40 +403,7 @@ WORDING:
 OUTPUT FORMAT (respond ONLY with valid JSON):
 {
   "questions": [
-    {
-      "type": "MCQ",
-      "question": "The question text here?",
-      "options": [
-        { "text": "Option A", "isCorrect": true },
-        { "text": "Option B", "isCorrect": false },
-        { "text": "Option C", "isCorrect": false },
-        { "text": "Option D", "isCorrect": false }
-      ],
-      "answer": "A",
-      "explanation": "Brief explanation of the answer"
-    },
-    {
-      "type": "TF",
-      "question": "The statement here?",
-      "options": [
-        { "text": "True", "isCorrect": true },
-        { "text": "False", "isCorrect": false }
-      ],
-      "answer": "True",
-      "explanation": "Brief explanation"
-    },
-    {
-      "type": "MSQ",
-      "question": "The question here?",
-      "options": [
-        { "text": "Option A", "isCorrect": true },
-        { "text": "Option B", "isCorrect": false },
-        { "text": "Option C", "isCorrect": true },
-        { "text": "Option D", "isCorrect": false }
-      ],
-      "answer": ["A", "C"],
-      "explanation": "Brief explanation of which options are correct"
-    }
+${formatExamples}
   ]
 }
 
@@ -315,37 +411,69 @@ IMPORTANT:
 - Respond ONLY with valid JSON, no markdown or additional text
 - EVERY question MUST have an "answer" field that names its correct option(s), matching the options marked "isCorrect": true: for MCQ one letter ("B"), for True/False "True" or "False", for MSQ a list of letters (["A", "C"]); letters follow the order of the options (A = first)
 - Make questions clear and unambiguous
-- Base every question ONLY on the session content; use no outside knowledge
-- Honor the specified DIFFICULTY level, but never drop to pure recall
-- For MCQ, the 3 wrong options must be plausible misconceptions (wrong only on careful thought), not obviously wrong
+- Base every question ONLY on the session content; use NO outside knowledge or external domains.
+- All vocabulary, terms, and subject matter in the questions must come directly from the transcript only. Do not go out of context.
 - For MSQ, ensure at least 2 options are correct
 - Ensure all options are distinct and that ONLY the marked option(s) are correct; every unmarked option must be a plausible but genuinely incorrect distractor, with no option that could be argued as an alternative correct answer
 - For True/False questions, balance the correct answers across the set — roughly half should be correct "True" and half correct "False"; do not make most statements True (or most False)`
 }
 
+// The type a question really is. Models write "T/F", "True/False" or "multiple choice", and sometimes
+// label a four-option question as True/False, so the options decide when they contradict the label.
+export function normalizeType(q, expectedType) {
+  const options = Array.isArray(q?.options) ? q.options : []
+  const texts = options.map(o => String(o?.text ?? o?.option ?? o ?? '').trim().toLowerCase().replace(/[.]$/, ''))
+  if (texts.length === 2 && texts.includes('true') && texts.includes('false')) return 'TF'
+  const label = String(q?.type || '').toUpperCase().replace(/[^A-Z]/g, '')
+  const type = /^(TF|TRUEFALSE|TRUEORFALSE|BOOLEAN)$/.test(label) ? 'TF'
+    : /^(MSQ|MULTISELECT|MULTIPLESELECT)/.test(label) ? 'MSQ'
+      : /^(MCQ|MULTIPLECHOICE|SINGLECHOICE)/.test(label) ? 'MCQ'
+        : expectedType || 'MCQ'
+  if (type === 'TF' && options.length > 2) return options.filter(o => o?.isCorrect || o?.correct).length > 1 ? 'MSQ' : 'MCQ'
+  return type
+}
+
+// Put each question in a slot of its own type (models sometimes change the order). Questions that fit
+// no slot fill the gaps, so the caller can see they have the wrong type; a missing one is null.
+export function fitToTypes(questions, questionTypes) {
+  const left = [...questions]
+  const slots = questionTypes.map(type => {
+    const at = left.findIndex(q => q.type === type)
+    return at >= 0 ? left.splice(at, 1)[0] : null
+  })
+  const filled = slots.map(q => q || left.shift() || null)
+  while (filled.length > 0 && !filled[filled.length - 1]) filled.pop()
+  return filled
+}
+
 // Parse questions from AI response
 export function parseQuestions(responseText, expectedTypes) {
   try {
-    let jsonStr = responseText
+    let jsonStr = typeof responseText === 'string' ? responseText : String(responseText ?? '')
     
-    const jsonMatch = responseText.match(/```(?:json)?\s*([\s\S]*?)\s*```/)
+    const jsonMatch = jsonStr.match(/```(?:json)?\s*([\s\S]*?)\s*```/)
     if (jsonMatch) {
       jsonStr = jsonMatch[1]
     }
     
-    const objMatch = jsonStr.match(/\{[\s\S]*\}/)
-    if (!objMatch) {
-      throw new Error('No JSON found in response')
+    // Find JSON array or object
+    const match = jsonStr.match(/(\{[\s\S]*\}|\[[\s\S]*\])/)
+    if (!match) {
+      throw new Error('No JSON object or array found in response')
     }
+
+    let rawJson = match[0]
+    // Clean trailing commas before closing braces/brackets (common LLM JSON error)
+    rawJson = rawJson.replace(/,\s*([\}\]])/g, '$1')
+
+    const parsed = JSON.parse(rawJson)
+    const questions = Array.isArray(parsed) ? parsed : (parsed.questions || [])
     
-    const parsed = JSON.parse(objMatch[0])
-    const questions = parsed.questions || []
-    
-    const mapped = questions.map((q, index) => ({
+    const mapped = questions.map((q, index) => ({ ...q, type: normalizeType(q, expectedTypes?.[index]) })).map((q, index) => ({
       id: `q_${Date.now()}_${index}`,
-      type: q.type || expectedTypes[index] || 'MCQ',
+      type: q.type,
       question: q.question || 'Question text missing',
-      options: applyAnswerField(parseOptions(q.options || [], q.type), q.answer, q.type || expectedTypes[index] || 'MCQ'),
+      options: applyAnswerField(parseOptions(q.options || [], q.type), q.answer, q.type || expectedTypes?.[index] || 'MCQ'),
       explanation: q.explanation || '',
       segmentIndex: 0,
       createdAt: new Date().toISOString()
@@ -427,51 +555,51 @@ export function parseOptions(options, type) {
   }))
 }
 
-// MiniMax API call
-async function generateWithMiniMax(prompt) {
-  const response = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${config.minimaxApiKey}`
-    },
-    body: JSON.stringify({
-      model: 'MiniMax-M2.7',
-      messages: [
-        {
-          role: 'user',
-          content: prompt
-        }
-      ],
-      temperature: 0.7,
-      max_tokens: 8000
-    })
+// Rule 5 (answer distribution), enforced in code because models tend to put the answer in A or B:
+// each single-answer MCQ's correct option is moved to a position drawn from shuffled rounds of
+// [A, B, C, D], so a set uses every position about equally with no fixed pattern; the distractors
+// are shuffled too. Multi-select options are shuffled; True/False keeps True, False. The answer key
+// is the isCorrect flag on each option, so it moves with the option.
+// plannedPositions (optional): a position (0–3) per question index. Multi-agent generation plans
+// one per SLOT and gives the same plan to all agents, so whichever agent's question is launched
+// for a slot, the launched set stays balanced.
+// types: the type of each slot. Returns a position per slot for MCQ slots (null for others), drawn
+// from shuffled rounds of [A, B, C, D] so the MCQs in a set use every position about equally.
+export function planAnswerPositions(types, rng = Math.random) {
+  let round = []
+  return (types || []).map(t => {
+    if (t !== 'MCQ') return null
+    if (round.length === 0) round = shuffleWith([0, 1, 2, 3], rng)
+    return round.pop()
   })
+}
 
-
-  if (!response.ok) {
-    const errorData = await response.text()
-    throw new Error(`MiniMax API error: ${response.status} - ${errorData}`)
+function shuffleWith(arr, rng) {
+  const a = [...arr]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]]
   }
+  return a
+}
 
-  const data = await response.json()
-  const choice = data.choices?.[0]
-  const content = choice?.message?.content || ''
-  const reasoning = choice?.message?.reasoning_content || ''
-  const finish = choice?.finish_reason
-  const usage = data.usage || {}
-  console.log(`[gen:minimax] finish=${finish} contentLen=${content.length} reasoningLen=${reasoning.length} completion_tokens=${usage.completion_tokens ?? '?'} reasoning_tokens=${usage.completion_tokens_details?.reasoning_tokens ?? '?'} prompt_tokens=${usage.prompt_tokens ?? '?'}`)
-  // The model normally returns the JSON answer in `content`. If `content` is empty (the reasoning
-  // model occasionally puts everything in `reasoning_content`), fall back to reasoning so a
-  // recoverable answer isn't lost. If BOTH are empty, log the full choice so it's diagnosable.
-  const text = content || reasoning
-  if (!text) {
-    console.error('[gen:minimax] EMPTY response (no content, no reasoning). finish=' + finish +
-      ' raw choice: ' + JSON.stringify(choice).slice(0, 1500))
-  } else if (!content && reasoning) {
-    console.warn(`[gen:minimax] content empty — falling back to reasoning_content (${reasoning.length} chars)`)
-  }
-  return text
+export function balanceAnswerPositions(questions, rng = Math.random, plannedPositions = null) {
+  const shuffle = (arr) => shuffleWith(arr, rng)
+  const planned = Array.isArray(plannedPositions)
+    ? plannedPositions
+    : planAnswerPositions((questions || []).map(q => (q?.type === 'MSQ' || q?.type === 'TF' ? q.type : 'MCQ')), rng)
+  return (questions || []).map((q, i) => {
+    const options = Array.isArray(q?.options) ? q.options : []
+    if (q?.type === 'TF' || options.length < 2) return q
+    const correct = options.filter(o => o.isCorrect)
+    if (q.type !== 'MSQ' && options.length === 4 && correct.length === 1) {
+      const distractors = shuffle(options.filter(o => !o.isCorrect))
+      const target = Number.isInteger(planned[i]) && planned[i] >= 0 && planned[i] <= 3 ? planned[i] : Math.floor(rng() * 4)
+      distractors.splice(target, 0, correct[0])
+      return { ...q, options: distractors }
+    }
+    return { ...q, options: shuffle(options) }
+  })
 }
 
 // OpenAI API call
@@ -535,42 +663,21 @@ async function generateWithAnthropic(prompt, model = 'claude-sonnet-4-20250514')
   return data.content?.[0]?.text || ''
 }
 
-// Google Gemini API call
-async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.googleApiKey}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            {
-              text: prompt
-            }
-          ]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 8000
-      }
-    })
-  })
+// Google Gemini (and 'auto') go through the shared multi-agent client, which tries the current
+// Gemini models in order and skips retired or out-of-quota ones. The old direct call here was
+// pinned to gemini-2.0-flash, which Google retired (every request returned 404).
+async function generateWithSharedClient(prompt, provider) {
+  return callGemini({ userPrompt: prompt, provider })
+}
 
-  if (!response.ok) {
-    const errorData = await response.text()
-    throw new Error(`Google API error: ${response.status} - ${errorData}`)
-  }
-
-  const data = await response.json()
-  return data.candidates?.[0]?.content?.parts?.[0]?.text || ''
+// Two providers at once (or Auto): the first answer wins, so one slow provider doesn't hold us up.
+async function generateWithProviders(prompt, providers, numQuestions) {
+  return callProviders({ userPrompt: prompt, providers, liteBackupAfterMs: 10000, maxTokens: 2000 + 200 * numQuestions })
 }
 
 // Main question generation function
 export async function generateQuestions(transcript, cfg) {
-  const { numQuestions = 2, difficulty = 'medium', provider = 'minimax', questionTypeMix = null } = cfg || {}
+  const { numQuestions = 2, difficulty = 'medium', provider = 'minimax', secondProvider = null, questionTypeMix = null, previousQuestions = [] } = cfg || {}
 
   if (!transcript || transcript.trim().length === 0) {
     throw new Error('Transcript is required')
@@ -580,37 +687,81 @@ export async function generateQuestions(transcript, cfg) {
   const questionTypes = questionTypeMix 
     ? generateFromMix(questionTypeMix, numQuestions)
     : getQuestionTypeMix(numQuestions)
-  const prompt = buildQuestionPrompt(transcript, questionTypes, difficulty)
 
   console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
 
-  let responseText
+  const providers = resolveProviders(provider, secondProvider)
+  const together = provider === 'auto' || (secondProvider && providers.length > 1)
 
-  switch (provider) {
-    case 'minimax':
-      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-      responseText = await generateWithMiniMax(prompt)
-      break
-    case 'openai':
-      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
-      responseText = await generateWithOpenAI(prompt)
-      break
-    case 'anthropic':
-      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
-      responseText = await generateWithAnthropic(prompt)
-      break
-    case 'google':
-      if (!config.googleApiKey) throw new Error('Google API key not configured')
-      responseText = await generateWithGoogle(prompt)
-      break
-    default:
-      throw new Error(`Unknown provider: ${provider}`)
+  const ask = async (types) => {
+    const prompt = buildQuestionPrompt(transcript, types, difficulty, null, { previousQuestions })
+    let responseText
+    try {
+      switch (together ? 'auto' : provider) {
+        case 'minimax':
+          if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'minimax')
+          break
+        case 'openai':
+          if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
+          responseText = await generateWithOpenAI(prompt)
+          break
+        case 'anthropic':
+          if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
+          responseText = await generateWithAnthropic(prompt)
+          break
+        case 'google':
+          if (!config.googleApiKey) throw new Error('Google API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'google')
+          break
+        case 'groq':
+          if (!config.groqApiKey) throw new Error('Groq API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'groq')
+          break
+        case 'openrouter':
+          if (!config.openrouterApiKey) throw new Error('OpenRouter API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'openrouter')
+          break
+        case 'nvidia':
+          if (!config.nvidiaApiKey) throw new Error('NVIDIA API key not configured')
+          responseText = await generateWithSharedClient(prompt, 'nvidia')
+          break
+        case 'auto':
+          responseText = await generateWithProviders(prompt, providers, numQuestions)
+          break
+        default:
+          throw new Error(`Unknown provider: ${provider}`)
+      }
+    } catch (err) {
+      // The room's chosen provider failed (e.g. the Samagama MiniMax gateway now answers 404, or
+      // OpenAI has no credits). Rather than fail the teacher's request, fall back to the shared client
+      // (Gemini first, then any other working provider). 'google'/'auto' already used that client.
+      if (provider === 'google' || together) throw err
+      console.warn(`[gen] ${provider} failed (${err.message.split('\n')[0].slice(0, 160)}); falling back to Gemini/auto`)
+      try {
+        responseText = await generateWithSharedClient(prompt, 'auto')
+      } catch (fallbackErr) {
+        throw new Error(`${provider} failed: ${err.message.split('\n')[0].slice(0, 200)}. Fallback also failed: ${fallbackErr.message}`)
+      }
+    }
+
+    console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
+    return fitToTypes(parseQuestions(responseText, types), types)
   }
 
-  console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
-  const questions = parseQuestions(responseText, questionTypes)
+  // Only the teacher's question types are returned: a slot answered with another type is asked for
+  // once more, then left out.
+  let slots = await ask(questionTypes)
+  const wrong = slots.map((q, i) => (q?.type === questionTypes[i] ? -1 : i)).filter(i => i >= 0)
+  if (wrong.length > 0) {
+    console.warn(`[gen] ${wrong.length} question(s) missing or of a type that was not requested; asking again for those`)
+    const again = await ask(wrong.map(i => questionTypes[i])).catch(() => [])
+    const wanted = (q, i) => (q?.type === questionTypes[i] ? q : null)
+    slots = slots.map((q, i) => wanted(q, i) || wanted(again[wrong.indexOf(i)], i)).filter(Boolean)
+  }
+  const questions = balanceAnswerPositions(slots)
   if (questions.length === 0) {
-    console.error(`[gen] parsed 0 questions from a ${responseText?.length || 0}-char ${provider} response (numQuestions=${numQuestions}, transcript=${transcript.length} chars) — see [gen:parse-fail] above for the raw text`)
+    console.error(`[gen] no usable questions from ${provider} (numQuestions=${numQuestions}, transcript=${transcript.length} chars) — see any [gen:parse-fail] above for the raw text`)
   } else {
     console.log(`Generated ${questions.length} questions successfully`)
   }

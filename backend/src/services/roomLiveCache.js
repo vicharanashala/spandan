@@ -1,4 +1,4 @@
-// Shared per-room "live state" cache — { currentQuestion, endedAt, scoringCorrectnessPercent } — used
+// Shared per-room "live state" cache — { currentQuestion, launchedAt, endedAt, scoringCorrectnessPercent } — used
 // by POST /responses to decide whether a poll is still answerable (Phase 3 response-window enforcement)
 // and how to split its points (services/scoring.js) WITHOUT a Mongo read on every submit. The values live
 // in Redis (shared across both prod instances), so they stay consistent without any in-process
@@ -6,7 +6,7 @@
 //
 // Correctness by design — the LAUNCH writes the live-poll value, the SETTINGS SAVE writes the split, and
 // the ROOM-END deletes both:
-//   * setRoomLive(roomId, questionId, split) — on every poll launch: SET {currentQuestion, endedAt:null};
+//   * setRoomLive(roomId, questionId, launchedAt, split) — on every poll launch: SET {currentQuestion, launchedAt, endedAt:null};
 //                                        seed the split key only if absent (SET NX)
 //   * setRoomScoring(roomId, split)    — on a scoring-split save: SET the split key (newest value wins)
 //   * invalidateRoomLive(roomId)       — on room end: DEL both (next read falls back to fresh Mongo)
@@ -28,13 +28,13 @@ const TTL_SEC = Number(process.env.ROOM_LIVE_CACHE_TTL_SEC) || 7200 // 2h backst
 
 // Poll launched → room is live and this is the current question. The split is seeded only if no save has
 // written one (NX); its TTL is refreshed either way.
-export async function setRoomLive(roomId, questionId, scoringCorrectnessPercent) {
+export async function setRoomLive(roomId, questionId, launchedAt, scoringCorrectnessPercent) {
   if (!isRedisReady()) return
   try {
     const client = getRedisClient()
     await client.set(
       KEY(roomId),
-      JSON.stringify({ currentQuestion: String(questionId), endedAt: null }),
+      JSON.stringify({ currentQuestion: String(questionId), launchedAt: launchedAt || null, endedAt: null }),
       { EX: TTL_SEC }
     )
     if (scoringCorrectnessPercent != null) {
@@ -79,14 +79,15 @@ export async function getRoomLive(Room, roomId) {
           const r = await Room.findById(roomId).select('settings.scoringCorrectnessPercent').lean()
           split = r?.settings?.scoringCorrectnessPercent ?? null
         }
-        return { currentQuestion: o.currentQuestion || null, endedAt: o.endedAt || null, scoringCorrectnessPercent: split }
+        return { currentQuestion: o.currentQuestion || null, launchedAt: o.launchedAt || null, endedAt: o.endedAt || null, scoringCorrectnessPercent: split }
       }
     } catch { /* fall through to Mongo */ }
   }
-  const room = await Room.findById(roomId).select('currentQuestion endedAt settings.scoringCorrectnessPercent').lean()
+  const room = await Room.findById(roomId).select('currentQuestion currentQuestionLaunchedAt endedAt settings.scoringCorrectnessPercent').lean()
   if (!room) return null
   return {
     currentQuestion: room.currentQuestion ? String(room.currentQuestion) : null,
+    launchedAt: room.currentQuestionLaunchedAt || null,
     endedAt: room.endedAt || null,
     scoringCorrectnessPercent: room.settings?.scoringCorrectnessPercent ?? null
   }

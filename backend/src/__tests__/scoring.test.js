@@ -96,7 +96,7 @@ describe('getRoomLive carries the split (Mongo fallback, Redis off in tests)', (
     const Room = fakeRoom({ currentQuestion: 'q1', endedAt: null, settings: { scoringCorrectnessPercent: 65 } })
     const live = await getRoomLive(Room, 'r1')
     expect(fakeRoom.fields).toContain('settings.scoringCorrectnessPercent')
-    expect(live).toEqual({ currentQuestion: 'q1', endedAt: null, scoringCorrectnessPercent: 65 })
+    expect(live).toEqual({ currentQuestion: 'q1', launchedAt: null, endedAt: null, scoringCorrectnessPercent: 65 })
   })
 
   it('an old room without the setting gives null (scored as 80 / 20)', async () => {

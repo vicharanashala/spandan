@@ -17,10 +17,18 @@ export const config = {
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   googleApiKey: process.env.GOOGLE_API_KEY || '',
+  groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+  openrouterApiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
+  nvidiaApiKey: (process.env.NVIDIA_API_KEY || '').trim(),
   nodeEnv: process.env.NODE_ENV || 'development'
 }
 
 export const AI_PROVIDERS = {
+  auto: {
+    name: 'Auto (Smart Fallback)',
+    enabled: true,
+    icon: '⚡'
+  },
   minimax: {
     name: 'MiniMax',
     enabled: !!config.minimaxApiKey,
@@ -40,5 +48,20 @@ export const AI_PROVIDERS = {
     name: 'Gemini',
     enabled: !!config.googleApiKey,
     icon: '🔴'
+  },
+  groq: {
+    name: 'Groq',
+    enabled: !!config.groqApiKey,
+    icon: '🟣'
+  },
+  openrouter: {
+    name: 'OpenRouter',
+    enabled: !!config.openrouterApiKey,
+    icon: '🟡'
+  },
+  nvidia: {
+    name: 'NVIDIA',
+    enabled: !!config.nvidiaApiKey,
+    icon: '🟩'
   }
 }

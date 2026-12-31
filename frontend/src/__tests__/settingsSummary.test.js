@@ -17,6 +17,7 @@ describe('settingsDetails', () => {
   it('lists difficulty, points and the generator by name', () => {
     expect(settingsDetails({ difficulty: 'medium', points: 100, questionProvider: 'minimax' })).toBe('Medium · 100 points · MiniMax')
     expect(settingsDetails({ difficulty: 'hard', points: 1, questionProvider: 'anthropic' })).toBe('Hard · 1 point · Claude')
+    expect(settingsDetails({ difficulty: 'medium', points: 100, questionProvider: 'minimax', secondQuestionProvider: 'groq' })).toBe('Medium · 100 points · MiniMax + Groq')
   })
   it('falls back to MiniMax, and shows an unknown generator as stored', () => {
     expect(settingsDetails({ difficulty: 'easy', points: 50 })).toBe('Easy · 50 points · MiniMax')
