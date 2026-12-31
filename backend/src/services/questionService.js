@@ -401,10 +401,24 @@ export function parseOptions(options, type) {
     ]
   }
 
-  return options.map(opt => ({
+  const parsed = options.map(opt => ({
     text: opt.text || opt.option || 'Unknown',
     isCorrect: opt.isCorrect || opt.correct || false
   }))
+
+  // LLMs tend to put the correct MCQ/MSQ option first (or close to it); shuffle so the correct
+  // answer's position doesn't give it away. TF is excluded above — True/False always keeps that order.
+  return shuffleOptions(parsed)
+}
+
+// Fisher-Yates, in place on a copy.
+function shuffleOptions(options) {
+  const shuffled = [...options]
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+  }
+  return shuffled
 }
 
 // MiniMax API call
