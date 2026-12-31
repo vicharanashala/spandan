@@ -1572,6 +1572,21 @@ function RoomDetailPage() {
     logQuestionReviews(room?._id, entries)
   }
 
+  // Pushes a question live with a couple of retries. Covers the brief (sub-second) window right after
+  // a socket reconnect where the server hasn't finished re-verifying this socket as the room's host yet
+  // — the launch would otherwise be silently dropped with no way to resend it (the approval popup locks
+  // a question's button the instant it's clicked, so there is no "click again" for a failed launch).
+  const emitNewQuestionWithRetry = (question, { retries = 2, delayMs = 1000 } = {}) => new Promise((resolve) => {
+    const attempt = (triesLeft) => {
+      socket.timeout(5000).emit('new_question', { roomCode: room.code, question }, (err, res) => {
+        if (!err && res?.ok) return resolve(true)
+        if (triesLeft > 0) return setTimeout(() => attempt(triesLeft - 1), delayMs)
+        resolve(false)
+      })
+    }
+    attempt(retries)
+  })
+
   const handleApproveQuestion = async (question, meta) => {
     try {
       const response = await fetch(`${API_URL}/questions`, {
@@ -1600,10 +1615,8 @@ function RoomDetailPage() {
 
         // Emit to students via socket
         if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
+          const delivered = await emitNewQuestionWithRetry(data.question)
+          if (!delivered) showAlert('This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.', { title: "Didn't reach students", tone: 'warning' })
         }
       }
     } catch (error) {
@@ -1635,8 +1648,12 @@ function RoomDetailPage() {
       const data = await response.json().catch(() => ({}))
       if (!response.ok) { loadBank(); return { ok: false, error: data.error || 'The question could not be launched' } }
       setGeneratedQuestions(prev => [data.question, ...prev])
-      if (socket && isConnected) socket.emit('new_question', { roomCode: room.code, question: data.question })
+      let delivered = true
+      if (socket && isConnected) {
+        delivered = await emitNewQuestionWithRetry(data.question)
+      }
       loadBank()
+      if (!delivered) return { ok: false, error: 'This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.' }
       return { ok: true }
     } catch (error) {
       console.error('[BANK] Launch failed:', error)
@@ -1713,10 +1730,8 @@ function RoomDetailPage() {
         setGeneratedQuestions(prev => [data.question, ...prev])
 
         if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
+          const delivered = await emitNewQuestionWithRetry(data.question)
+          if (!delivered) showAlert('This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.', { title: "Didn't reach students", tone: 'warning' })
         }
       }
     } catch (error) {
@@ -1763,10 +1778,8 @@ function RoomDetailPage() {
         console.log('Emitting new_question event:', { roomCode: room.code, question: data.question })
         console.log('Socket connected:', !!socket, 'isConnected:', isConnected, 'isRoomJoined:', isRoomJoined)
         if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
+          const delivered = await emitNewQuestionWithRetry(data.question)
+          if (!delivered) showAlert('This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.', { title: "Didn't reach students", tone: 'warning' })
           console.log('new_question event emitted successfully')
         } else {
           console.error('Socket not available or not connected:', { socket: !!socket, isConnected })
