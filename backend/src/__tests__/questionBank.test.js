@@ -240,6 +240,19 @@ describe('Question Bank', () => {
       expect(res.status).toBe(201)
     })
 
+    it('a question without a valid answer key is refused (400) and a bank draft stays waiting', async () => {
+      const bad = await post('/api/questions', { roomId: String(room._id), type: 'TF', question: 'Unmarked', options: [{ text: 'True', isCorrect: false }, { text: 'False', isCorrect: false }] })
+      expect(bad.status).toBe(400)
+      expect(bad.body.code).toBe('ANSWER_KEY')
+      expect(bad.body.error).toMatch(/no correct answer marked/)
+      const msq = await post('/api/questions', { roomId: String(room._id), type: 'MSQ', question: 'One tick', options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: false }, { text: 'C', isCorrect: false }] })
+      expect(msq.status).toBe(400)
+      const d = await QuestionDraft.findOne({ roomId: room._id, status: 'new' }).lean()
+      const unmarked = d.options.map((o) => ({ text: o.text, isCorrect: false }))
+      expect((await launch(d, { options: unmarked })).status).toBe(400)
+      expect((await QuestionDraft.findById(d._id)).status).toBe('new') // not claimed, can still be fixed and launched
+    })
+
     it('ending the room marks waiting questions unused and logs them', async () => {
       const waiting = await QuestionDraft.countDocuments({ roomId: room._id, status: 'new' })
       expect(waiting).toBeGreaterThan(0)

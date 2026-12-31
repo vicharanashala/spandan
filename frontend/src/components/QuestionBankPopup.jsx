@@ -4,6 +4,7 @@ import { Library, Check, Pencil, X, RefreshCw, ChevronDown, ChevronRight, Timer 
 import { Ico } from './icons'
 import RingClassButton from './RingClassButton'
 import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
+import { answerKeyProblem } from '../lib/answerKey'
 
 // Question Bank popup (Session Mode "Question Bank"). Lists EVERY question of the room, grouped by segment,
 // latest segment first. Waiting questions can be edited, launched (one at a time: students hold one live
@@ -46,6 +47,8 @@ function QuestionBankPopup({ segments = [], loading = false, readOnly = false, o
   const [busy, setBusy] = useState(() => new Set()) // draftIds being launched / rejected
   const [openTranscripts, setOpenTranscripts] = useState(() => new Set())
   const [notice, setNotice] = useState('')
+  // draft ids whose Launch was refused for a missing / invalid answer key (message shown on the card until fixed)
+  const [keyTried, setKeyTried] = useState(() => new Set())
   const timer = useLiveQuestionTimer(() => {})
 
   // Escape: leaves edit mode first, otherwise closes, like the X.
@@ -77,6 +80,8 @@ function QuestionBankPopup({ segments = [], loading = false, readOnly = false, o
 
   const launch = async (q) => {
     const id = String(q._id)
+    // No valid answer key -> do not launch; the question stays waiting with a message on its card until fixed
+    if (answerKeyProblem(current(q))) { setKeyTried(prev => new Set(prev).add(id)); return }
     setBusyFor([id], true)
     setNotice('')
     const res = await launchOne(q)
@@ -197,6 +202,11 @@ function QuestionBankPopup({ segments = [], loading = false, readOnly = false, o
                         )}
                       </div>
                     </div>
+                    {actionable && keyTried.has(id) && answerKeyProblem(current(q)) && (
+                      <div role="alert" data-testid="answer-key-problem" style={{ marginTop: '10px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid #fca5a5', color: '#b91c1c', fontSize: '13px' }}>
+                        {answerKeyProblem(current(q))}
+                      </div>
+                    )}
                     {actionable && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'flex-end', marginTop: '10px' }}>
                         <button type="button" disabled={isBusy} onClick={() => setEditingId(editingId === id ? null : id)} style={pill('transparent', 'var(--text-secondary)', 'var(--border-color)')}>

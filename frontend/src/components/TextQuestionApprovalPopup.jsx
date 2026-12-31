@@ -7,6 +7,7 @@ import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
 import RingClassButton from './RingClassButton'
+import { answerKeyProblem } from '../lib/answerKey'
 
 function TextQuestionApprovalPopup({
   questions,
@@ -27,6 +28,8 @@ function TextQuestionApprovalPopup({
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
   const [status, setStatus] = useState({}) // index -> 'launched' | 'rejected'
   const [isEditing, setIsEditing] = useState(false)
+  // index -> true once launch was refused for a missing / invalid answer key (message shown until fixed)
+  const [keyTried, setKeyTried] = useState({})
   const defaultTimeToAnswer = 30
 
   useEffect(() => {
@@ -34,6 +37,7 @@ function TextQuestionApprovalPopup({
     setCurrentIndex(0)
     setStatus({})
     setRemoteBy({})
+    setKeyTried({})
   }, [questions])
 
   // Review log: `questions` keeps each question exactly as generated (edits only touch
@@ -139,6 +143,8 @@ function TextQuestionApprovalPopup({
 
   const launchQuestion = () => {
     if (!currentQuestion || status[currentIndex]) return // never launch the same question twice
+    // No valid answer key -> do not launch; the question stays in review with a message until fixed
+    if (answerKeyProblem(currentQuestion)) { setKeyTried(prev => ({ ...prev, [currentIndex]: true })); return }
     setStatus(prev => ({ ...prev, [currentIndex]: 'launched' }))
     // Start (or replace) the timer when the question is launched
     timer.start(currentIndex, currentQuestion.timeToAnswer || defaultTimeToAnswer)
@@ -425,6 +431,11 @@ function TextQuestionApprovalPopup({
 
         {/* Action Buttons (fixed at the bottom so they never scroll out of view) */}
         <div style={{ flexShrink: 0, padding: '14px 24px 24px', borderTop: '1px solid var(--border-color)' }}>
+        {keyTried[currentIndex] && answerKeyProblem(currentQuestion) && (
+          <div role="alert" data-testid="answer-key-problem" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid #fca5a5', color: '#b91c1c', fontSize: '13px' }}>
+            {answerKeyProblem(currentQuestion)}
+          </div>
+        )}
         {currentStatus ? (
           // Already launched or rejected - show only "Next" button (blue)
           <button

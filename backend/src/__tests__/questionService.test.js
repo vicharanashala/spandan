@@ -1,7 +1,7 @@
 // Unit tests for the pure question-generation helpers: the prompt builder and the
 // model-response parser. These guard the quality rules (no meta-reference leaks,
 // difficulty-driven Bloom emphasis) and the JSON parsing/normalization.
-import { buildQuestionPrompt, parseQuestions, parseOptions } from '../services/questionService.js'
+import { buildQuestionPrompt, parseQuestions, parseOptions, applyAnswerField } from '../services/questionService.js'
 
 describe('buildQuestionPrompt', () => {
   const transcript = 'The O-ring contracted in the cold and let gas leak, destroying the shuttle.'
@@ -87,9 +87,28 @@ describe('parseQuestions', () => {
   })
 
   it('falls back to the expected type when the model omits it', () => {
-    const raw = JSON.stringify({ questions: [{ question: 'Q?', options: [], explanation: '' }] })
+    const raw = JSON.stringify({ questions: [{ question: 'Q?', options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: true }, { text: 'C', isCorrect: false }], explanation: '' }] })
     const out = parseQuestions(raw, ['MSQ'])
     expect(out[0].type).toBe('MSQ')
+  })
+
+  it('drops questions without a valid answer key and keeps the rest', () => {
+    const ok = { type: 'MCQ', question: 'Kept?', options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: false }] }
+    const raw = JSON.stringify({ questions: [
+      ok,
+      { type: 'TF', question: 'Nothing marked', options: [{ text: 'True', isCorrect: false }, { text: 'False', isCorrect: false }] },
+      { type: 'MCQ', question: 'Two marked', options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: true }] },
+      { type: 'MSQ', question: 'One ticked', options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: false }, { text: 'C', isCorrect: false }] },
+      { type: 'MCQ', question: 'No options', options: [] },
+      { type: 'TF', question: 'Odd pair', options: [{ text: 'Yes', isCorrect: true }, { text: 'No', isCorrect: false }] }
+    ] })
+    const out = parseQuestions(raw, ['MCQ'])
+    expect(out.map(q => q.question)).toEqual(['Kept?'])
+  })
+
+  it('returns [] when every question lacks a valid answer key', () => {
+    const raw = JSON.stringify({ questions: [{ type: 'TF', question: 'Nothing marked', options: [{ text: 'True' }, { text: 'False' }] }] })
+    expect(parseQuestions(raw, ['TF'])).toEqual([])
   })
 })
 
@@ -115,9 +134,61 @@ describe('parseOptions', () => {
     expect(out.filter(o => o.isCorrect).map(o => o.text)).toEqual(['A', 'C'])
   })
 
-  it('provides a safe default when MCQ options are missing/too few', () => {
-    const out = parseOptions([], 'MCQ')
-    expect(out).toHaveLength(4)
-    expect(out.filter(o => o.isCorrect)).toHaveLength(1)
+  it('never invents options or a correct answer when MCQ options are missing/too few', () => {
+    expect(parseOptions([], 'MCQ')).toEqual([])
+    expect(parseOptions([{ text: 'Only one', isCorrect: true }], 'MCQ')).toEqual([])
+  })
+
+  it('never guesses that True is correct for a True/False the model left unmarked or odd', () => {
+    expect(parseOptions([{ text: 'True' }, { text: 'False' }], 'TF').filter(o => o.isCorrect)).toHaveLength(0)
+    expect(parseOptions([{ text: 'Yes', isCorrect: true }, { text: 'No' }], 'TF').filter(o => o.isCorrect)).toHaveLength(0)
+  })
+
+  it('counts only a real true as correct (not the string "false")', () => {
+    const out = parseOptions([{ text: 'A', isCorrect: 'false' }, { text: 'B', correct: true }], 'MCQ')
+    expect(out.map(o => o.isCorrect)).toEqual([false, true])
+  })
+})
+
+describe('answer field (the model names the answer separately)', () => {
+  const opts = (...marks) => marks.map((m, i) => ({ text: String.fromCharCode(65 + i) + 'x', isCorrect: m }))
+
+  it('asks the model for an "answer" field for every type', () => {
+    const p = buildQuestionPrompt('t', ['MCQ', 'TF', 'MSQ'], 'medium')
+    expect(p).toMatch(/MUST have an "answer" field/)
+    expect(p).toContain('"answer": "A"')
+    expect(p).toContain('"answer": "True"')
+    expect(p).toContain('"answer": ["A", "C"]')
+  })
+
+  it('rescues a True/False the model left unmarked', () => {
+    const raw = JSON.stringify({ questions: [{ type: 'TF', question: 'Q', options: [{ text: 'True' }, { text: 'False' }], answer: 'False' }] })
+    const out = parseQuestions(raw, ['TF'])
+    expect(out).toHaveLength(1)
+    expect(out[0].options).toEqual([{ text: 'True', isCorrect: false }, { text: 'False', isCorrect: true }])
+  })
+
+  it('reads letters, lists, "Option B", "B)" and the option text', () => {
+    expect(applyAnswerField(opts(false, false, false), 'B', 'MCQ').map(o => o.isCorrect)).toEqual([false, true, false])
+    expect(applyAnswerField(opts(false, false, false), 'Option C', 'MCQ').map(o => o.isCorrect)).toEqual([false, false, true])
+    expect(applyAnswerField(opts(false, false, false), 'b)', 'MCQ').map(o => o.isCorrect)).toEqual([false, true, false])
+    expect(applyAnswerField(opts(false, false, false), 'Cx', 'MCQ').map(o => o.isCorrect)).toEqual([false, false, true])
+    expect(applyAnswerField(opts(false, false, false, false), ['A', 'C'], 'MSQ').map(o => o.isCorrect)).toEqual([true, false, true, false])
+    expect(applyAnswerField([{ text: 'True', isCorrect: false }, { text: 'False', isCorrect: false }], true, 'TF').map(o => o.isCorrect)).toEqual([true, false])
+  })
+
+  it('the field decides when it disagrees with the ticks', () => {
+    expect(applyAnswerField(opts(true, false, false), 'C', 'MCQ').map(o => o.isCorrect)).toEqual([false, false, true])
+  })
+
+  it('keeps the ticks when the field is missing or unreadable', () => {
+    for (const a of [undefined, null, '', 'Z', 'not an option', ['A', 'Q']]) {
+      expect(applyAnswerField(opts(false, true, false), a, 'MCQ').map(o => o.isCorrect)).toEqual([false, true, false])
+    }
+  })
+
+  it('a field that breaks the rule still gets the question dropped', () => {
+    const raw = JSON.stringify({ questions: [{ type: 'MSQ', question: 'Q', options: opts(true, true, false), answer: ['A'] }] })
+    expect(parseQuestions(raw, ['MSQ'])).toEqual([])
   })
 })

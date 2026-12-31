@@ -3,6 +3,7 @@ import { PenLine, Timer, X, Check, Rocket } from 'lucide-react'
 import { Ico } from './icons'
 import { showAlert } from '../lib/appDialog'
 import RingClassButton from './RingClassButton'
+import { answerKeyProblem } from '../lib/answerKey'
 
 // onRing / classChimeOn: Question Bank mode only (Ring class in the header); omitted in Review mode.
 function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ', onRing = null, classChimeOn = true }) {
@@ -99,6 +100,17 @@ function CreateQuestionOverlay({ isOpen, onClose, onLaunch, defaultType = 'MCQ',
     const filledOptions = options.filter(o => o.text.trim())
     if (filledOptions.length < 2) {
       showAlert('Add at least 2 answer options before launching.', { title: 'Not enough options', tone: 'warning' })
+      return
+    }
+
+    // Check the answer key on the options exactly as they will be sent (empty options are dropped, so a
+    // tick on an empty option would otherwise leave the question with no correct answer).
+    const finalOptions = questionType === 'TF'
+      ? [{ text: 'True', isCorrect: options[0].isCorrect }, { text: 'False', isCorrect: options[1].isCorrect }]
+      : filledOptions
+    const keyProblem = answerKeyProblem({ type: questionType, options: finalOptions }, { inEditor: true })
+    if (keyProblem) {
+      showAlert(keyProblem, { title: 'Check the answer', tone: 'warning' })
       return
     }
 

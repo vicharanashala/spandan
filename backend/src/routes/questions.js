@@ -8,6 +8,7 @@ import { claimLaunch, claimRejection, releaseLaunch, hostsChannel, getSharedBatc
 import { logApproval, logDecisions } from '../services/questionReviewService.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
 import { claimDraft, linkDraft, releaseDraft, notifyHosts } from '../services/questionBankService.js'
+import { answerKeyProblem } from '../services/answerKey.js'
 
 const router = express.Router()
 
@@ -180,6 +181,13 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
     // render time, so entity-encoding here is unnecessary and would show
     // literally (e.g. &quot;) on the student side.
     const sanitizedData = stripObject({ roomId, type, question, options, explanation, timeToAnswer, points, status, segmentIndex })
+
+    // No question reaches students without a valid answer key (the launch screens check this too;
+    // this also stops an old open tab)
+    const keyProblem = answerKeyProblem(sanitizedData)
+    if (keyProblem) {
+      return res.status(400).json({ error: `This question ${keyProblem}. Please fix the answers before launching.`, code: 'ANSWER_KEY' })
+    }
 
     // Launched from the Question Bank: claim the waiting draft first, so the same question can never be
     // launched twice (two tabs, a double click). Released again if the save below fails.

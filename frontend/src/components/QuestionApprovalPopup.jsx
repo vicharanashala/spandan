@@ -6,6 +6,7 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import { answerKeyProblem } from '../lib/answerKey'
 
 // batchId / remoteStatus: co-hosts share one review batch (the generating host's id) and see each other's decisions.
 function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose, onComplete, batchId: sharedBatchId = null, remoteStatus = null }) {
@@ -13,6 +14,8 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
   const [status, setStatus] = useState({}) // index -> 'launched' | 'rejected'
   const [isEditing, setIsEditing] = useState(false)
+  // index -> true once Approve & Launch was refused for a missing / invalid answer key (message shown until fixed)
+  const [keyTried, setKeyTried] = useState({})
   const defaultTimeToAnswer = 30
 
   useEffect(() => {
@@ -20,6 +23,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
     setCurrentIndex(0)
     setStatus({})
     setRemoteBy({})
+    setKeyTried({})
   }, [questions])
 
   // Review log: `questions` keeps each question exactly as generated (edits only touch
@@ -106,6 +110,8 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
   const handleApprove = () => {
     if (status[currentIndex]) return // already launched or rejected - never launch twice
     const current = pendingQuestions[currentIndex]
+    // No valid answer key -> do not launch; the question stays in review with a message until fixed
+    if (answerKeyProblem(current)) { setKeyTried(prev => ({ ...prev, [currentIndex]: true })); return }
     onApprove(current, reviewMeta(currentIndex))
     setStatus(prev => ({ ...prev, [currentIndex]: 'launched' }))
     // Start (or replace) the timer when the question is launched
@@ -347,6 +353,11 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
 
         {/* Action Buttons + progress (fixed at the bottom so they never scroll out of view) */}
         <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
+        {keyTried[currentIndex] && answerKeyProblem(currentQuestion) && (
+          <div role="alert" data-testid="answer-key-problem" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid #fca5a5', color: '#b91c1c', fontSize: '13px' }}>
+            {answerKeyProblem(currentQuestion)}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '12px' }}>
           {currentStatus ? (
             hasNext ? (
