@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import useAuthStore from '../stores/authStore'
 import useSocketStore from '../stores/socketStore'
@@ -12,6 +12,7 @@ import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
+import { questionColourFor, TEXT as CARD_TEXT } from '../lib/questionColour'
 import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, MonitorSpeaker, TriangleAlert, Trophy, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
@@ -33,6 +34,13 @@ function StudentRoomPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
   const [currentQuestion, setCurrentQuestion] = useState(null)
+  // Light card colour for the live question (lib/questionColour.js): same for the class, kept on reload.
+  // Falls back to the question text, so a payload without an id still gets a (stable) colour.
+  const liveQuestionId = currentQuestion
+    ? String(currentQuestion._id || currentQuestion.question?._id || currentQuestion.questionId ||
+      (typeof currentQuestion.question === 'string' ? currentQuestion.question : '') || 'live')
+    : null
+  const cardColour = useMemo(() => (liveQuestionId ? questionColourFor(roomCode, liveQuestionId) : null), [roomCode, liveQuestionId])
   const [selectedOptions, setSelectedOptions] = useState([]) // Array for MSQ support
   const [submitted, setSubmitted] = useState(false)
   const [hasAnsweredPoll, setHasAnsweredPoll] = useState(false) // Track if student has answered at least one poll
@@ -603,13 +611,13 @@ function StudentRoomPage() {
           )}
 
           {/* Live Question — only mounted while a poll is live */}
-          {currentQuestion && (
-            <div style={{
-              background: 'linear-gradient(135deg, #7c3aed, #a855f7)',
+          {currentQuestion && cardColour && (
+            <div data-card-colour={cardColour.name} style={{
+              background: `linear-gradient(135deg, ${cardColour.from}, ${cardColour.to})`,
               borderRadius: 'var(--radius-lg)',
               padding: isMobile ? '20px 16px' : '32px',
-              color: 'white',
-              boxShadow: '0 10px 40px rgba(124, 58, 237, 0.3)',
+              color: CARD_TEXT,
+              boxShadow: `0 10px 40px ${cardColour.accent}33`,
               maxWidth: '100%',
               boxSizing: 'border-box'
             }}>
@@ -619,15 +627,15 @@ function StudentRoomPage() {
                   width: '100px',
                   height: '100px',
                   borderRadius: '50%',
-                  border: '4px solid rgba(255,255,255,0.3)',
+                  border: `4px solid ${cardColour.accent}55`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   margin: '0 auto 16px'
                 }}>
-                  <span style={{ fontSize: '36px', fontWeight: '700' }}>{timeLeft}</span>
+                  <span style={{ fontSize: '36px', fontWeight: '700', color: cardColour.accent }}>{timeLeft}</span>
                 </div>
-                <p style={{ fontSize: '14px', opacity: 0.9 }}>seconds remaining</p>
+                <p style={{ fontSize: '14px', opacity: 0.85 }}>seconds remaining</p>
               </div>
 
               {/* Question */}
@@ -670,12 +678,10 @@ function StudentRoomPage() {
                         minHeight: '48px',
                         boxSizing: 'border-box',
                         padding: isMobile ? '14px 16px' : '20px 24px',
-                        background: submitted
-                          ? 'rgba(255,255,255,0.1)'
-                          : (isSelected ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.1)'),
-                        border: `2px solid ${isSelected ? '#ffd700' : 'rgba(255,255,255,0.2)'}`,
+                        background: isSelected ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.5)',
+                        border: `2px solid ${isSelected ? cardColour.accent : cardColour.accent + '33'}`,
                         borderRadius: '12px',
-                        color: 'white',
+                        color: CARD_TEXT,
                         fontSize: isMobile ? '16px' : '18px',
                         textAlign: 'left',
                         cursor: submitted ? 'default' : 'pointer',
@@ -689,12 +695,12 @@ function StudentRoomPage() {
                           width: '24px',
                           height: '24px',
                           borderRadius: '6px',
-                          background: isSelected ? '#ffd700' : 'transparent',
-                          border: `2px solid ${isSelected ? '#ffd700' : 'rgba(255,255,255,0.4)'}`,
+                          background: isSelected ? cardColour.accent : 'transparent',
+                          border: `2px solid ${isSelected ? cardColour.accent : cardColour.accent + '66'}`,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: isSelected ? '#1f2937' : 'white',
+                          color: 'white',
                           fontSize: '14px',
                           flexShrink: 0
                         }}>
@@ -705,12 +711,12 @@ function StudentRoomPage() {
                         width: '36px',
                         height: '36px',
                         borderRadius: '50%',
-                        background: isSelected ? '#ffd700' : 'rgba(255,255,255,0.2)',
+                        background: isSelected ? cardColour.accent : cardColour.accent + '22',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         fontWeight: '700',
-                        color: isSelected ? '#1f2937' : 'white',
+                        color: isSelected ? 'white' : cardColour.accent,
                         fontSize: '16px',
                         flexShrink: 0
                       }}>
@@ -727,10 +733,10 @@ function StudentRoomPage() {
                 <div style={{
                   textAlign: 'center',
                   padding: '20px',
-                  background: 'rgba(255,255,255,0.1)',
+                  background: 'rgba(255,255,255,0.5)',
                   borderRadius: '12px'
                 }}>
-                  <p style={{ fontSize: '18px', fontWeight: '600' }}><Ico as={CircleCheck} /> Answer Submitted</p>
+                  <p style={{ fontSize: '18px', fontWeight: '600', color: cardColour.accent }}><Ico as={CircleCheck} /> Answer Submitted</p>
                   <p style={{ fontSize: '14px', opacity: 0.9, marginTop: '8px' }}>
                     Waiting for next question...
                   </p>
@@ -742,8 +748,8 @@ function StudentRoomPage() {
                   style={{
                     width: '100%',
                     padding: '16px',
-                    background: selectedOptions.length > 0 ? '#ffd700' : 'rgba(255,255,255,0.2)',
-                    color: selectedOptions.length > 0 ? '#1f2937' : 'rgba(255,255,255,0.5)',
+                    background: selectedOptions.length > 0 ? cardColour.accent : 'rgba(255,255,255,0.5)',
+                    color: selectedOptions.length > 0 ? 'white' : 'rgba(31,41,55,0.45)',
                     border: 'none',
                     borderRadius: '12px',
                     fontSize: '16px',

@@ -124,3 +124,27 @@ describe('StudentRoomPage — question-time cue', () => {
     expect(mockSocket.off).toHaveBeenCalledWith('questions:ready', expect.any(Function))
   })
 })
+
+describe('StudentRoomPage — live question card colour', () => {
+  const q = (id, text) => ({ _id: id, type: 'MCQ', question: text, options: [{ text: 'One' }, { text: 'Two' }], timeToAnswer: 30 })
+  const card = () => document.querySelector('[data-card-colour]')
+
+  it('shows each question on a light palette colour, dark text, accent selection; next question looks different', async () => {
+    sessionStorage.clear()
+    const { PALETTE } = require('../lib/questionColour')
+    mount()
+    await screen.findByRole('heading', { name: 'Smoke room' })
+
+    await act(async () => { fire('new_question', q('6b34aaaa0000000000000001', 'First question?')) })
+    const first = PALETTE.find(c => c.name === card().getAttribute('data-card-colour'))
+    expect(first).toBeDefined()
+    expect(card().style.color).toBe('rgb(31, 41, 55)')
+    fireEvent.click(screen.getByText('One').closest('button'))
+    expect(screen.getByText('One').closest('button').getAttribute('style')).not.toMatch(/ffd700|255, 215, 0/)
+
+    await act(async () => { fire('question:ended', {}) })
+    await act(async () => { fire('new_question', q('6b34aaaa0000000000000002', 'Second question?')) })
+    const second = PALETTE.find(c => c.name === card().getAttribute('data-card-colour'))
+    expect(second.family).not.toBe(first.family)
+  })
+})
