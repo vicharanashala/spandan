@@ -9,6 +9,7 @@ import LaunchClaim from '../models/LaunchClaim.js'
 import Notification from '../models/Notification.js'
 import { markUnused } from './questionBankService.js'
 import { invalidateRoomLive } from './roomLiveCache.js'
+import { clearActivePoll } from './livePollService.js'
 import { clearInvitesOnEnd } from './cohostService.js'
 
 // What a student may see of a room: never the co-host list (teacher account ids) or the invite.
@@ -99,7 +100,7 @@ export const updateRoom = async (roomId, updates) => {
   // endedAt, and refuses further submits (Phase 3). This is the real end path (PUT /rooms/:id with
   // isActive:false / endedAt). Non-fatal if Redis is unavailable.
   if (updates && (updates.isActive === false || updates.endedAt)) {
-    await invalidateRoomLive(roomId)
+    await Promise.all([invalidateRoomLive(roomId), clearActivePoll(roomId)])
     markUnused(roomId) // Question Bank: questions still waiting become 'unused' (never throws, not awaited)
     clearInvitesOnEnd(roomId).catch(() => {}) // co-host invites, personal invites and requests end with the room
   }
@@ -184,7 +185,7 @@ export const deactivateRoom = async (roomId) => {
 
   // Drop the room-live cache so POST /responses re-reads Mongo and sees endedAt → refuses further
   // submits (Phase 3 response-window). Non-fatal if Redis is unavailable.
-  await invalidateRoomLive(roomId)
+  await Promise.all([invalidateRoomLive(roomId), clearActivePoll(roomId)])
   markUnused(roomId) // Question Bank: questions still waiting become 'unused' (never throws, not awaited)
   clearInvitesOnEnd(roomId).catch(() => {})
 
