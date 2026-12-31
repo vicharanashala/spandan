@@ -94,7 +94,7 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
     if (roomId) {
       const Room = (await import('../models/Room.js')).default
       const room = await Room.findById(roomId)
-      const ownership = checkRoomOwnership(room, req.user._id)
+      const ownership = checkRoomHost(room, req.user._id, { write: true })
       if (!ownership.ok) {
         return res.status(ownership.status).json({ success: false, error: ownership.error })
       }
