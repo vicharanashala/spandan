@@ -23,10 +23,37 @@ describe('buildQuestionPrompt', () => {
     expect(p).toContain('the speaker said')
   })
 
-  it('drives Bloom emphasis from the difficulty (honors the teacher setting)', () => {
-    expect(buildQuestionPrompt(transcript, ['MCQ'], 'easy')).toContain('Understand and Apply')
-    expect(buildQuestionPrompt(transcript, ['MCQ'], 'hard')).toContain('Analyze and Evaluate')
-    expect(buildQuestionPrompt(transcript, ['MCQ'], 'medium')).toContain('MEDIUM difficulty')
+  it('drives how hard the questions are from the difficulty (honors the teacher setting)', () => {
+    const easy = buildQuestionPrompt(transcript, ['MCQ', 'TF'], 'easy')
+    const medium = buildQuestionPrompt(transcript, ['MCQ', 'TF'], 'medium')
+    const hard = buildQuestionPrompt(transcript, ['MCQ', 'TF'], 'hard')
+    expect(easy).toContain('EASY questions')
+    expect(easy).toContain('Remember and Understand')
+    expect(easy).toContain('plainly true or plainly false')
+    expect(easy).not.toMatch(/subtly right|wrong only on careful thought|Analyze and Evaluate/)
+    expect(medium).toContain('MEDIUM questions: a little difficult')
+    expect(medium).toContain('Understand and Apply')
+    expect(medium).not.toMatch(/subtly right/)
+    expect(hard).toContain('HARD questions: inference-based')
+    expect(hard).toContain('Analyze and Evaluate')
+    expect(hard).toContain('subtly right OR subtly wrong')
+    expect(buildQuestionPrompt(transcript, ['MCQ'], undefined)).toContain('MEDIUM questions')
+  })
+
+  it('asks for the session own simple language at every difficulty, never "tough" wording', () => {
+    for (const level of ['easy', 'medium', 'hard']) {
+      const p = buildQuestionPrompt(transcript, ['MCQ'], level)
+      expect(p).toMatch(/SIMPLE LANGUAGE \(every difficulty\)/)
+      expect(p).toMatch(/session's own words/)
+      expect(p).toMatch(/more thinking, not harder vocabulary/)
+      expect(p).not.toMatch(/genuinely tough/)
+    }
+  })
+
+  it('asks the model to check each marked option against the session', () => {
+    for (const level of ['easy', 'medium', 'hard']) {
+      expect(buildQuestionPrompt(transcript, ['MSQ'], level)).toMatch(/check every option against the session/)
+    }
   })
 
   it('never asks the model to output the Bloom label', () => {

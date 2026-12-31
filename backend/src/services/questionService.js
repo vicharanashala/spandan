@@ -224,47 +224,80 @@ function generateFromMix(questionTypeMix, numQuestions) {
 }
 
 // Build prompt for question generation
+// How hard the questions are follows the teacher-set difficulty: Easy = easy (main points, no tricks),
+// Medium = a little difficult (one step of thinking), Hard = inference-based. The language stays simple
+// at every level (WORDING below). Bloom levels guide the model only; never saved/shown.
+const LEVELS = {
+  easy: {
+    goal: 'EASY questions: they check that the student followed the main points of the session. A student who listened should get them right quickly.',
+    mcq: 'the 3 wrong options are believable but clearly wrong to a student who followed the session',
+    tf: 'A clear statement about one main point of the session, plainly true or plainly false (no trick wording).',
+    msq: 'each wrong option is clearly wrong to a student who followed the session',
+    how: [
+      'Ask about the main ideas the session stated clearly: what an idea means, why it was said, or a simple example of it. One idea per question.',
+      'Lean toward the Remember and Understand levels. Do not ask about small details, numbers or exact wording.',
+      'No tricks: no double negatives, no "subtly wrong" statements, no option that is almost right.'
+    ]
+  },
+  medium: {
+    goal: 'MEDIUM questions: a little difficult. Each needs one step of thinking beyond what was said, never a simple fact lookup or a restatement of a line.',
+    mcq: 'the 3 distractors must be plausible misconceptions, wrong on a moment\'s thought',
+    tf: 'A plausible statement that is right or wrong for a reason the student must think about (one step of thinking).',
+    msq: 'every unmarked option must be a plausible misconception',
+    how: [
+      'Test understanding and simple application: rephrase an idea, apply it to a small everyday example, or ask why it is true.',
+      'Lean toward the Understand and Apply levels, with some Analyze.',
+      'Wrong options are plausible: wrong on a moment\'s thought, not obviously wrong.'
+    ]
+  },
+  hard: {
+    goal: 'HARD questions: inference-based. The answer is not stated in the session; the student must reason it out from the session\'s ideas.',
+    mcq: 'the 3 distractors must be plausible misconceptions, wrong only on careful thought',
+    tf: 'A plausible-sounding but subtly right OR subtly wrong generalization/inference.',
+    msq: 'every unmarked option must be a plausible misconception, wrong only on careful thought',
+    how: [
+      'Every question needs inference: apply the session\'s logic to a NEW everyday example/scenario, ask WHY something holds, or present a plausible generalization that is subtly wrong. Inference beyond what is stated is expected, as long as the session\'s own logic clearly supports it.',
+      'Skew toward the Analyze and Evaluate levels: most questions should need multi-step reasoning or spotting a subtly flawed inference.',
+      'Distractors and false statements target REAL misconceptions: intuitive and plausible, wrong only on careful thought, never obviously wrong.'
+    ]
+  }
+}
+
 export function buildQuestionPrompt(transcript, questionTypes, difficulty) {
+  const diff = String(difficulty || 'medium').toLowerCase()
+  const level = LEVELS[diff] || LEVELS.medium
   const typeInstructions = questionTypes.map((type, index) => {
     switch (type) {
       case 'MCQ':
-        return `${index + 1}. MCQ: One-sentence question with 4 options (A–D), exactly ONE correct; the 3 distractors must be plausible misconceptions. Mark the correct answer.`
+        return `${index + 1}. MCQ: One-sentence question with 4 options (A–D), exactly ONE correct; ${level.mcq}. Mark the correct answer.`
       case 'TF':
-        return `${index + 1}. T/F: A single-sentence statement that is a plausible-sounding but subtly right OR subtly wrong generalization/inference. Mark the correct answer.`
+        return `${index + 1}. T/F: ${level.tf} Mark the correct answer.`
       case 'MSQ':
-        return `${index + 1}. MSQ: One-sentence question with 2–4 correct options (out of 4–5); every unmarked option must be a plausible misconception. Mark ALL correct options.`
+        return `${index + 1}. MSQ: One-sentence question with 2–4 correct options (out of 4–5); ${level.msq}. Mark ALL correct options.`
       default:
         return ''
     }
   }).join('\n')
 
-  // Bloom emphasis follows the teacher-set difficulty (guides the model only; never saved/shown).
-  const diff = String(difficulty || 'medium').toLowerCase()
-  const bloomEmphasis = diff === 'easy'
-    ? 'Since difficulty is EASY, lean toward the Understand and Apply levels — but still test genuine comprehension and simple inference, never rote recall.'
-    : diff === 'hard'
-      ? 'Since difficulty is HARD, skew toward the Analyze and Evaluate levels — most questions should require multi-step reasoning or spotting a subtly flawed inference.'
-      : 'For MEDIUM difficulty, balance across Understand, Apply, Analyze and Evaluate, with a slight lean toward Analyze.'
-
-  return `You are an expert educational assessment designer. Using ONLY the session content below, write ${questionTypes.length} high-quality quiz questions that test understanding and inference — NOT recall.
+  return `You are an expert educational assessment designer. Using ONLY the session content below, write ${questionTypes.length} high-quality quiz questions.
 
 SESSION CONTENT:
 ${transcript}
 
-DIFFICULTY: ${difficulty.toUpperCase()}
+DIFFICULTY: ${diff.toUpperCase()}
+${level.goal}
 
 QUESTION TYPES (produce exactly these, in this order):
 ${typeInstructions}
 
 HOW TO WRITE GOOD QUESTIONS:
-- One sentence each. Answerable in ~15 seconds, but genuinely tough — it must make the student reason, never a simple fact lookup or a restatement of a line.
-- Test comprehension, inference and reasoning: rephrase a concept to check real understanding; introduce a NEW example/scenario and test whether the logic still holds; ask WHY something is true or false; or present a plausible generalization that is subtly wrong.
-- ${bloomEmphasis} (Bloom levels only guide YOU while writing — do not label or mention them anywhere in the output.)
-- Inference beyond what is explicitly stated is encouraged, as long as it is clearly supported by the content's own logic.
-- Distractors and false statements must target REAL misconceptions: intuitive and plausible, wrong only on careful thought — never obviously wrong.
+- One sentence each, answerable in ~15 seconds.
+${level.how.map((h) => `- ${h}`).join('\n')}
+- Bloom levels only guide YOU while writing: do not label or mention them anywhere in the output.
 - The "explanation" is a brief "why" that TEACHES: state what makes the answer correct and why the tempting alternative is wrong, in one or two sentences.
 
 WORDING:
+- SIMPLE LANGUAGE (every difficulty): write the question, options and explanation in the same plain voice as the session. Use the session's own words, terms and examples; short, plain sentences. Do not bring in technical terms, names or jargon the session did not use, and do not swap a simple word for a fancier one. A harder question asks for more thinking, not harder vocabulary.
 - Write each question so it stands on its own as a direct subject-knowledge question.
 - Do NOT point at the material with lazy stems. Never use the words "source material", "source", "transcript", "transcription", "passage", "text", "excerpt", "recording", "audio", "context", "speaker", "narrator", "presenter", or "author", and never refer to whoever produced the content as "the speaker" in ANY form (e.g. "the speaker said/mentioned/states/explains/argues/concludes", "as per the speaker", "the speaker's point"), nor open with "According to the source/passage/text".
 - ONLY when a question is genuinely about HOW an idea was framed or illustrated may you refer to "the session", "the discussion", or "the instructor" — never "the speaker" or "the source material".
@@ -314,12 +347,12 @@ OUTPUT FORMAT (respond ONLY with valid JSON):
 IMPORTANT:
 - Respond ONLY with valid JSON, no markdown or additional text
 - EVERY question MUST have an "answer" field that names its correct option(s), matching the options marked "isCorrect": true: for MCQ one letter ("B"), for True/False "True" or "False", for MSQ a list of letters (["A", "C"]); letters follow the order of the options (A = first)
-- Make questions clear and unambiguous
+- Before you write each "answer", check every option against the session: mark an option correct only if the session clearly says or supports it; an option the session rejected or argued against is wrong
+- Make questions clear and unambiguous, in plain language a student who attended the session would use
 - Base every question ONLY on the session content; use no outside knowledge
-- Honor the specified DIFFICULTY level, but never drop to pure recall
-- For MCQ, the 3 wrong options must be plausible misconceptions (wrong only on careful thought), not obviously wrong
+- Honor the DIFFICULTY level described above (EASY = easy, MEDIUM = a little difficult, HARD = inference-based); the language stays simple at every level
 - For MSQ, ensure at least 2 options are correct
-- Ensure all options are distinct and that ONLY the marked option(s) are correct; every unmarked option must be a plausible but genuinely incorrect distractor, with no option that could be argued as an alternative correct answer
+- Ensure all options are distinct and that ONLY the marked option(s) are correct; every unmarked option must be genuinely incorrect, with no option that could be argued as an alternative correct answer
 - For True/False questions, balance the correct answers across the set — roughly half should be correct "True" and half correct "False"; do not make most statements True (or most False)`
 }
 
