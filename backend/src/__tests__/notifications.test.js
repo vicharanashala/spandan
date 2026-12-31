@@ -45,7 +45,7 @@ const mkRoom = (more = {}) => Room.create({ name: 'Room ' + (++n), code: `NTF${S
 const listOf = async (u) => (await as(u).get('/api/notifications')).body
 // Email invites are delivered just after the reply (so its timing reveals nothing): wait for them
 const settle = () => new Promise((r) => setTimeout(r, 300))
-const waitForCount = async (filter, n) => { for (let i = 0; i < 50; i++) { if (await Notification.countDocuments(filter) >= n) return; await new Promise((r) => setTimeout(r, 20)) } }
+const waitForCount = async (filter, n) => { for (let i = 0; i < 250; i++) { if (await Notification.countDocuments(filter) >= n) return; await new Promise((r) => setTimeout(r, 20)) } }
 
 describe('notifications', () => {
   beforeAll(async () => {
@@ -149,7 +149,7 @@ describe('notifications', () => {
       expect(await Notification.countDocuments({ userId: other._id, type: 'cohost:invite' })).toBe(3)
       const r2 = await Room.create({ name: 'Taras room', code: 'NTF999', teacher: teacher._id })
       await as(teacher).post(`/api/rooms/${r2._id}/cohost-invite/email`, { email: 'omar@example.com' }).expect(200)
-      await settle()
+      await waitForCount({ userId: other._id, type: 'cohost:invite' }, 4) // wait for the background write, not a fixed pause
       expect(await Notification.countDocuments({ userId: other._id, type: 'cohost:invite' })).toBe(4) // another owner still gets through
     })
     it("deleting a room also deletes its co-host notifications and launch claims", async () => {
