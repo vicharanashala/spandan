@@ -673,6 +673,21 @@ router.post('/leaderboard/:roomId/segment-done', async (req, res) => {
     const room = await Room.findById(roomId)
     const ownership = checkRoomHost(room, req.user._id, { write: true })
     if (!ownership.ok) return res.status(ownership.status).json({ error: ownership.error })
+
+    // The pop-up closing means nothing else is being launched right now. The live-poll pointer is
+    // otherwise only ever advanced by the NEXT launch (see setLiveQuestion in index.js), so a batch's
+    // LAST question would stay "live" — and its result withheld from students — indefinitely if no
+    // next question ever comes. Close it out exactly like a supersede would: same grace period on the
+    // outgoing question, then clear the pointer, just with no incoming question to hand it to.
+    if (room.currentQuestion) {
+      const Question = (await import('../models/Question.js')).default
+      const GRACE = Number(process.env.POLL_RESPONSE_GRACE_MS) || 10000
+      await Question.updateOne({ _id: room.currentQuestion }, { $set: { closeAt: new Date(Date.now() + GRACE) } })
+      await Room.updateOne({ _id: roomId }, { $set: { currentQuestion: null } })
+      const { invalidateRoomLive } = await import('../services/roomLiveCache.js')
+      await invalidateRoomLive(roomId)
+    }
+
     req.app.get('liveUpdates')?.scheduleSegmentFold(roomId)
     res.status(202).json({ success: true })
   } catch (error) {
