@@ -669,7 +669,9 @@ function RoomDetailPage() {
           ...q,
           timeToAnswer: roomSettings.timeToAnswer,
           points: roomSettings.points,
-          segmentIndex: currentSegment
+          // Pasted text is not a live segment: its questions go in the "Manual / pasted" group (0), like
+          // Create Q, so they never mix with the running segment's questions in results and exports.
+          segmentIndex: 0
         }))
         const tb = newReviewBatchId()
         setTextBatchId(tb)
