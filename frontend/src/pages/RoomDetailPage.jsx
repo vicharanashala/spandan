@@ -1586,14 +1586,7 @@ function RoomDetailPage() {
       if (response.ok) {
         const data = await response.json()
         setGeneratedQuestions(prev => [data.question, ...prev])
-
-        // Emit to students via socket
-        if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
-        }
+        // Broadcast + live pointer update now happen server-side inside POST /api/questions.
       }
     } catch (error) {
       console.error('Failed to save question:', error)
@@ -1624,7 +1617,6 @@ function RoomDetailPage() {
       const data = await response.json().catch(() => ({}))
       if (!response.ok) { loadBank(); return { ok: false, error: data.error || 'The question could not be launched' } }
       setGeneratedQuestions(prev => [data.question, ...prev])
-      if (socket && isConnected) socket.emit('new_question', { roomCode: room.code, question: data.question })
       loadBank()
       return { ok: true }
     } catch (error) {
@@ -1700,13 +1692,7 @@ function RoomDetailPage() {
       if (response.ok) {
         const data = await response.json()
         setGeneratedQuestions(prev => [data.question, ...prev])
-
-        if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
-        }
+        // Broadcast + live pointer update now happen server-side inside POST /api/questions.
       }
     } catch (error) {
       console.error('Failed to save text question:', error)
@@ -1747,19 +1733,7 @@ function RoomDetailPage() {
       if (response.ok) {
         const data = await response.json()
         setGeneratedQuestions(prev => [data.question, ...prev])
-
-        // Emit to socket for students to receive (include roomCode)
-        console.log('Emitting new_question event:', { roomCode: room.code, question: data.question })
-        console.log('Socket connected:', !!socket, 'isConnected:', isConnected, 'isRoomJoined:', isRoomJoined)
-        if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
-          console.log('new_question event emitted successfully')
-        } else {
-          console.error('Socket not available or not connected:', { socket: !!socket, isConnected })
-        }
+        // Broadcast + live pointer update now happen server-side inside POST /api/questions.
       } else {
         const errorData = await response.json()
         console.error('Failed to save question:', errorData)

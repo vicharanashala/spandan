@@ -9,6 +9,7 @@ import { logApproval, logDecisions } from '../services/questionReviewService.js'
 import { isObjectIdString } from '../middleware/noOperators.js'
 import { claimDraft, linkDraft, releaseDraft, notifyHosts } from '../services/questionBankService.js'
 import { answerKeyProblem } from '../services/answerKey.js'
+import { launchLiveQuestion } from '../services/livePollService.js'
 
 const router = express.Router()
 
@@ -239,6 +240,15 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
     if (draftId !== null) notifyHosts(io, room, { draftId: String(draftId), status: 'launched' })
     if (draftId !== null) linkDraft(draftId, newQuestion._id).catch((e) => console.error('[bank] link draft failed:', e.message))
 
+    // Server-authoritative launch: when a question is created as 'approved', update
+    // Room.currentQuestion, cache the sanitized active poll + deadline, and broadcast `new_question`
+    // directly from the server so a dropped teacher socket can never leave a ghost poll or trigger a
+    // `409 poll_closed` race.
+    let launchInfo = null
+    if (newQuestion.status === 'approved') {
+      launchInfo = await launchLiveQuestion({ io, room, question: newQuestion })
+    }
+
     // An AI-generated question launched from an approval pop-up carries its review metadata (the
     // generated original, batch and position). Log it without holding up the launch; logApproval
     // never throws.
@@ -248,7 +258,8 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
 
     res.status(201).json({
       success: true,
-      question: newQuestion
+      question: newQuestion,
+      ...(launchInfo ? { endsAt: launchInfo.endsAt, launched: true } : {})
     })
   } catch (error) {
     console.error('Error creating question:', error)

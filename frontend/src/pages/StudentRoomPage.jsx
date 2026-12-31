@@ -51,6 +51,7 @@ function StudentRoomPage() {
   const [sessionEnded, setSessionEnded] = useState(false) // room ended → show interstitial while we stagger navigation
   const timerIntervalRef = useRef(null)
   const resultsNavTimerRef = useRef(null)
+  const activePollKeyRef = useRef(null)
 
   // Video mode: students watch independently (pause + rewind allowed, no forward-seek), and the
   // player pauses locally while a question is live.
@@ -118,28 +119,55 @@ function StudentRoomPage() {
   useEffect(() => {
     if (!socket) return
 
-    const handleQuestionStarted = (data) => {
-      setCurrentQuestion(data)
-      setSelectedOptions([])
-      setSubmitted(false)
-      setTimeLeft(data.timer || 30)
-      
-      if (data.question && data.question.timeToAnswer) {
-        setTimeLeft(data.question.timeToAnswer)
-      }
-      
-      // Clear any existing timer
+    const pollKeyOf = (q, endsAt) => {
+      const id = q?._id || q?.question?._id || q?.questionId || ''
+      return id ? `${id}:${endsAt || ''}` : null
+    }
+
+    // Drive countdown from the server's `endsAt` epoch ms when available so background-tab throttling
+    // cannot drift the timer; fall back to a local 1s decrement for payloads without `endsAt`.
+    const startPollTimer = ({ endsAt, fallbackSeconds }) => {
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current)
         timerIntervalRef.current = null
       }
-      
+
+      const expirePoll = () => {
+        if (timerIntervalRef.current) {
+          clearInterval(timerIntervalRef.current)
+          timerIntervalRef.current = null
+        }
+        activePollKeyRef.current = null
+        if (room?._id && user?._id) {
+          fetchPastResponses(room._id, user._id)
+        }
+        setCurrentQuestion(null)
+        setTimeLeft(0)
+      }
+
+      if (Number.isFinite(endsAt) && endsAt > 0) {
+        const calcLeft = () => Math.max(0, Math.ceil((endsAt - Date.now()) / 1000))
+        const initial = calcLeft()
+        if (initial <= 0) {
+          expirePoll()
+          return
+        }
+        setTimeLeft(initial)
+        timerIntervalRef.current = setInterval(() => {
+          const left = calcLeft()
+          if (left <= 0) expirePoll()
+          else setTimeLeft(left)
+        }, 500)
+        return
+      }
+
+      setTimeLeft(fallbackSeconds)
       timerIntervalRef.current = setInterval(() => {
         setTimeLeft(prev => {
           if (prev <= 1) {
             clearInterval(timerIntervalRef.current)
             timerIntervalRef.current = null
-            // Time expired - refresh from MongoDB only if room/user available
+            activePollKeyRef.current = null
             if (room?._id && user?._id) {
               fetchPastResponses(room._id, user._id)
             }
@@ -151,12 +179,26 @@ function StudentRoomPage() {
       }, 1000)
     }
 
+    const handleQuestionStarted = (data) => {
+      const endsAt = Number(data?.endsAt ?? data?.question?.endsAt)
+      const key = pollKeyOf(data, Number.isFinite(endsAt) ? endsAt : '')
+      if (key && key === activePollKeyRef.current) return
+      activePollKeyRef.current = key
+
+      setCurrentQuestion(data)
+      setSelectedOptions([])
+      setSubmitted(false)
+      const fallbackSeconds = (data.question && data.question.timeToAnswer) || data.timer || 30
+      startPollTimer({ endsAt, fallbackSeconds })
+    }
+
     const handleQuestionEnded = (data) => {
       // Clear timer if running
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current)
         timerIntervalRef.current = null
       }
+      activePollKeyRef.current = null
       
       // Only fetch if room and user are available
       if (room?._id && user?._id) {
@@ -167,33 +209,32 @@ function StudentRoomPage() {
     }
 
     const handleNewQuestion = (question) => {
-      // Handle manually created questions from teacher
-      // Clear any existing timer
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current)
-        timerIntervalRef.current = null
-      }
-      
+      const endsAt = Number(question?.endsAt)
+      const key = pollKeyOf(question, Number.isFinite(endsAt) ? endsAt : '')
+      if (key && key === activePollKeyRef.current) return
+      activePollKeyRef.current = key
+
       setCurrentQuestion(question)
       setSelectedOptions([])
       setSubmitted(false)
-      setTimeLeft(question.timeToAnswer || 30)
-      
-      timerIntervalRef.current = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            clearInterval(timerIntervalRef.current)
-            timerIntervalRef.current = null
-            // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
-            }
-            setCurrentQuestion(null)
-            return 0
-          }
-          return prev - 1
-        })
-      }, 1000)
+      startPollTimer({ endsAt, fallbackSeconds: question.timeToAnswer || 30 })
+    }
+
+    // Mid-poll recovery: server replays the active poll on room:join (refresh, reconnect, late join)
+    // with its exact deadline and whether this student already submitted an answer.
+    const handleActivePoll = (data) => {
+      const question = data?.question
+      const endsAt = Number(data?.endsAt)
+      if (!question || !Number.isFinite(endsAt) || endsAt <= Date.now()) return
+      const key = pollKeyOf(question, endsAt)
+      if (key && key === activePollKeyRef.current) return
+      activePollKeyRef.current = key
+
+      setCurrentQuestion(question)
+      setSelectedOptions([])
+      setSubmitted(!!data.alreadySubmitted)
+      if (data.alreadySubmitted) setHasAnsweredPoll(true)
+      startPollTimer({ endsAt, fallbackSeconds: data.remainingSec || question.timeToAnswer || 30 })
     }
 
     // Self-heal after a socket reconnect: the store re-joins the room automatically, but a
@@ -224,6 +265,7 @@ function StudentRoomPage() {
     socket.on('question:started', handleQuestionStarted)
     socket.on('question:ended', handleQuestionEnded)
     socket.on('new_question', handleNewQuestion)
+    socket.on('poll:active', handleActivePoll)
     socket.on('video:progress', handleVideoProgress)
     socket.on('video:pause', handleVideoPause)
     socket.on('video:resume', handleVideoResume)
@@ -233,6 +275,7 @@ function StudentRoomPage() {
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
       // so all students don't hit the results endpoints in the same instant.
+      activePollKeyRef.current = null
       setSessionEnded(true)
       const delay = Math.random() * RESULTS_NAV_JITTER_MS
       resultsNavTimerRef.current = setTimeout(() => {
@@ -244,6 +287,7 @@ function StudentRoomPage() {
       socket.off('question:started', handleQuestionStarted)
       socket.off('question:ended', handleQuestionEnded)
       socket.off('new_question', handleNewQuestion)
+      socket.off('poll:active', handleActivePoll)
       socket.off('video:progress', handleVideoProgress)
       socket.off('video:pause', handleVideoPause)
       socket.off('video:resume', handleVideoResume)

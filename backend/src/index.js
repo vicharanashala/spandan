@@ -20,6 +20,15 @@ import { rejectOperatorKeys } from './middleware/noOperators.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
 import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
+import {
+  sanitizeQuestionForStudents,
+  setLiveQuestion,
+  setActivePoll,
+  getActivePoll,
+  pollRemainingMs,
+  launchLiveQuestion
+} from './services/livePollService.js'
+import { isObjectIdString } from './middleware/noOperators.js'
 
 // Import routes
 import authRoutes from './routes/auth.js'
@@ -307,26 +316,9 @@ function scheduleSegmentFold(roomId) {
   })
 }
 
-// When the room's live poll stops taking answers: set on every launch (new_question) from the question's
-// own timer. Shared through Redis because the launch socket and the segment-done request can reach
-// different backend instances.
-const pollEndsAtLocal = new Map() // roomId -> ms epoch (no-Redis fallback)
-async function recordPollEnd(roomId, timeToAnswerSec) {
-  const id = String(roomId)
-  const secs = Number(timeToAnswerSec)
-  const endsAt = Date.now() + (Number.isFinite(secs) && secs > 0 ? Math.min(secs, 600) * 1000 : 0)
-  pollEndsAtLocal.set(id, endsAt)
-  if (isRedisReady()) {
-    try { await redis.client.set(`live:pollEnds:${id}`, String(endsAt), { PX: 15 * 60 * 1000 }) } catch { /* local value stands */ }
-  }
-}
-async function pollRemainingMs(id) {
-  let endsAt = pollEndsAtLocal.get(id) || 0
-  if (isRedisReady()) {
-    try { endsAt = Math.max(endsAt, Number(await redis.client.get(`live:pollEnds:${id}`)) || 0) } catch { /* use local */ }
-  }
-  return Math.max(0, endsAt - Date.now())
-}
+// When the room's live poll stops taking answers is tracked in services/livePollService.js
+// (shared through Redis with a process-local fallback, so the launch path and segment-done stay
+// consistent across instances).
 
 // Force a FULL (non-incremental) recompute + broadcast and drop the incremental cache, so the board
 // at room end is authoritative and reconciles any straggler that landed after a segment fold.
@@ -611,51 +603,8 @@ async function verifyRoomHost(socket, roomCode) {
 const videoProgress = new Map() // roomCode -> { time }
 const videoPaused = new Map() // roomCode -> true while the teacher's question popup is open (students hold their video paused)
 
-// Mark which question is CURRENTLY LIVE for a room. Set on every launch and NEVER cleared: the read
-// endpoints withhold the correct answer of `currentQuestion` from students while it is live, and it
-// stays the current one until the NEXT launch overwrites it (or the room ends). This is the only
-// desync-safe "poll is live" signal — a per-student/teacher timer can't be, since each student runs
-// their own answering window. Fire-and-forget.
-async function setLiveQuestion(roomId, questionId) {
-  try {
-    const Room = (await import('./models/Room.js')).default
-    const Question = (await import('./models/Question.js')).default
-    const GRACE = Number(process.env.POLL_RESPONSE_GRACE_MS) || 10000
-    // Close the OUTGOING poll (the one leaving the live slot) to new responses, GRACE ms from now.
-    // The grace covers in-flight/late submits; once it passes, POST /responses refuses that poll, so
-    // a bot can no longer back-fill answers to polls that have already moved on. (The last poll of a
-    // session is never superseded, so it stays open until the room ends — see the POST guard.)
-    const room = await Room.findById(roomId).select('currentQuestion settings.scoringCorrectnessPercent')
-    const outgoing = room?.currentQuestion
-    if (outgoing && String(outgoing) !== String(questionId)) {
-      await Question.updateOne({ _id: outgoing }, { $set: { closeAt: new Date(Date.now() + GRACE) } })
-    }
-    // The incoming poll is now live — clear any stale closeAt (e.g. if it is being re-launched).
-    await Question.updateOne({ _id: questionId }, { $set: { closeAt: null } })
-    await Room.updateOne({ _id: roomId }, { currentQuestion: questionId })
-    // Refresh the shared room-live cache so POST /responses can check the live poll without a Mongo
-    // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
-    const { setRoomLive } = await import('./services/roomLiveCache.js')
-    await setRoomLive(roomId, questionId, room?.settings?.scoringCorrectnessPercent)
-  } catch { /* non-fatal */ }
-}
-
-// Remove answer-revealing fields (which option is correct, and the explanation) from a question
-// before it is broadcast to STUDENTS on launch. Students receive this over the socket, so leaving
-// the answer in it lets them read `isCorrect` straight from the browser's WS frames. Removing it
-// breaks nothing: the teacher renders from its own local copy, scoring is computed server-side from
-// the submitted option index, and the answer is revealed afterwards through the results path. Option
-// order/count are preserved (students submit answers by index).
-function sanitizeQuestionForStudents(q) {
-  if (!q || typeof q !== 'object') return q
-  const { explanation, ...rest } = q
-  if (Array.isArray(rest.options)) {
-    rest.options = rest.options.map(o =>
-      (o && typeof o === 'object') ? (({ isCorrect, ...opt }) => opt)(o) : o
-    )
-  }
-  return rest
-}
+// setLiveQuestion and sanitizeQuestionForStudents live in services/livePollService.js so the
+// REST launch handler (POST /api/questions) and the socket layer share one implementation.
 
 // Authenticate at connection time from the handshake token (client already sends auth:{token}),
 // so socket.data is populated BEFORE any event fires (no race). Unauthenticated sockets may still
@@ -787,6 +736,27 @@ io.on('connection', (socket) => {
       if (videoPaused.get(roomCode)) socket.emit('video:pause')
       // Current class-wide chime switch, so a (re)joining student's bell is locked or unlocked correctly.
       socket.emit('room:chime', { enabled: room.settings?.classChime !== false })
+      // Mid-poll recovery: if a poll is currently live and has not expired, replay it (sanitized,
+      // with the server deadline and whether this student already answered) to this socket only.
+      if (role === 'student' && stillSame()) {
+        const activePoll = await getActivePoll(room._id)
+        if (activePoll?.question && activePoll.questionId && stillSame()) {
+          const Response = (await import('./models/Response.js')).default
+          const alreadySubmitted = !!(await Response.exists({
+            roomId: room._id,
+            questionId: activePoll.questionId,
+            studentId: userId
+          }))
+          if (stillSame()) {
+            socket.emit('poll:active', {
+              question: activePoll.question,
+              endsAt: activePoll.endsAt,
+              remainingSec: activePoll.remainingSec,
+              alreadySubmitted
+            })
+          }
+        }
+      }
     } catch (error) {
       console.error('Error in room:join:', error)
       socket.emit('room:error', { error: 'Failed to join room' })
@@ -833,12 +803,17 @@ io.on('connection', (socket) => {
   socket.on('question:start', async (data) => {
     const room = await verifyRoomHost(socket, data?.roomCode)
     if (!room) return
-    if (data.questionId) setLiveQuestion(room._id, data.questionId)
+    let active = null
+    if (data.questionId) {
+      await setLiveQuestion(room._id, data.questionId)
+      if (data.question) active = await setActivePoll(room._id, { ...data.question, _id: data.question._id || data.questionId, timeToAnswer: data.timer ?? data.question.timeToAnswer })
+    }
     io.to(data.roomCode).emit('question:started', {
       questionId: data.questionId,
-      question: sanitizeQuestionForStudents(data.question),
+      question: active ? active.question : sanitizeQuestionForStudents(data.question),
       timer: data.timer,
-      startTime: Date.now()
+      startTime: Date.now(),
+      ...(active ? { endsAt: active.endsAt } : {})
     })
   })
 
@@ -850,19 +825,24 @@ io.on('connection', (socket) => {
     })
   })
 
-  // New question pushed by the teacher (manually created)
+  // Legacy client-triggered 'new_question': primary launches now happen server-side inside
+  // POST /api/questions. Keep this handler as a backward-compatible fallback for older open tabs:
+  // deduplicate if the poll is already active, and load the authoritative document from Mongo so a
+  // client can never broadcast forged question text/options.
   socket.on('new_question', async (data) => {
     const room = await verifyRoomHost(socket, data?.roomCode)
     if (!room) {
       console.warn('new_question rejected — not a host of the room:', socket.id)
       return
     }
-    if (data.question) {
-      const qId = data.question._id || data.question.id
-      if (qId) setLiveQuestion(room._id, qId)
-      recordPollEnd(room._id, data.question.timeToAnswer)
-      io.to(data.roomCode).emit('new_question', sanitizeQuestionForStudents(data.question))
-    }
+    const qId = data?.question?._id || data?.question?.id
+    if (!qId || !isObjectIdString(String(qId))) return
+    const existing = await getActivePoll(room._id)
+    if (existing?.questionId === String(qId)) return // already launched by POST /api/questions
+    const Question = (await import('./models/Question.js')).default
+    const doc = await Question.findOne({ _id: qId, roomId: room._id, status: 'approved' }).lean()
+    if (!doc) return
+    await launchLiveQuestion({ io, room, question: doc })
   })
 
   // Video mode: teacher broadcasts their current playback position (forward-seek ceiling for students).
