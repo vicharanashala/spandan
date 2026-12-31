@@ -16,6 +16,15 @@ const hashOtp = (email, otp) => crypto.createHash('sha256').update(`${norm(email
 
 const fail = (msg, code) => { const e = new Error(msg); e.code = code; return e }
 
+// Constant-time comparison of two equal-length hex SHA-256 digests so timing leaks cannot aid guessing.
+function hashesEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const bufA = Buffer.from(a, 'hex')
+  const bufB = Buffer.from(b, 'hex')
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false
+  return crypto.timingSafeEqual(bufA, bufB)
+}
+
 // Step 1: generate + email a code, enforcing resend cooldown and per-email send cap.
 export async function requestRegistrationOtp(email, name) {
   const e = norm(email)
@@ -46,21 +55,38 @@ export async function requestRegistrationOtp(email, name) {
 
 // Step 2: verify a code. Throws (with .code) on invalid/expired/too-many-attempts; deletes the doc on
 // success (single use) and when attempts are exhausted.
+//
+// Atomic attempt reservation: check expiry + attempts < OTP_MAX_ATTEMPTS AND increment `attempts` in
+// one findOneAndUpdate so concurrent guesses can never bypass the brute-force cap (mirrors the
+// atomic claim pattern in passwordService.js).
 export async function verifyRegistrationOtp(email, otp) {
   const e = norm(email)
-  const doc = await EmailOtp.findOne({ email: e })
-  if (!doc || doc.expiresAt.getTime() < Date.now()) {
-    throw fail('Your code has expired or was not found. Please request a new one.', 'INVALID')
-  }
-  if (doc.attempts >= OTP_MAX_ATTEMPTS) {
-    await EmailOtp.deleteOne({ email: e })
+  const now = new Date()
+  const doc = await EmailOtp.findOneAndUpdate(
+    { email: e, expiresAt: { $gt: now }, attempts: { $lt: OTP_MAX_ATTEMPTS } },
+    { $inc: { attempts: 1 } },
+    { new: true }
+  )
+  if (!doc) {
+    const existing = await EmailOtp.findOne({ email: e }).select('expiresAt attempts').lean()
+    if (!existing || existing.expiresAt.getTime() <= now.getTime()) {
+      throw fail('Your code has expired or was not found. Please request a new one.', 'INVALID')
+    }
+    await EmailOtp.deleteOne({ _id: existing._id })
     throw fail('Too many incorrect attempts. Please request a new code.', 'ATTEMPTS')
   }
-  if (doc.otpHash !== hashOtp(e, String(otp))) {
-    await EmailOtp.updateOne({ email: e }, { $inc: { attempts: 1 } })
-    const left = OTP_MAX_ATTEMPTS - (doc.attempts + 1)
-    throw fail(left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` : 'Incorrect code.', 'MISMATCH')
+  if (!hashesEqual(doc.otpHash, hashOtp(e, String(otp)))) {
+    if (doc.attempts >= OTP_MAX_ATTEMPTS) {
+      await EmailOtp.deleteOne({ _id: doc._id })
+      throw fail('Incorrect code.', 'MISMATCH')
+    }
+    const left = OTP_MAX_ATTEMPTS - doc.attempts
+    throw fail(`Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.`, 'MISMATCH')
   }
-  await EmailOtp.deleteOne({ email: e }) // single-use
+  // Single-use delete: guard against two concurrent requests both carrying the valid code.
+  const del = await EmailOtp.deleteOne({ _id: doc._id })
+  if (del.deletedCount !== 1) {
+    throw fail('Your code has expired or was not found. Please request a new one.', 'INVALID')
+  }
   return true
 }
