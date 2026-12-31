@@ -32,7 +32,7 @@ beforeEach(() => jest.clearAllMocks())
 describe('RoomInsights (teacher)', () => {
   it('renders every section, tiles and the download buttons', () => {
     render(<RoomInsights insights={teacher} isTeacher isMobile={false} onExportResponses={() => {}} />)
-    for (const t of ['Session timeline', 'Participation funnel', 'Score distribution', 'Correct rate per question', 'Speed vs accuracy', 'By lecture segment', 'Question-wise analysis', 'Students × questions']) {
+    for (const t of ['Room timeline', 'Participation funnel', 'Score distribution', 'Correct rate per question', 'Speed vs accuracy', 'By lecture segment', 'Question-wise analysis', 'Students × questions']) {
       expect(screen.getByRole('heading', { name: t })).toBeInTheDocument()
     }
     expect(screen.getByText('91%')).toBeInTheDocument()            // participation tile
@@ -43,7 +43,7 @@ describe('RoomInsights (teacher)', () => {
     expect(within(row).getByText('10 answered at least one')).toBeInTheDocument()
     expect(within(row).getByText('14 of 20 answers correct')).toBeInTheDocument()
     expect(within(row).queryByText('Average Score')).toBeNull()
-    expect(within(row).getByText('Session length')).toBeInTheDocument()
+    expect(within(row).getByText('Room length')).toBeInTheDocument()
     expect(within(row).getByText('40 min')).toBeInTheDocument()
     expect(screen.getByText('6.5s')).toBeInTheDocument()           // median response time tile
     expect(screen.getByText('Download questions')).toBeInTheDocument()
@@ -123,5 +123,96 @@ describe('RoomInsights segments', () => {
     expect(screen.getByText('Segment 1')).toBeInTheDocument()
     expect(screen.queryByText('Segment 2')).toBeNull()
     expect(screen.getByText('Manual / pasted')).toBeInTheDocument()
+  })
+})
+
+// Summary highlights: the hardest question opens its details; "Students to check on" (teacher only)
+// lists the five lowest scorers in the Students × questions order.
+describe('RoomInsights summary highlights', () => {
+  const row = (i, points, answered = 2, over = {}) => ({ studentId: 's' + i, name: 'Student ' + i, points, correct: Math.min(answered, Math.round(points / 100)), answered, cells: ['c', 'w'], ...over })
+  const bigClass = {
+    ...teacher,
+    heatmap: { questionIds: ['q1', 'q2'], rows: [row(1, 200), row(2, 180), row(3, 150), row(4, 120), row(5, 100), row(6, 90), row(7, 60, 1), row(8, 30), row(9, 0, 0), row(10, 0, 0)] }
+  }
+  const hero = () => screen.getByRole('region', { name: 'Room summary' })
+
+  it('the hardest question opens a card with the question, the picks and the explanation', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    const trigger = within(hero()).getByRole('button', { name: /Hardest question/ })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.mouseEnter(trigger.parentElement)
+    const card = screen.getByRole('dialog', { name: 'Hardest question' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(within(card).getByText('Question 2')).toBeInTheDocument()
+    expect(within(card).getByText('most picked wrong').closest('li')).toHaveTextContent('A.')
+    expect(within(card).getByLabelText('correct').closest('li')).toHaveTextContent('B.')
+    expect(within(card).getByText(/Because 2/)).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Hardest question' })).toBeNull()
+  })
+
+  it('keyboard focus opens the card, and "See in Questions" opens that question\'s row', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    const trigger = within(hero()).getByRole('button', { name: /Hardest question/ })
+    fireEvent.focus(trigger)
+    fireEvent.click(screen.getByText('See in Questions ↓'))
+    expect(document.getElementById('res-q-q2')).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('a click outside closes the card', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    fireEvent.click(within(hero()).getByRole('button', { name: /Hardest question/ }))
+    expect(screen.getByRole('dialog', { name: 'Hardest question' })).toBeInTheDocument()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('dialog', { name: 'Hardest question' })).toBeNull()
+  })
+
+  it('on a phone a tap toggles the card open below the box', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile />)
+    const trigger = within(hero()).getByRole('button', { name: /Hardest question/ })
+    fireEvent.touchStart(trigger)
+    fireEvent.click(trigger)
+    expect(within(hero()).getByRole('dialog', { name: 'Hardest question' })).toBeInTheDocument() // inline, not floating
+    fireEvent.click(trigger)
+    expect(screen.queryByRole('dialog', { name: 'Hardest question' })).toBeNull()
+  })
+
+  it('"Students to check on" replaces "Strongest segment" and lists the five lowest scorers, lowest first', () => {
+    render(<RoomInsights insights={bigClass} isTeacher isMobile={false} />)
+    expect(screen.queryByText('Strongest segment')).toBeNull()
+    const trigger = within(hero()).getByRole('button', { name: /Students to check on/ })
+    expect(trigger).toHaveTextContent('5 lowest scores')
+    fireEvent.click(trigger)
+    const card = screen.getByRole('dialog', { name: 'Students to check on' })
+    const names = within(card).getAllByRole('listitem').map(li => li.textContent.split(' · ')[0])
+    expect(names).toEqual(['Student 8', 'Student 7', 'Student 6', 'Student 5', 'Student 4'])
+    expect(within(card).getByText('Student 7').closest('li')).toHaveTextContent('1 of 1 correct · missed 1 · 60 pts')
+    expect(within(card).getByText('+ 2 students joined but answered no polls')).toBeInTheDocument()
+  })
+
+  it('is hidden with five or fewer answering students, and for anyone but the teacher', () => {
+    const { unmount } = render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    expect(screen.queryByText('Students to check on')).toBeNull()
+    unmount()
+    render(<RoomInsights insights={bigClass} isTeacher={false} isMobile={false} />)
+    expect(screen.queryByText('Students to check on')).toBeNull()
+  })
+
+  it('anonymous room: shows the labels the server sends', () => {
+    const anon = { ...bigClass, anonymity: { percent: 20 }, heatmap: { ...bigClass.heatmap, rows: bigClass.heatmap.rows.map((r, i) => (i < 6 ? { ...r, studentId: 'anon-' + (i + 1), name: 'Anonymous #' + (i + 1) } : r)) } }
+    render(<RoomInsights insights={anon} isTeacher isMobile={false} />)
+    fireEvent.click(within(hero()).getByRole('button', { name: /Students to check on/ }))
+    const card = screen.getByRole('dialog', { name: 'Students to check on' })
+    expect(within(card).getByText('Anonymous #4')).toBeInTheDocument()
+    expect(within(card).getByText('Student 8')).toBeInTheDocument()
+  })
+})
+
+describe('RoomInsights hardest-question card', () => {
+  it('"See in Questions" closes the card', () => {
+    render(<RoomInsights insights={teacher} isTeacher isMobile={false} />)
+    fireEvent.click(within(screen.getByRole('region', { name: 'Room summary' })).getByRole('button', { name: /Hardest question/ }))
+    fireEvent.click(screen.getByText('See in Questions ↓'))
+    expect(screen.queryByRole('dialog', { name: 'Hardest question' })).toBeNull()
   })
 })

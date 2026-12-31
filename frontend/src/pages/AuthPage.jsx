@@ -244,8 +244,8 @@ function AuthPage() {
   // Shared input styles (token-driven), with accent focus/blur handlers
   const inputStyle = {
     width: '100%',
-    padding: '11px 14px',
-    fontSize: '15px',
+    padding: '13px 14px',
+    fontSize: '16px',
     border: '1px solid var(--border-color)',
     borderRadius: '12px',
     outline: 'none',
@@ -265,16 +265,16 @@ function AuthPage() {
 
   const labelStyle = {
     display: 'block',
-    fontSize: '13px',
+    fontSize: '15px',
     fontWeight: '600',
-    color: 'var(--text-secondary)',
+    color: 'var(--text-primary)',
     marginBottom: '8px'
   }
 
   const primaryButtonStyle = (disabled) => ({
     width: '100%',
-    padding: '13px 18px',
-    fontSize: '15px',
+    padding: '15px 18px',
+    fontSize: '17px',
     fontWeight: '600',
     background: 'var(--accent-gradient)',
     color: '#fff',
@@ -482,7 +482,7 @@ function AuthPage() {
               {showForgotPassword ? 'Reset Password' : otpSent ? 'Verify your email' : isLogin ? 'Welcome Back' : 'Create Account'}
             </h1>
             <p style={{
-              fontSize: '14px',
+              fontSize: '15px',
               color: 'var(--text-secondary)'
             }}>
               {showForgotPassword
@@ -491,7 +491,7 @@ function AuthPage() {
                   ? `Enter the 6-digit code sent to ${formData.email}`
                   : isLogin
                     ? 'Sign in to continue to your dashboard'
-                    : 'Join Spandan to start creating polls'}
+                    : 'Create an account to join rooms or run your own'}
             </p>
           </div>
 
@@ -720,47 +720,54 @@ function AuthPage() {
               {!isLogin && (
                 <div style={{ marginBottom: '24px' }}>
                   <label style={labelStyle}>
-                    Want to ...
+                    How will you use Spandan?
                   </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <button
-                      type="button"
-                      onClick={() => setFormData({ ...formData, role: 'student' })}
-                      style={{
-                        padding: '13px',
-                        fontSize: '15px',
-                        fontWeight: '600',
-                        background: formData.role === 'student'
-                          ? 'var(--accent-gradient)'
-                          : 'transparent',
-                        color: formData.role === 'student' ? 'white' : 'var(--text-secondary)',
-                        border: `1px solid ${formData.role === 'student' ? 'transparent' : 'var(--border-color)'}`,
-                        borderRadius: '12px',
-                        cursor: 'pointer',
-                        transition: 'all 0.2s'
-                      }}
-                    >
-                      <Ico as={GraduationCap} /> Learn
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormData({ ...formData, role: 'teacher' })}
-                      style={{
-                        padding: '13px',
-                        fontSize: '15px',
-                        fontWeight: '600',
-                        background: formData.role === 'teacher'
-                          ? 'var(--accent-gradient)'
-                          : 'transparent',
-                        color: formData.role === 'teacher' ? 'white' : 'var(--text-secondary)',
-                        border: `1px solid ${formData.role === 'teacher' ? 'transparent' : 'var(--border-color)'}`,
-                        borderRadius: '12px',
-                        cursor: 'pointer',
-                        transition: 'all 0.2s'
-                      }}
-                    >
-                      <Ico as={Presentation} /> Teach
-                    </button>
+                  <div role="radiogroup" aria-label="How will you use Spandan?" style={{ display: 'grid', gap: '10px' }}>
+                    {[
+                      { value: 'student', icon: GraduationCap, title: "I'm joining a room", hint: 'Answer questions during a talk or class.' },
+                      { value: 'teacher', icon: Presentation, title: "I'm running a room", hint: 'Host a room and launch questions. Needs approval from the Spandan team.' }
+                    ].map(({ value, icon, title, hint }) => {
+                      const selected = formData.role === value
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => setFormData({ ...formData, role: value })}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '12px',
+                            width: '100%',
+                            textAlign: 'left',
+                            padding: '14px 16px',
+                            background: selected ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : 'transparent',
+                            color: 'var(--text-primary)',
+                            border: `2px solid ${selected ? 'var(--accent)' : 'var(--border-color)'}`,
+                            borderRadius: '12px',
+                            cursor: 'pointer',
+                            transition: 'all 0.2s'
+                          }}
+                        >
+                          <span aria-hidden="true" style={{
+                            flexShrink: 0, marginTop: '2px', width: '22px', height: '22px', borderRadius: '50%',
+                            border: `2px solid ${selected ? 'var(--accent)' : 'var(--border-color)'}`,
+                            display: 'flex', alignItems: 'center', justifyContent: 'center'
+                          }}>
+                            {selected && <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'var(--accent)' }} />}
+                          </span>
+                          <span>
+                            <span style={{ display: 'block', fontSize: '17px', fontWeight: 700 }}>
+                              <Ico as={icon} /> {title}
+                            </span>
+                            <span style={{ display: 'block', fontSize: '14px', color: 'var(--text-secondary)', marginTop: '4px', lineHeight: 1.45 }}>
+                              {hint}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
               )}

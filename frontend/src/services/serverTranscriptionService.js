@@ -19,10 +19,28 @@ export const transcribeAudio = async (audioBlob) => {
   })
   
   if (!response.ok) {
-    throw new Error(`Transcription failed: ${response.statusText}`)
+    const error = new Error(`Transcription failed: ${response.statusText}`)
+    error.status = response.status
+    throw error
   }
   
   return response.json()
+}
+
+// transcribeAudio, tried once more after a short pause if the server or network failed (5xx, timeout,
+// connection drop). A 4xx (bad audio, expired login) would fail again, so it is not retried. Without
+// this, one failed request silently dropped 10 s of the transcript.
+export const transcribeAudioWithRetry = async (audioBlob, { retries = 1, delayMs = 1000 } = {}) => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await transcribeAudio(audioBlob)
+    } catch (error) {
+      const retryable = !error.status || error.status >= 500
+      if (!retryable || attempt >= retries) throw error
+      console.warn(`[TRANSCRIPTION] ${error.message}, retrying`)
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+    }
+  }
 }
 
 // Convert blob to base64
@@ -47,31 +65,34 @@ export const getTranscriptionStatus = async () => {
   return response.json()
 }
 
+// Decode a recorded window (WebM/Opus) to 16 kHz mono Float32 samples, the input Whisper expects
+// both here and in the browser engine (browserTranscriber.js).
+export const decodeToPcm16k = async (webmBlob) => {
+  const audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 })
+  try {
+    const audioBuffer = await audioContext.decodeAudioData(await webmBlob.arrayBuffer())
+    // A copy with its own buffer, so it can be transferred to the worker.
+    return new Float32Array(audioBuffer.getChannelData(0))
+  } finally {
+    audioContext.close()
+  }
+}
+
+// 16 kHz mono Float32 samples -> WAV blob for the server
+export const pcmToWavBlob = (audioData) => {
+  // Convert Float32 to Int16
+  const int16Data = new Int16Array(audioData.length)
+  for (let i = 0; i < audioData.length; i++) {
+    const s = Math.max(-1, Math.min(1, audioData[i]))
+    int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF
+  }
+  return new Blob([createWavFile(int16Data, 16000, 1)], { type: 'audio/wav' })
+}
+
 // Convert WebM audio to WAV (16kHz mono) using Web Audio API
 export const convertWebMToWav = async (webmBlob) => {
   try {
-    const audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 })
-    
-    const arrayBuffer = await webmBlob.arrayBuffer()
-    const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
-    
-    // Get mono channel data at 16kHz
-    const numberOfSamples = audioBuffer.length
-    const audioData = audioBuffer.getChannelData(0)
-    
-    // Convert Float32 to Int16
-    const int16Data = new Int16Array(audioData.length)
-    for (let i = 0; i < audioData.length; i++) {
-      const s = Math.max(-1, Math.min(1, audioData[i]))
-      int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF
-    }
-    
-    // Create WAV header + data
-    const wavBuffer = createWavFile(int16Data, 16000, 1)
-    
-    audioContext.close()
-    
-    return new Blob([wavBuffer], { type: 'audio/wav' })
+    return pcmToWavBlob(await decodeToPcm16k(webmBlob))
   } catch (error) {
     console.error('Error converting audio:', error)
     throw error

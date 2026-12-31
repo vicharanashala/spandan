@@ -70,6 +70,25 @@ describe('StudentRoomPage — question-time cue', () => {
     expect(screen.queryByText(/Enable sound/)).toBeNull()
   })
 
+  it('teacher turns chimes off: bell locked, no chime; back on: bell unlocks and chimes again', async () => {
+    mount()
+    await screen.findByRole('heading', { name: 'Smoke room' })
+    const bell = () => screen.getByRole('button', { name: /chime|Sound/i })
+    expect(bell()).not.toHaveAttribute('aria-disabled')
+
+    await act(async () => { fire('room:chime', { enabled: false }) })
+    expect(bell()).toHaveAttribute('aria-disabled', 'true')
+    expect(bell()).toHaveAccessibleName('Your teacher has turned chimes off for this class')
+    expect(bell()).toHaveAccessibleName('Your teacher has turned chimes off for this class')
+    await act(async () => { fire('questions:ready') })
+    expect(playStudentQuestion).not.toHaveBeenCalled()
+
+    await act(async () => { fire('room:chime', { enabled: true }) })
+    expect(bell()).not.toHaveAttribute('aria-disabled')
+    await act(async () => { fire('questions:ready') })
+    expect(playStudentQuestion).toHaveBeenCalledTimes(1)
+  })
+
   it('shows "Enable sound" when the browser blocked the chime; one tap enables it', async () => {
     playStudentQuestion.mockResolvedValueOnce('blocked')
     mount()
@@ -90,9 +109,10 @@ describe('StudentRoomPage — question-time cue', () => {
     const leave = screen.getByText('Leave')
     const bell = screen.getByRole('button', { name: /Sound on/ })
     expect(bell.querySelector('svg')).not.toBeNull()                    // the bell icon
-    expect(leave.parentElement).toBe(bell.parentElement)                 // same flex row
+    const wrap = bell.parentElement                                      // bell + its tooltip holder
+    expect(leave.parentElement).toBe(wrap.parentElement)                 // same flex row
     const siblings = Array.from(leave.parentElement.children)
-    expect(siblings.indexOf(bell)).toBeLessThan(siblings.indexOf(leave)) // bell before Leave
+    expect(siblings.indexOf(wrap)).toBeLessThan(siblings.indexOf(leave)) // bell before Leave
     const row = leave.parentElement.parentElement
     expect(row).toHaveTextContent('Connected')
   })
@@ -102,5 +122,29 @@ describe('StudentRoomPage — question-time cue', () => {
     await screen.findByRole('heading', { name: 'Smoke room' })
     unmount()
     expect(mockSocket.off).toHaveBeenCalledWith('questions:ready', expect.any(Function))
+  })
+})
+
+describe('StudentRoomPage — live question card colour', () => {
+  const q = (id, text) => ({ _id: id, type: 'MCQ', question: text, options: [{ text: 'One' }, { text: 'Two' }], timeToAnswer: 30 })
+  const card = () => document.querySelector('[data-card-colour]')
+
+  it('shows each question on a light palette colour, dark text, accent selection; next question looks different', async () => {
+    sessionStorage.clear()
+    const { PALETTE } = require('../lib/questionColour')
+    mount()
+    await screen.findByRole('heading', { name: 'Smoke room' })
+
+    await act(async () => { fire('new_question', q('6b34aaaa0000000000000001', 'First question?')) })
+    const first = PALETTE.find(c => c.name === card().getAttribute('data-card-colour'))
+    expect(first).toBeDefined()
+    expect(card().style.color).toBe('rgb(31, 41, 55)')
+    fireEvent.click(screen.getByText('One').closest('button'))
+    expect(screen.getByText('One').closest('button').getAttribute('style')).not.toMatch(/ffd700|255, 215, 0/)
+
+    await act(async () => { fire('question:ended', {}) })
+    await act(async () => { fire('new_question', q('6b34aaaa0000000000000002', 'Second question?')) })
+    const second = PALETTE.find(c => c.name === card().getAttribute('data-card-colour'))
+    expect(second.family).not.toBe(first.family)
   })
 })

@@ -59,6 +59,8 @@ router.post('/teacher-requests/:id/reject', async (req, res) => {
     user.approvedAt = new Date()
     await user.save()
     clearUserCache()
+    // Revoked: their open sockets (live consoles, co-hosted rooms) are cut at once; on reconnect they are not approved
+    req.app.get('io')?.in('user:' + String(user._id)).disconnectSockets(true)
 
     res.json({ message: 'Teacher request rejected', user: user.toJSON() })
   } catch (error) {

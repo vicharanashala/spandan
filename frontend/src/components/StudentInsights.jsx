@@ -31,7 +31,7 @@ export default function StudentInsights({ insights, isMobile }) {
 
   return (
     <div>
-      <HeroSummary isMobile={isMobile} title="Your session"
+      <HeroSummary isMobile={isMobile} title="Room results"
         meta={[room?.createdAt ? new Date(room.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null, totals ? formatDuration(totals.durationMin) : null, `${me.answered + me.missed} question${me.answered + me.missed === 1 ? '' : 's'}`].filter(m => m && m !== '—')}
         ring={{ value: me.correctRate, label: 'right', color: rateBand(me.correctRate).color }}
         highlights={[
@@ -39,7 +39,7 @@ export default function StudentInsights({ insights, isMobile }) {
           me.classMedianScore !== null && { icon: me.points >= me.classMedianScore ? TrendingUp : TrendingDown, label: 'Against the class', value: me.points === me.classMedianScore ? 'right at the median' : `${Math.abs(me.points - me.classMedianScore)} pts ${me.points > me.classMedianScore ? 'above' : 'below'} median` },
           { icon: RotateCcw, label: 'Worth a second look', value: counts.wrong + counts.skipped ? `${counts.wrong} wrong · ${counts.skipped} skipped` : 'nothing — all correct' },
         ].filter(Boolean)} />
-      <SectionNav isMobile={isMobile} sections={[{ id: 'res-you', label: 'Your results' }, { id: 'res-session', label: 'Session' }, { id: 'res-questions', label: 'Questions' }, { id: 'res-class', label: 'In the class' }]} />
+      <SectionNav isMobile={isMobile} sections={[{ id: 'res-you', label: 'Your results' }, { id: 'res-session', label: 'Room' }, { id: 'res-questions', label: 'Questions' }, { id: 'res-class', label: 'In the class' }]} />
 
       {/* ---- you vs class: the page's ONE tile row for students ---- */}
       <SectionLabel id="res-you">Your results</SectionLabel>
@@ -56,11 +56,11 @@ export default function StudentInsights({ insights, isMobile }) {
         ].map(t => <StatTile key={t.label} {...t} isMobile={isMobile} />)}
       </TileGrid>
 
-      <SectionLabel id="res-session">Through the session</SectionLabel>
+      <SectionLabel id="res-session">Through the room</SectionLabel>
       <div data-tour="results-timeline" style={grid}>
         {/* ---- your points through the session ---- */}
         <div className="insight-card" style={card(isMobile)}>
-          <SectionHeader icon={TrendingUp} tint="#8b5cf6" title="Your points through the session" hint={<>Cumulative points question by question. Flat stretches are questions you missed or got wrong.</>} />
+          <SectionHeader icon={TrendingUp} tint="#8b5cf6" title="Your points through the room" hint={<>Cumulative points question by question. Flat stretches are questions you missed or got wrong.</>} />
           {me.perQuestion.length ? <StepLine points={me.perQuestion.map(q => ({ x: q.n, y: q.cumulativePoints, gained: q.points, answered: q.answered, isCorrect: q.isCorrect }))} xLabel="Q" yLabel="points"
             tipFor={(p) => [`Q${p.x}: ${p.y} points so far`, !p.answered ? 'not answered · +0' : p.isCorrect ? `correct · +${p.gained}` : 'wrong · +0']} /> : <p style={hint}>No questions.</p>}
         </div>

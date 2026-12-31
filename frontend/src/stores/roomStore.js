@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { API_URL } from '../config.js'
+import { TAB_ID } from '../lib/tabId.js'
 
 export const useRoomStore = create((set, get) => ({
   rooms: [],
@@ -153,7 +154,7 @@ export const useRoomStore = create((set, get) => ({
       set({ currentRoom: data.room, isLoading: false })
       // Attach the seeded live participant count (see GET /rooms/:id) so the room page can show it
       // immediately on load; the room:joined/room:left socket events keep it updated afterwards.
-      return { ...data.room, participants: data.participants }
+      return { ...data.room, participants: data.participants, role: data.role } // role: 'owner' | 'cohost' (co-hosts)
     } catch (error) {
       set({ error: error.message, isLoading: false })
       throw error
@@ -196,7 +197,8 @@ export const useRoomStore = create((set, get) => ({
         method: 'PUT',
         headers: { 
           'Authorization': `Bearer ${authToken}`,
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          'X-Spandan-Tab': TAB_ID
         },
         body: JSON.stringify(updates)
       })

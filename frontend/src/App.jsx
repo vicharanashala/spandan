@@ -15,6 +15,7 @@ import CreateRoomPage from './pages/CreateRoomPage'
 import ManageRoomPage from './pages/ManageRoomPage'
 import JoinRoomPage from './pages/JoinRoomPage'
 import RoomHistoryPage from './pages/RoomHistoryPage'
+import CohostJoinPage from './pages/CohostJoinPage'
 import RoomResultsPage from './pages/RoomResultsPage'
 import ProfilePage from './pages/ProfilePage'
 import HelpModal from './components/HelpModal'
@@ -24,6 +25,7 @@ import TermsPage from './pages/TermsPage'
 import TermsGate from './components/TermsGate'
 import ResearchNoticeGate from './components/ResearchNoticeGate'
 import ResearchOptOutDialog from './components/ResearchOptOutDialog'
+import AppDialog from './components/AppDialog'
 import { isTokenExpired } from './lib/jwt.js'
 
 function App() {
@@ -79,6 +81,7 @@ function App() {
       <ResearchNoticeGate />
       {/* Research opt-out dialog, opened from the sidebar button above the profile card. */}
       <ResearchOptOutDialog />
+      <AppDialog />
       <Routes>
         <Route path="/" element={<AuthPage />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
@@ -107,6 +110,12 @@ function App() {
         <Route path="/teacher/room-history" element={
           <ProtectedRoute allowedRoles={['teacher']}>
             <RoomHistoryPage />
+          </ProtectedRoute>
+        } />
+        {/* Join as co-host: a typed code, a co-host link or a personal invite (key after '#', never in the path) */}
+        <Route path="/teacher/cohost" element={
+          <ProtectedRoute allowedRoles={['teacher']}>
+            <CohostJoinPage />
           </ProtectedRoute>
         } />
         <Route path="/teacher/room/:roomId" element={

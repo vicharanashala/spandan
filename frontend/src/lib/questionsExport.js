@@ -29,7 +29,7 @@ export function questionsToPrintHtml(insights, { answerKey = true } = {}) {
   const r = insights.room || {}
   const qs = insights.questions || []
   const date = r.createdAt ? new Date(r.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''
-  const title = `${r.name || 'Session'} — ${answerKey ? 'Questions with answer key' : 'Questions (student copy)'}`
+  const title = `${r.name || 'Room'} — ${answerKey ? 'Questions with answer key' : 'Questions (student copy)'}`
   const body = qs.map((q) => `
     <section class="q">
       <div class="meta">Q${q.n}${q.segmentIndex >= 1 ? ` · Segment ${q.segmentIndex}` : ''} · ${q.type}${answerKey && q.points ? ` · ${q.points} pts` : ''}${answerKey && q.timeToAnswer ? ` · ${q.timeToAnswer} s` : ''}${answerKey && q.responses ? ` · ${q.responses} answered, ${q.correctRate}% correct` : ''}</div>

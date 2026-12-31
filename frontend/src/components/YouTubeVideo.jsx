@@ -133,19 +133,29 @@ const YouTubeVideo = ({
   useEffect(() => {
     let last = null
     let prevDur = null
+    let growing = 0 // consecutive ticks of live-like duration growth (fallback only)
     const id = setInterval(() => {
       const p = instanceRef.current
       if (!p) return
       let isLive = false
       try {
+        // YouTube's own flag first. getProgressState is often missing on the IFrame player, while
+        // getVideoData().isLive is there and reliable (a recorded 47-min talk reports false). The
+        // duration guess alone flagged that recording as LIVE, so after a review pop-up the console
+        // "jumped to the live edge" and the video restarted near 0:06 (browser test 2026-12-24, #13).
         const ps = typeof p.getProgressState === 'function' ? p.getProgressState() : null
+        const vd = typeof p.getVideoData === 'function' ? p.getVideoData() : null
         if (ps && typeof ps.isLive === 'boolean') {
           isLive = ps.isLive
+        } else if (vd && typeof vd.isLive === 'boolean') {
+          isLive = vd.isLive
         } else if (typeof p.getDuration === 'function') {
           const d = p.getDuration()
-          // Steady ~1s/s growth = live. Exclude the one-off 0→fullDuration metadata jump of a
-          // recorded video (a big leap) and any seek by bounding the per-tick increment.
-          if (prevDur != null && d > prevDur + 0.3 && d < prevDur + 5) isLive = true
+          // Steady ~1s/s growth = live, and only after 3 such ticks in a row: a recorded video's
+          // duration can creep once while loading. Bounding the per-tick increment excludes the
+          // one-off 0→fullDuration metadata jump and any seek.
+          growing = prevDur != null && d > prevDur + 0.3 && d < prevDur + 5 ? growing + 1 : 0
+          if (growing >= 3) isLive = true
           prevDur = d
         }
       } catch (e) { /* ignore */ }

@@ -24,3 +24,19 @@ export function getGenerationQueue() {
   }
   return queue
 }
+
+// Question Bank (Session Mode "Question Bank"): each segment's text is generated in the background on its
+// own queue, so a room's steady stream of bank batches never holds up a teacher's Generate Q / Paste &
+// Generate, which wait on the queue above. Worker: services/bankWorker.js (started from worker.js).
+export const BANK_QUEUE = 'question-bank'
+export const BANK_JOB = 'bank-generate'
+
+let bankQueue = null
+// Returns the bank Queue, or null when Redis is disabled (the bank route then generates inline).
+export function getBankQueue() {
+  if (!isRedisEnabled()) return null
+  if (!bankQueue) {
+    bankQueue = new Queue(BANK_QUEUE, { connection: makeBullConnection() })
+  }
+  return bankQueue
+}

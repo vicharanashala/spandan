@@ -133,35 +133,44 @@ function AuthCallback() {
 
         {state === 'needs_role' && (
           <>
-            <p style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '12px' }}>
-              Want to....
+            <p style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '12px' }}>
+              How will you use Spandan?
             </p>
-            <div style={{ display: 'flex', gap: '12px', marginBottom: '20px' }}>
-              {[{ value: 'student', label: 'Learn' }, { value: 'teacher', label: 'Teach' }].map(({ value, label }) => (
+            <div role="radiogroup" aria-label="How will you use Spandan?" style={{ display: 'grid', gap: '10px', marginBottom: '20px' }}>
+              {[
+                { value: 'student', label: "I'm joining a room", hint: 'Answer questions during a talk or class.' },
+                { value: 'teacher', label: "I'm running a room", hint: 'Host a room and launch questions. Needs approval from the Spandan team.' }
+              ].map(({ value, label, hint }) => (
                 <button
                   key={value}
                   type="button"
+                  role="radio"
+                  aria-checked={chosenRole === value}
                   onClick={() => setChosenRole(value)}
                   disabled={submitting}
                   style={{
-                    flex: 1,
-                    padding: '14px 10px',
-                    fontSize: '15px',
-                    fontWeight: 600,
-                    background: chosenRole === value ? 'var(--accent-gradient)' : 'transparent',
-                    color: chosenRole === value ? '#fff' : 'var(--text-secondary)',
-                    border: `1px solid ${chosenRole === value ? 'transparent' : 'var(--border-color)'}`,
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '14px 16px',
+                    background: chosenRole === value ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : 'transparent',
+                    color: 'var(--text-primary)',
+                    border: `2px solid ${chosenRole === value ? 'var(--accent)' : 'var(--border-color)'}`,
                     borderRadius: 'var(--radius)',
                     cursor: submitting ? 'default' : 'pointer'
                   }}
                 >
-                  {label}
+                  <span style={{ display: 'block', fontSize: '17px', fontWeight: 700 }}>
+                    {chosenRole === value ? '● ' : '○ '}{label}
+                  </span>
+                  <span style={{ display: 'block', fontSize: '14px', color: 'var(--text-secondary)', marginTop: '4px', lineHeight: 1.45 }}>
+                    {hint}
+                  </span>
                 </button>
               ))}
             </div>
             {chosenRole === 'teacher' && (
-              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '20px', lineHeight: 1.5 }}>
-                Teacher accounts require administrator approval before you can sign in.
+              <p style={{ fontSize: '15px', color: 'var(--text-secondary)', marginBottom: '20px', lineHeight: 1.5 }}>
+                Accounts that run rooms need approval from the Spandan team before you can sign in.
               </p>
             )}
             <div style={{ marginBottom: '20px' }}>

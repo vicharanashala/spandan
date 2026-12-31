@@ -16,6 +16,9 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
   // Anonymous-leaderboard mode (server-driven). When on, names arrive already masked; the client must
   // additionally suppress the own-row and the "(You)" highlight so a student can't locate themselves.
   const [anonymous, setAnonymous] = useState(false)
+  // Anonymous board, but the teacher lets each student see their OWN position: the student's own row
+  // (real name, rank, points) arrives privately and is shown highlighted; every other row stays masked.
+  const [showOwn, setShowOwn] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   // Keep the latest isTeacher available inside the socket listener without rebinding it.
@@ -35,6 +38,7 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
       const n = data.topN || 10
       setTopN(n)
       setAnonymous(!!data.anonymous)
+      setShowOwn(!!data.showOwn)
       if (data.isTeacher) {
         // Teachers are authorized to see the whole board.
         setLeaderboard(board)
@@ -85,9 +89,11 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
           if (typeof payload.topN === 'number') setTopN(payload.topN)
           if (typeof payload.totalParticipants === 'number') setTotalParticipants(payload.totalParticipants)
           if (typeof payload.anonymous === 'boolean') setAnonymous(payload.anonymous)
-          // Anonymous mode: the server sends no own-row and the board is masked; drop any stale own-row
-          // so a student can never see their own position.
-          if (payload.anonymous) { setMyRow(null); return }
+          setShowOwn(!!payload.showOwn)
+          // Anonymous mode: the board is masked. Unless the teacher lets students see their own position
+          // (their own row follows on the private channel), drop any stale own-row so a student can never
+          // see their own position.
+          if (payload.anonymous) { if (!payload.showOwn) setMyRow(null); return }
           if (userId) {
             const me = payload.leaderboard.find(e => String(e.studentId) === String(userId))
             if (me) {
@@ -100,6 +106,7 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
       // Private channel: the fold pushes ONLY my own row when I'm ranked below the top 10.
       const handleYou = (row) => {
         if (isTeacherRef.current || !row) return
+        if (row.roomId && String(row.roomId) !== String(roomId)) return // another room's update (personal channel is per user)
         setMyRow(row)
         setError(null) // a live push means the server is reachable — clear any stale fetch error
         if (typeof row.totalParticipants === 'number') setTotalParticipants(row.totalParticipants)
@@ -262,9 +269,17 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
     </div>
   )
 
-  // Show the student's own row (with a ••• gap) only when they rank below the public top N — never in
-  // anonymous mode (a student must not be able to locate themselves).
-  const showOwnRow = !isTeacher && !anonymous && myRow && myRow.rank > topN
+  // Anonymous board with "own position" on: the student's own row replaces its masked row in the top N.
+  const ownInBoard = !isTeacher && anonymous && showOwn && myRow && myRow.rank <= topN
+  let boardRows = leaderboard
+  if (ownInBoard && !leaderboard.some(e => String(e.studentId) === String(userId))) {
+    const at = leaderboard.findIndex(e => e.rank === myRow.rank && String(e.studentId).startsWith('anon-'))
+    if (at >= 0) boardRows = leaderboard.map((e, i) => (i === at ? myRow : e))
+  }
+  // Show the student's own row (with a ••• gap) only when they rank below the public top N — in anonymous
+  // mode only when the teacher lets students see their own position.
+  const showOwnRow = !isTeacher && (!anonymous || showOwn) && myRow && myRow.rank > topN &&
+    !boardRows.some(e => String(e.studentId) === String(userId))
 
   return (
     <div style={{ position: 'relative', width: '100%', minWidth: 0, maxWidth: '100%' }}>
@@ -281,8 +296,8 @@ const Leaderboard = ({ roomId, token, socket, userId }) => {
         boxSizing: 'border-box'
       }}>
         {/* Render the board; when ranks jump (e.g. masked top-N → revealed bottom slice) show a ••• gap. */}
-        {leaderboard.flatMap((entry, i) => {
-          const prev = leaderboard[i - 1]
+        {boardRows.flatMap((entry, i) => {
+          const prev = boardRows[i - 1]
           const rows = []
           if (prev && entry.rank - prev.rank > 1) rows.push(renderGap(`gap-${entry.rank}`))
           rows.push(renderRank(entry))

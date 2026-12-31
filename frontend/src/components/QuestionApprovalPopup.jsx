@@ -6,23 +6,29 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import { answerKeyProblem } from '../lib/answerKey'
 
-function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose, onComplete }) {
+// batchId / remoteStatus: co-hosts share one review batch (the generating host's id) and see each other's decisions.
+function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose, onComplete, batchId: sharedBatchId = null, remoteStatus = null }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
   const [status, setStatus] = useState({}) // index -> 'launched' | 'rejected'
   const [isEditing, setIsEditing] = useState(false)
+  // index -> true once Approve & Launch was refused for a missing / invalid answer key (message shown until fixed)
+  const [keyTried, setKeyTried] = useState({})
   const defaultTimeToAnswer = 30
 
   useEffect(() => {
     setPendingQuestions(questions || [])
     setCurrentIndex(0)
     setStatus({})
+    setRemoteBy({})
+    setKeyTried({})
   }, [questions])
 
   // Review log: `questions` keeps each question exactly as generated (edits only touch
   // pendingQuestions), so every decision can be reported with its original.
-  const batchId = useMemo(() => newReviewBatchId(), [questions])
+  const batchId = useMemo(() => sharedBatchId || newReviewBatchId(), [questions, sharedBatchId])
   const skipsReportedRef = useRef(null)
   const reviewMeta = (i) => ({ generated: (questions || [])[i], batchId, position: i })
   // Questions still undecided when the pop-up closes are reported once as skipped. A caller that has
@@ -37,6 +43,15 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
     reportSkipped()
     onClose()
   }
+
+  // Escape: while editing it only leaves edit mode (the edit is kept); otherwise it closes, like the X.
+  const escapeRef = useRef(null)
+  escapeRef.current = () => { if (isEditing) setIsEditing(false); else handleClose() }
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') escapeRef.current?.() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // Leave edit mode whenever we move to a different question.
   useEffect(() => { setIsEditing(false) }, [currentIndex])
@@ -69,9 +84,34 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
     else if (currentIndex === index) setTimeout(() => setCurrentIndex(next), 300)
   })
 
+  // Co-hosts: another host launched or rejected a question of this shared batch (remoteStatus:
+  // index -> { status: 'launched' | 'rejected', by }). Shown with their name; a launch runs the live timer here too.
+  const [remoteBy, setRemoteBy] = useState({})
+  useEffect(() => {
+    if (!remoteStatus) return
+    const fresh = Object.entries(remoteStatus).filter(([i]) => !status[i])
+    if (!fresh.length) return
+    const st = { ...status }
+    const by = { ...remoteBy }
+    for (const [i, d] of fresh) {
+      st[i] = d.status
+      by[i] = d.by
+      if (d.status === 'launched') timer.start(Number(i), pendingQuestions[i]?.timeToAnswer || defaultTimeToAnswer)
+    }
+    setStatus(st)
+    setRemoteBy(by)
+    if (st[currentIndex]) {
+      const next = nextUnhandled(currentIndex, st)
+      if (next !== -1) setCurrentIndex(next)
+      else if (!timer.isActive && !fresh.some(([, d]) => d.status === 'launched')) finish(st)
+    }
+  }, [remoteStatus]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleApprove = () => {
     if (status[currentIndex]) return // already launched or rejected - never launch twice
     const current = pendingQuestions[currentIndex]
+    // No valid answer key -> do not launch; the question stays in review with a message until fixed
+    if (answerKeyProblem(current)) { setKeyTried(prev => ({ ...prev, [currentIndex]: true })); return }
     onApprove(current, reviewMeta(currentIndex))
     setStatus(prev => ({ ...prev, [currentIndex]: 'launched' }))
     // Start (or replace) the timer when the question is launched
@@ -103,7 +143,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
 
   const getTypeLabel = (type) => {
     switch (type) {
-      case 'MCQ': return 'Multiple Choice (Single Answer)'
+      case 'MCQ': return 'MCQ'
       case 'TF': return 'True / False'
       case 'MSQ': return 'Multiple Select'
       default: return type
@@ -135,19 +175,23 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
       <div style={{
         background: 'var(--bg-card)',
         borderRadius: '20px',
-        padding: '24px',
         width: '680px',
+        maxWidth: '92vw',
         maxHeight: '85vh',
-        overflow: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         boxShadow: '0 25px 80px rgba(0,0,0,0.4)',
         border: '1px solid var(--border-color)'
       }}>
-        {/* Header */}
+        {/* Header (fixed; only the question scrolls) */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px'
+          flexShrink: 0,
+          padding: '24px 24px 16px',
+          borderBottom: '1px solid var(--border-color)'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
             <div>
@@ -156,8 +200,8 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
               </h2>
               <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
                 Question {currentIndex + 1} of {pendingQuestions.length}
-                {currentStatus === 'launched' && <span style={{ color: '#10b981', fontWeight: '600' }}> · Launched</span>}
-                {currentStatus === 'rejected' && <span style={{ color: '#ef4444', fontWeight: '600' }}> · Rejected</span>}
+                {currentStatus === 'launched' && <span style={{ color: '#10b981', fontWeight: '600' }}> · Launched{remoteBy[currentIndex] ? ` by ${remoteBy[currentIndex]}` : ''}</span>}
+                {currentStatus === 'rejected' && <span style={{ color: '#ef4444', fontWeight: '600' }}> · Rejected{remoteBy[currentIndex] ? ` by ${remoteBy[currentIndex]}` : ''}</span>}
               </p>
             </div>
             <LiveTimerChip liveIndex={timer.liveIndex} timeLeft={timer.timeLeft} isActive={timer.isActive} />
@@ -196,6 +240,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
           </div>
         </div>
 
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
         {/* Question Navigation Pills */}
         <QuestionNavPills
           questions={pendingQuestions}
@@ -304,7 +349,15 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
         </div>
         )}
 
-        {/* Action Buttons */}
+        </div>
+
+        {/* Action Buttons + progress (fixed at the bottom so they never scroll out of view) */}
+        <div style={{ flexShrink: 0, padding: '14px 24px 20px', borderTop: '1px solid var(--border-color)' }}>
+        {keyTried[currentIndex] && answerKeyProblem(currentQuestion) && (
+          <div role="alert" data-testid="answer-key-problem" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid #fca5a5', color: '#b91c1c', fontSize: '13px' }}>
+            {answerKeyProblem(currentQuestion)}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '12px' }}>
           {currentStatus ? (
             hasNext ? (
@@ -410,6 +463,7 @@ function QuestionApprovalPopup({ questions, onApprove, onReject, onSkip, onClose
             background: 'linear-gradient(90deg, var(--accent), #10b981)',
             transition: 'width 0.3s ease'
           }} />
+        </div>
         </div>
       </div>
     </div>

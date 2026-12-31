@@ -7,7 +7,7 @@ import Sidebar from '../components/Sidebar'
 import useIsMobile from '../hooks/useIsMobile'
 import { PageHeader, pageWash, inputStyle, primaryButton, ghostButton, toneText } from '../components/AppUI'
 import { SectionHeader, cardStyle } from '../components/InsightUI'
-import { Check, Clapperboard, FileText, Lightbulb, Mic, Plus } from 'lucide-react'
+import { Check, Clapperboard, FileText, Lightbulb, Mic, MonitorSpeaker, Plus } from 'lucide-react'
 import { Ico, renderIcon } from '../components/icons'
 
 const label = { display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '8px' }
@@ -24,7 +24,7 @@ function CreateRoomPage() {
   const [isCreating, setIsCreating] = useState(false)
   const [error, setError] = useState('')
 
-  // Video Mode needs a Chromium browser (getDisplayMedia tab-audio capture on the teacher side).
+  // Video and Meeting Mode need a Chromium browser (getDisplayMedia tab-audio capture on the teacher side).
   const isChromium = /Chrome|Edg/.test(navigator.userAgent) && !/OPR|Opera/.test(navigator.userAgent)
   const isValidYouTube = (url) =>
     /(?:youtube\.com\/(?:watch\?v=|live\/|embed\/)|youtu\.be\/)[\w-]+/.test(url.trim())
@@ -105,13 +105,14 @@ function CreateRoomPage() {
                 />
               </div>
 
-              {/* Room mode: two large cards that say what each mode needs */}
+              {/* Room mode: large cards that say what each mode needs */}
               <div data-tour="room-mode" style={{ marginBottom: '22px' }}>
                 <span style={label}>How will you teach?</span>
-                <div role="radiogroup" aria-label="Room mode" style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 14 }}>
+                <div role="radiogroup" aria-label="Room mode" style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 1fr', gap: 14 }}>
                   {[
                     { key: 'normal', icon: Mic, title: 'Normal', desc: 'Teach live; Spandan listens through your microphone.', tint: 'var(--accent)', needs: ['A microphone', 'Works in any browser'] },
-                    { key: 'video', icon: Clapperboard, title: 'Video', desc: 'Play a YouTube video or live stream for the class.', tint: '#db2777', needs: ['A YouTube link', 'Chrome or Edge'] }
+                    { key: 'video', icon: Clapperboard, title: 'Video', desc: 'Play a YouTube video or live stream for the class.', tint: '#db2777', needs: ['A YouTube link', 'Chrome or Edge'] },
+                    { key: 'meeting', icon: MonitorSpeaker, title: 'Meeting', desc: 'Run Spandan beside a Webex, Meet or Zoom meeting open in another tab.', tint: '#0284c7', needs: ['Meeting in a browser tab', 'Chrome or Edge'] }
                   ].map((opt) => {
                     const on = mode === opt.key
                     return (
@@ -135,6 +136,13 @@ function CreateRoomPage() {
                   })}
                 </div>
               </div>
+
+              {mode === 'meeting' && !isChromium && (
+                <div style={{ fontSize: '12px', color: 'var(--tint-warn-fg)', background: 'var(--tint-warn-bg)', border: '1px solid var(--tint-warn-border)', borderRadius: '12px', padding: '10px 12px', marginBottom: '22px' }}>
+                  Meeting Mode needs Google Chrome or Microsoft Edge to capture the meeting tab's audio.
+                  Please open Spandan and the meeting in Chrome or Edge.
+                </div>
+              )}
 
               {/* Video URL (video mode only) */}
               {mode === 'video' && (
@@ -181,7 +189,7 @@ function CreateRoomPage() {
                 <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 14 }}>
                   {[
                     ['Create the room', 'You get a short code to share with the class.'],
-                    ['Start teaching', mode === 'video' ? "Play the video; Spandan listens to its audio and drafts questions." : 'Spandan listens to your lecture and drafts questions from what you said.'],
+                    ['Start teaching', mode === 'video' ? "Play the video; Spandan listens to its audio and drafts questions." : (mode === 'meeting' ? "Share the meeting's tab; Spandan listens to the speaker (and your mic, if you turn it on) and drafts questions." : 'Spandan listens to your lecture and drafts questions from what you said.')],
                     ['Approve and launch', 'Review each batch, then launch polls; students answer live.'],
                     ['See the results', 'When you end the room, everyone gets their results page.'],
                   ].map(([t, d], i) => (

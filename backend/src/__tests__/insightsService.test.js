@@ -126,6 +126,12 @@ describe('computeInsights', () => {
 })
 
 describe('anonymous leaderboard', () => {
+  it("shows the student's own rank when the teacher lets students see their own position", () => {
+    const own = computeInsights({ room: { ...room, settings: { ...room.settings, anonymousLeaderboard: true, showOwnPositionToStudents: true } }, questions, responses, members, transcripts, studentId: 's3' })
+    expect(own.me.rankHidden).toBe(false)
+    expect(own.me.rank).toBe(computeInsights({ room, questions, responses, members, transcripts, studentId: 's3' }).me.rank)
+  })
+
   it('hides the student\'s own rank (rest of `me` unchanged)', () => {
     const open = computeInsights({ room, questions, responses, members, transcripts, studentId: 's3' })
     const anon = computeInsights({ room: { ...room, settings: { ...room.settings, anonymousLeaderboard: true } }, questions, responses, members, transcripts, studentId: 's3' })

@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react'
 import useNow from '../hooks/useNow'
 import HelpButton from './HelpButton'
+import NotificationBell from './NotificationBell'
 import ThemeToggle from './ThemeToggle'
 import ProfileDropdown from './ProfileDropdown'
 import { Check, Copy, School } from 'lucide-react'
@@ -52,7 +53,8 @@ export function LiveClock() {
 
 // The blue page header: title (+ optional icon chip and eyebrow) on the left, help / theme / profile
 // on the right. Two soft light circles give it depth without changing the brand colour.
-export function PageHeader({ icon, eyebrow, title, subtitle, isMobile, children }) {
+// meta: optional content shown under the title (e.g. the room console's code and joined chips).
+export function PageHeader({ icon, eyebrow, title, subtitle, meta, isMobile, children }) {
   return (
     // No overflow:hidden on the header itself — the profile / help menus drop out of it. The
     // decorative circles are clipped by their own layer; zIndex keeps the menus above the content.
@@ -76,11 +78,13 @@ export function PageHeader({ icon, eyebrow, title, subtitle, isMobile, children 
             {eyebrow && <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', opacity: 0.8, marginBottom: 4 }}>{eyebrow}</div>}
             <h1 style={{ margin: 0, fontSize: isMobile ? '21px' : '26px', fontWeight: 750, letterSpacing: '-0.02em', lineHeight: 1.2 }}>{title}</h1>
             {subtitle && <p style={{ margin: '6px 0 0', opacity: 0.88, fontSize: '14px' }}>{subtitle}</p>}
+            {meta && <div style={{ marginTop: 10 }}>{meta}</div>}
           </div>
         </div>
         {/* phones: the actions get their own row at the top (next to the menu button), the title below */}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0, justifyContent: 'flex-end' }}>
           {children}
+          <NotificationBell />
           <HelpButton />
           <ThemeToggle />
           <ProfileDropdown />

@@ -9,7 +9,7 @@ import useIsMobile from '../hooks/useIsMobile'
 import useNow from '../hooks/useNow'
 import { PageHeader, pageWash, greeting, dateLabel, LiveClock, inputStyle, primaryButton, RoomCard, Pill, EmptyState } from '../components/AppUI'
 import { StatTile, TileGrid, SectionLabel, SectionHeader, cardStyle } from '../components/InsightUI'
-import { CircleCheck, Clapperboard, GraduationCap, Library, Link as LinkIcon, Mic, SkipForward, Telescope, TrendingUp } from 'lucide-react'
+import { CircleCheck, Clapperboard, GraduationCap, Library, Link as LinkIcon, Mic, MonitorSpeaker, SkipForward, Telescope, TrendingUp } from 'lucide-react'
 
 function StudentDashboard() {
   const isMobile = useIsMobile()
@@ -21,6 +21,7 @@ function StudentDashboard() {
   
   const [roomCode, setRoomCode] = useState('')
   const [isJoining, setIsJoining] = useState(false)
+  const [joinError, setJoinError] = useState('')
   const [stats, setStats] = useState({
     totalRooms: 0,
     pollsTaken: 0,
@@ -58,6 +59,7 @@ function StudentDashboard() {
   const handleJoinRoom = async () => {
     if (!roomCode.trim()) return
     setIsJoining(true)
+    setJoinError('')
     try {
       // First validate the room exists via API
       const room = await joinRoomByCode(roomCode.trim().toUpperCase())
@@ -67,6 +69,7 @@ function StudentDashboard() {
       navigate(`/student/session/${room.code}`)
     } catch (err) {
       console.error('Failed to join room:', err)
+      setJoinError(err.message || 'Could not join. Please check the code and try again.')
     } finally {
       setIsJoining(false)
     }
@@ -104,7 +107,7 @@ function StudentDashboard() {
           <SectionLabel>Your progress</SectionLabel>
           <TileGrid isMobile={isMobile} cols={4} tour="stats">
             {[
-              { icon: Library, label: 'Rooms joined', value: stats.totalRooms, sub: 'sessions attended', tint: 'var(--accent)' },
+              { icon: Library, label: 'Rooms joined', value: stats.totalRooms, sub: 'rooms attended', tint: 'var(--accent)' },
               { icon: CircleCheck, label: 'Polls taken', value: stats.pollsTaken, sub: totalPolls ? `of ${totalPolls} polls` : 'answered so far', tint: '#10b981', progress: totalPolls ? (stats.pollsTaken / totalPolls) * 100 : undefined },
               { icon: SkipForward, label: 'Polls missed', value: stats.pollsMissed, sub: stats.pollsMissed ? 'not answered in time' : 'none missed', tint: '#ef4444' },
               { icon: TrendingUp, label: 'Earned points', value: `${stats.average}%`, sub: 'of the points available', tint: '#8b5cf6', progress: stats.average },
@@ -112,19 +115,19 @@ function StudentDashboard() {
           </TileGrid>
 
           {/* Quick Join */}
-          <SectionLabel>Join a session</SectionLabel>
+          <SectionLabel>Join a room</SectionLabel>
           <div data-tour="quick-join" className="insight-card" style={{
             ...cardStyle(isMobile),
             background: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--bg-card)) 0%, color-mix(in srgb, #8b5cf6 7%, var(--bg-card)) 100%)',
             border: '1px solid color-mix(in srgb, var(--accent) 22%, var(--border-color))'
           }}>
-            <SectionHeader icon={LinkIcon} title="Quick Join" hint="Enter the room code your teacher shared to join the live session." />
+            <SectionHeader icon={LinkIcon} title="Quick Join" hint="Enter the room code your teacher shared to join the live room." />
             <div style={{ display: 'flex', gap: '12px', flexDirection: isMobile ? 'column' : 'row' }}>
               <input
                 type="text"
                 className="app-input"
                 value={roomCode}
-                onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                onChange={(e) => { setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setJoinError('') }}
                 onKeyDown={(e) => e.key === 'Enter' && handleJoinRoom()}
                 placeholder="ROOM CODE"
                 aria-label="Room code"
@@ -135,6 +138,11 @@ function StudentDashboard() {
                 {isJoining ? 'Joining…' : 'Join Room →'}
               </button>
             </div>
+            {joinError && (
+              <div role="alert" style={{ marginTop: '12px', background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.3)', borderRadius: '12px', padding: '12px 14px', color: '#dc2626', fontSize: '15px', lineHeight: 1.4 }}>
+                {joinError}
+              </div>
+            )}
           </div>
 
           {/* Active Joined Rooms Section */}
@@ -144,11 +152,11 @@ function StudentDashboard() {
               {activeRooms.map((room) => (
                 <RoomCard
                   key={room._id}
-                  icon={room.settings?.mode === 'video' ? Clapperboard : Mic}
-                  tint={room.settings?.mode === 'video' ? '#ec4899' : 'var(--accent)'}
+                  icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)}
+                  tint={room.settings?.mode === 'video' ? '#ec4899' : (room.settings?.mode === 'meeting' ? '#0ea5e9' : 'var(--accent)')}
                   title={room.name}
                   code={room.code}
-                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Live</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}</span>}
+                  status={<span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}><Pill tone="#10b981" dot>Live</Pill>{room.settings?.mode === 'video' && <Pill tone="#ec4899">Video</Pill>}{room.settings?.mode === 'meeting' && <Pill tone="#0ea5e9">Meeting</Pill>}</span>}
                   meta={[`${room.questionCount || 0} questions`, `${room.settings?.timeToAnswer || 30}s each`]}
                   actionLabel="Rejoin room →"
                   onAction={() => navigate(`/student/session/${room.code}`)}
@@ -156,7 +164,7 @@ function StudentDashboard() {
               ))}
             </div>
           ) : (
-            <EmptyState icon={Telescope} title="No active rooms right now" description="When your teacher starts a session, enter its code above. Rooms you join stay here while they are live." />
+            <EmptyState icon={Telescope} title="No active rooms right now" description="When your teacher starts a room, enter its code above. Rooms you join stay here while they are live." />
           )}
         </div>
       </div>

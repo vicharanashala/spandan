@@ -4,8 +4,12 @@ import { generateQuestions, AI_PROVIDERS } from '../services/questionService.js'
 import { generateMultiAgentQuestions, getAllAgents } from '../services/multiAgentService.js'
 import { getGenerationQueue } from '../services/generationQueue.js'
 import { stripObject } from '../utils/sanitize.js'
-import { checkRoomOwnership } from '../utils/roomOwnership.js'
+import { checkRoomHost, roomRole } from '../utils/roomOwnership.js'
+import { claimLaunch, claimRejection, releaseLaunch, hostsChannel, getSharedBatch } from '../services/hostSync.js'
 import { logApproval, logDecisions } from '../services/questionReviewService.js'
+import { isObjectIdString } from '../middleware/noOperators.js'
+import { claimDraft, linkDraft, releaseDraft, notifyHosts } from '../services/questionBankService.js'
+import { answerKeyProblem } from '../services/answerKey.js'
 
 const router = express.Router()
 
@@ -46,7 +50,24 @@ router.get('/agents', (req, res) => {
 
 // POST /api/questions/generate - Generate questions from transcript (single-agent, existing)
 // Authorization: teacher only
-router.post('/generate', authorize('teacher'), requireApprovedTeacher, async (req, res) => {
+// Limits for POST /generate. One request used to be able to ask for numQuestions: 1e9 (the worker built
+// a billion-entry array and crashed in a loop) or send a 10 MB transcript to the paid LLM.
+const MAX_TRANSCRIPT_CHARS = 100000 // largest paste in a real session so far: 57,259 characters (Dec 2026)
+const MAX_QUESTIONS = 10 // same as the Settings dialog's "questions per segment"
+const DIFFICULTIES = ['easy', 'medium', 'hard']
+const PROVIDERS = ['minimax', 'openai', 'anthropic', 'google']
+const MIX_KEYS = ['MCQ', 'TF', 'MSQ']
+const isValidMix = (mix) => mix && typeof mix === 'object' && !Array.isArray(mix) &&
+  Object.keys(mix).every((k) => MIX_KEYS.includes(k)) &&
+  Object.values(mix).every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100)
+
+// Per-teacher hourly cap (limiter built in index.js with the shared Redis store).
+const generationLimit = (req, res, next) => {
+  const limiter = req.app.get('generateLimiter')
+  return limiter ? limiter(req, res, next) : next()
+}
+
+router.post('/generate', authorize('teacher'), requireApprovedTeacher, generationLimit, async (req, res) => {
   try {
     const { transcript, config } = req.body
     const { 
@@ -58,11 +79,23 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, async (re
       previousQuestions = []
     } = config || {}
 
-    if (!transcript || transcript.trim().length === 0) {
+    if (typeof transcript !== 'string' || transcript.trim().length === 0) {
       return res.status(400).json({
         success: false,
         error: 'Transcript is required'
       })
+    }
+    if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+      return res.status(400).json({ success: false, error: `Text is too long (max ${MAX_TRANSCRIPT_CHARS.toLocaleString('en-US')} characters)` })
+    }
+    if (!Number.isInteger(numQuestions) || numQuestions < 1 || numQuestions > MAX_QUESTIONS) {
+      return res.status(400).json({ success: false, error: `numQuestions must be a whole number from 1 to ${MAX_QUESTIONS}` })
+    }
+    if (!DIFFICULTIES.includes(difficulty) || !PROVIDERS.includes(provider)) {
+      return res.status(400).json({ success: false, error: 'Invalid difficulty or provider' })
+    }
+    if (questionTypeMix !== null && !isValidMix(questionTypeMix)) {
+      return res.status(400).json({ success: false, error: 'Invalid question type mix' })
     }
 
     const jobConfig = { numQuestions, difficulty, provider, secondProvider, questionTypeMix, previousQuestions: cleanPreviousQuestions(previousQuestions) }
@@ -196,18 +229,23 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
       points = 100,
       status = 'approved',
       segmentIndex = 0,
-      review = null
+      review = null,
+      draftId = null
     } = req.body
 
     if (!roomId || !type || !question || !options) {
       return res.status(400).json({ error: 'Missing required fields' })
     }
 
-    // Authorization: only the room's OWNING teacher may add questions to it. Without this,
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
+    }
+
+    // Authorization: only the room's hosts (owner or co-host) may add questions to it. Without this,
     // any teacher could inject questions into another teacher's room by supplying its roomId.
     const Room = (await import('../models/Room.js')).default
     const room = await Room.findById(roomId)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id, { write: true })
     if (!ownership.ok) {
       return res.status(ownership.status).json({ error: ownership.error })
     }
@@ -218,15 +256,61 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
     // literally (e.g. &quot;) on the student side.
     const sanitizedData = stripObject({ roomId, type, question, options, explanation, timeToAnswer, points, status, segmentIndex })
 
+    // No question reaches students without a valid answer key (the launch screens check this too;
+    // this also stops an old open tab)
+    const keyProblem = answerKeyProblem(sanitizedData)
+    if (keyProblem) {
+      return res.status(400).json({ error: `This question ${keyProblem}. Please fix the answers before launching.`, code: 'ANSWER_KEY' })
+    }
+
+    // Launched from the Question Bank: claim the waiting draft first, so the same question can never be
+    // launched twice (two tabs, a double click). Released again if the save below fails.
+    if (draftId !== null) {
+      if (!isObjectIdString(draftId)) return res.status(400).json({ error: 'Invalid draftId' })
+      if (!(await claimDraft(room._id, draftId))) {
+        return res.status(409).json({ error: 'This question was already launched or rejected' })
+      }
+    }
+
+    // Co-hosts: every host sees the same review popup, so the same generated question could be launched
+    // twice. First launch wins (per batch + position); the others get 409 and their popups are told below.
+    const batchId = review?.batchId
+    const position = review?.position
+    let claimedLaunch
+    try {
+      claimedLaunch = await claimLaunch(String(room._id), batchId, position, req.user._id)
+    } catch (err) {
+      if (draftId !== null) await releaseDraft(draftId).catch(() => {}) // put the bank draft back
+      throw err
+    }
+    if (!claimedLaunch) {
+      if (draftId !== null) await releaseDraft(draftId).catch(() => {})
+      return res.status(409).json({ error: 'Another host already launched or rejected this question', code: 'ALREADY_LAUNCHED' })
+    }
+
     const newQuestion = new Question(sanitizedData)
 
-    await newQuestion.save()
+    try {
+      await newQuestion.save()
+    } catch (err) {
+      if (draftId !== null) await releaseDraft(draftId).catch(() => {})
+      await releaseLaunch(String(room._id), batchId, position).catch(() => {})
+      throw err
+    }
+    const io = req.app.get('io')
+    if (typeof batchId === 'string' && Number.isInteger(position)) {
+      io?.to(hostsChannel(room.code)).emit('batch:launched', {
+        roomCode: room.code, batchId, position, questionId: String(newQuestion._id), by: req.user.name || 'A host', byId: String(req.user._id)
+      })
+    }
+    if (draftId !== null) notifyHosts(io, room, { draftId: String(draftId), status: 'launched' })
+    if (draftId !== null) linkDraft(draftId, newQuestion._id).catch((e) => console.error('[bank] link draft failed:', e.message))
 
     // An AI-generated question launched from an approval pop-up carries its review metadata (the
     // generated original, batch and position). Log it without holding up the launch; logApproval
     // never throws.
     if (review) {
-      logApproval(review, newQuestion.toObject(), { roomId: room._id, teacherId: req.user._id })
+      logApproval(await withSharedOriginal(room._id, review, req.user._id), newQuestion.toObject(), { roomId: room._id, teacherId: req.user._id })
     }
 
     res.status(201).json({
@@ -245,21 +329,51 @@ router.post('/', authorize('teacher'), requireApprovedTeacher, async (req, res) 
 // POST /api/questions/reviews - Log generated questions the teacher rejected or skipped
 // Body: { roomId, entries: [{ decision: 'rejected'|'skipped', generated, batchId, position, source, segmentIndex }] }
 // Authorization: the room's owning teacher. Approvals are logged by POST /questions instead.
+// Co-hosts: a question from a batch another host shared is logged with the batch as the SERVER received it
+// (and who shared it), so a deciding client cannot rewrite the "generated" original.
+// sharedBy is set only when the batch came from ANOTHER host (a host's own batch has no sharedBy).
+const withSharedOriginal = async (roomId, review, userId) => {
+  if (!review || typeof review !== 'object') return review
+  const { sharedBy: _ignored, ...own } = review // never taken from the client
+  const shared = await getSharedBatch(String(roomId), own.batchId)
+  const original = shared?.questions?.[own.position]
+  if (!original) return own
+  return String(shared.by) === String(userId) ? { ...own, generated: original } : { ...own, generated: original, sharedBy: shared.by }
+}
+
 router.post('/reviews', authorize('teacher'), requireApprovedTeacher, async (req, res) => {
   try {
     const { roomId, entries } = req.body || {}
     if (!roomId || !Array.isArray(entries) || entries.length === 0 || entries.length > 50) {
       return res.status(400).json({ error: 'roomId and 1-50 entries are required' })
     }
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
+    }
 
     const Room = (await import('../models/Room.js')).default
     const room = await Room.findById(roomId)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id, { write: true })
     if (!ownership.ok) {
       return res.status(ownership.status).json({ error: ownership.error })
     }
 
-    const logged = await logDecisions(entries, { roomId: room._id, teacherId: req.user._id })
+    // A rejection reserves its question here too (the socket may be down): first decision wins, and a rejection
+    // that lost to another host's launch is not logged as if it had happened.
+    const kept = []
+    const QuestionReview = (await import('../models/QuestionReview.js')).default
+    const LaunchClaim = (await import('../models/LaunchClaim.js')).default
+    for (const e of entries) {
+      const slot = e && typeof e.batchId === 'string' && Number.isInteger(e.position)
+      if (slot && e.decision === 'rejected') {
+        const claimed = await claimRejection(String(room._id), e.batchId, e.position, req.user._id).catch(() => false)
+        if (!claimed) continue // another host launched it first
+        if (claimed === 'same' && await QuestionReview.exists({ roomId: room._id, batchId: e.batchId, position: e.position, decision: 'rejected' })) continue // logged already
+      }
+      if (slot && e.decision === 'skipped' && await LaunchClaim.exists({ roomId: room._id, batchId: e.batchId, position: e.position })) continue // decided by a host
+      kept.push(await withSharedOriginal(room._id, e, req.user._id))
+    }
+    const logged = kept.length ? await logDecisions(kept, { roomId: room._id, teacherId: req.user._id }) : 0
     res.status(201).json({ success: true, logged })
   } catch (error) {
     console.error('Error logging question reviews:', error)
@@ -274,15 +388,20 @@ router.get('/', async (req, res) => {
     if (!roomId) {
       return res.status(400).json({ error: 'roomId is required' })
     }
+    // A single id: an array (?roomId=a&roomId=b) would become $in and pass the owner check on one room
+    // while listing another room's questions (with answers).
+    if (!isObjectIdString(roomId)) {
+      return res.status(400).json({ error: 'Invalid roomId' })
+    }
 
     const Question = (await import('../models/Question.js')).default
     const Room = (await import('../models/Room.js')).default
     const RoomMember = (await import('../models/RoomMember.js')).default
     const currentUser = req.user
 
-    // Check access: teacher owns room OR student is member
+    // Check access: teacher hosts the room (owner or co-host) OR student is member
     const room = await Room.findById(roomId)
-    const isTeacher = room && room.teacher.toString() === currentUser._id.toString()
+    const isTeacher = !!roomRole(room, currentUser._id)
     const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
 
     if (!isTeacher && !isStudentMember) {

@@ -48,7 +48,7 @@ describe('StudentInsights', () => {
 
   it('renders the merged collapsible question-wise analysis with filters', () => {
     render(<StudentInsights insights={insights} isMobile={false} />)
-    for (const t of ['Your points through the session', 'You vs the class, per question', 'Question-wise analysis', 'Where you sit in the class']) {
+    for (const t of ['Your points through the room', 'You vs the class, per question', 'Question-wise analysis', 'Where you sit in the class']) {
       expect(screen.getByRole('heading', { name: t })).toBeInTheDocument()
     }
     expect(screen.queryByRole('heading', { name: 'Your speed, per question' })).toBeNull()

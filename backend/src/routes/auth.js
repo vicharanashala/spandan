@@ -1,6 +1,6 @@
 import express from 'express'
 import { register, login, getUserById, checkEmailExists, updateProfile, resetOwnPassword } from '../services/authService.js'
-import { generateResetToken, verifyResetToken, resetPassword } from '../services/passwordService.js'
+import { generateResetToken, verifyResetToken, resetPassword, isWellFormedResetToken } from '../services/passwordService.js'
 import { sendResetPasswordEmail } from '../services/emailService.js'
 import { generateToken } from '../middleware/auth.js'
 import { validate, sendOtpSchema, verifyRegistrationSchema, loginSchema } from '../middleware/validation.js'
@@ -183,7 +183,8 @@ router.post('/forgot-password', async (req, res) => {
   try {
     const { email } = req.body
     
-    if (!email) {
+    // Must be a plain string: an object such as {"$ne": null} would otherwise be used as a query.
+    if (!email || typeof email !== 'string') {
       return res.status(400).json({ error: 'Email is required' })
     }
     
@@ -218,6 +219,11 @@ router.post('/reset-password', async (req, res) => {
     
     if (!token || !password) {
       return res.status(400).json({ error: 'Token and new password are required' })
+    }
+    // Only a real reset token (a 64-character hex string) is accepted. A query object such as
+    // {"$ne": null} or {"$regex": "^a"} would otherwise match someone else's live token.
+    if (!isWellFormedResetToken(token) || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Invalid or expired token' })
     }
     
     if (!passwordRegex.test(password)) {

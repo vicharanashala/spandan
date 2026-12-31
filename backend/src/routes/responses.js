@@ -4,12 +4,14 @@ import { isBatchEnabled, bufferResponse } from '../services/responseBuffer.js'
 import * as resultsSnapshot from '../services/resultsSnapshot.js'
 import { PICKS_EXPR, buildQuestionStats } from '../services/questionStats.js'
 import { computeRankedIncremental } from '../services/leaderboardCache.js'
+import { computePoints } from '../services/scoring.js'
 import { anonymizeBoard, buildStudentBoard } from '../services/anonymizeLeaderboard.js'
-import { checkRoomOwnership } from '../utils/roomOwnership.js'
+import { checkRoomHost, roomRole } from '../utils/roomOwnership.js'
 import { computeInsights } from '../services/insightsService.js'
 import { getInsightsBody, roomVersion } from '../services/insightsCache.js'
 import { answerDeadline } from '../services/pollWindow.js'
 import { debug } from '../utils/debug.js'
+import { isObjectIdString } from '../middleware/noOperators.js'
 const router = express.Router()
 
 // How many ranks are shown PUBLICLY to a student (the rest see only their own row). Must match the
@@ -109,6 +111,9 @@ router.post('/', authorize('student'), async (req, res) => {
     
     const { roomId, questionId, selectedOptions, responseTime } = req.body
     const studentId = req.user._id // Must be authenticated user
+    if (!isObjectIdString(roomId) || !isObjectIdString(questionId)) {
+      return res.status(400).json({ error: 'Invalid roomId or questionId' })
+    }
 
     // Verify student is in the room (member of RoomMember) — cached (Fix 4), DB fallback on miss.
     const isMember = await isRoomMember(RoomMember, roomId, studentId)
@@ -177,35 +182,25 @@ router.post('/', authorize('student'), async (req, res) => {
       isCorrect = selectedOptionData?.isCorrect || false
     }
     
-    // Time-decay points calculation
-    // Formula: earnedPoints = isCorrect ? maxPoints × max(0.1, (tta - respTime) / tta) : 0
-    // Minimum 10% of max points for correct answers (even if time runs out)
-    const maxPoints = question.points || 100
+    // Points: the room's correctness / speed split (services/scoring.js; default 80 / 20).
     const tta = question.timeToAnswer || 30
 
-    // Guard 1 (input validation): responseTime is client-supplied. A genuine value is
-    // `tta - timeLeft` and therefore always falls within [0, tta]. Anything outside that range
-    // is forged or untrusted (e.g. a negative value crafted to inflate the score), so we treat it
-    // as the slowest possible answer (respTime = tta -> 10% floor for a correct answer). Honest
-    // clients keep their fair, receipt-based timing; a forged value can never earn a bonus.
-    // NOTE: we intentionally do NOT clamp a negative to 0 — that would award full (max) points.
+    // responseTime is client-supplied. A genuine value is `tta - timeLeft` and therefore always falls
+    // within [0, tta]. Anything outside that range is forged or untrusted (e.g. a negative value crafted
+    // to inflate the score), so we treat it as the slowest possible answer (respTime = tta -> no speed
+    // share). Honest clients keep their fair, receipt-based timing; a forged value can never earn a bonus.
+    // NOTE: we intentionally do NOT clamp a negative to 0 — that would award the full speed share.
     const rawRespTime = Number(responseTime)
     const respTime = (Number.isFinite(rawRespTime) && rawRespTime >= 0 && rawRespTime <= tta)
       ? rawRespTime
       : tta
-    let points = 0
-
-    if (isCorrect) {
-      const timeRemaining = Math.max(0, tta - respTime)
-      const timeDecayFactor = Math.max(0.1, timeRemaining / tta) // Minimum 10% even if slow
-      points = Math.round(maxPoints * timeDecayFactor)
-    }
-    // Incorrect answers get 0 points
-
-    // Guard 2 (defense in depth): a single answer can never be worth more than the question's
-    // configured max points, nor go below 0 — regardless of the decay factor or any future change
-    // upstream. This hard-caps the stored score to the valid [0, maxPoints] range.
-    points = Math.max(0, Math.min(points, maxPoints))
+    const points = computePoints({
+      isCorrect,
+      maxPoints: question.points || 100,
+      timeToAnswer: tta,
+      responseTime: respTime,
+      correctnessPercent: roomLive.scoringCorrectnessPercent
+    })
 
     const responseData = {
       roomId,
@@ -276,18 +271,26 @@ router.post('/', authorize('student'), async (req, res) => {
   }
 })
 
-// GET /api/responses?roomId=xxx&studentId=yyy - Get responses for a room/student
-router.get('/', async (req, res) => {
+// GET /api/responses?roomId=xxx&studentId=yyy - Get responses for a room (optionally one student).
+// Room-owning TEACHER only. Each row carries the populated question including its correct options, so a
+// student must never reach it: they used to be able to (own rows only), which let a student who
+// answered the live poll read its answer key while it was still open. Students see their own results
+// through GET /responses/room/:roomId/student/:studentId, which withholds the live poll's answers.
+router.get('/', authorize('teacher'), async (req, res) => {
   try {
     const Response = (await import('../models/Response.js')).default
     const Room = (await import('../models/Room.js')).default
-    const RoomMember = (await import('../models/RoomMember.js')).default
     const { roomId, studentId, page = 1, limit = 50 } = req.query
     const currentUser = req.user
 
     // Must provide at least roomId
     if (!roomId) {
       return res.status(400).json({ error: 'roomId is required' })
+    }
+    // A single id each: an array (?roomId=a&roomId=b) would become $in and pass the owner check on one
+    // room while reading another.
+    if (!isObjectIdString(roomId) || (studentId !== undefined && !isObjectIdString(studentId))) {
+      return res.status(400).json({ error: 'Invalid roomId or studentId' })
     }
 
     // Verify room exists
@@ -296,29 +299,12 @@ router.get('/', async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    // Check access: teacher owns room OR student is a member
-    const isTeacher = room.teacher.toString() === currentUser._id.toString()
-    const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
-    
-    // If student is querying a different student's data, deny
-    if (currentUser.role === 'student' && studentId && studentId !== currentUser._id.toString()) {
-      return res.status(403).json({ error: 'Not authorized to view other students\' responses' })
-    }
-
-    if (!isTeacher && !isStudentMember) {
+    if (!roomRole(room, currentUser._id)) {
       return res.status(403).json({ error: 'Not authorized to access responses for this room' })
     }
 
-    // A student may only ever read their OWN responses; only the room-owning teacher may read all
-    // responses for the room (or narrow to one student). Without this, a student who omitted the
-    // studentId query param bypassed the line-above guard and got every student's responses —
-    // including isCorrect/points — a BOLA that also leaked correct answers mid-poll.
     const filter = { roomId }
-    if (isTeacher) {
-      if (studentId) filter.studentId = studentId
-    } else {
-      filter.studentId = currentUser._id
-    }
+    if (studentId) filter.studentId = studentId
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1)
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50))
@@ -367,7 +353,7 @@ router.get('/stats/student/:studentId', async (req, res) => {
     if (currentUser.role === 'teacher') {
       // Verify the student is in one of the teacher's rooms
       const studentRoomMember = await RoomMember.find({ studentId })
-      const teacherRooms = await Room.find({ teacher: currentUser._id })
+      const teacherRooms = await Room.find({ $or: [{ teacher: currentUser._id }, { coHosts: currentUser._id }] })
       const teacherRoomIds = teacherRooms.map(r => r._id.toString())
       const hasAccess = studentRoomMember.some(m => teacherRoomIds.includes(m.roomId.toString()))
       
@@ -436,8 +422,8 @@ router.get('/stats/room/:roomId', async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
 
-    // Only the room owner (teacher) can view detailed stats
-    if (room.teacher.toString() !== currentUser._id.toString()) {
+    // Only the room's hosts (owner or co-host) can view detailed stats
+    if (!roomRole(room, currentUser._id)) {
       return res.status(403).json({ error: 'Not authorized to view this room\'s stats' })
     }
 
@@ -516,7 +502,7 @@ router.get('/room/:roomId/student/:studentId', async (req, res) => {
       return res.status(404).json({ error: 'Room not found' })
     }
     
-    const isTeacher = room.teacher.toString() === currentUser._id.toString()
+    const isTeacher = !!roomRole(room, currentUser._id)
     const isSelf = currentUser._id.toString() === studentId
     
     // Allow if teacher owns room OR if student is viewing their own data
@@ -650,10 +636,10 @@ router.get('/counts/:roomId', async (req, res) => {
     const Room = (await import('../models/Room.js')).default
     const { roomId } = req.params
 
-    // Authorization: only the room's OWNING teacher may read per-question counts. This endpoint is
-    // used only by the teacher's room view; students receive live counts over the socket instead.
+    // Authorization: only the room's hosts (owner or co-host) may read per-question counts. This endpoint
+    // is used only by the teacher's room view; students receive live counts over the socket instead.
     const room = await Room.findById(roomId)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id)
     if (!ownership.ok) {
       return res.status(ownership.status).json({ error: ownership.error })
     }
@@ -692,7 +678,7 @@ router.post('/leaderboard/:roomId/segment-done', async (req, res) => {
     const Room = (await import('../models/Room.js')).default
     const { roomId } = req.params
     const room = await Room.findById(roomId)
-    const ownership = checkRoomOwnership(room, req.user._id)
+    const ownership = checkRoomHost(room, req.user._id, { write: true })
     if (!ownership.ok) return res.status(ownership.status).json({ error: ownership.error })
     req.app.get('liveUpdates')?.scheduleSegmentFold(roomId)
     res.status(202).json({ success: true })
@@ -719,12 +705,12 @@ router.get('/insights/:roomId', async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(roomId)) return res.status(400).json({ error: 'Invalid room id' })
     const room = await Room.findById(roomId).lean()
     if (!room) return res.status(404).json({ error: 'Room not found' })
-    // Access, same rules as the other results reads: the OWNING teacher (checkRoomOwnership) gets the
+    // Access, same rules as the other results reads: the room's hosts (owner or co-host) get the
     // full payload at any time; a student only if they are a member of this room AND the room has
     // ended (the payload carries every correct option and explanation, so it must never be readable
     // while a poll could still be live). Anyone else → 403. authenticate() already runs for every
     // /api/responses route (mounted in index.js) and rejects unapproved teachers.
-    const isTeacher = req.user.role === 'teacher' && checkRoomOwnership(room, req.user._id).ok
+    const isTeacher = req.user.role === 'teacher' && checkRoomHost(room, req.user._id).ok
     if (!isTeacher) {
       if (req.user.role !== 'student') return res.status(403).json({ error: 'Not authorized to view this room' })
       const member = await RoomMember.findOne({ roomId, studentId: req.user._id }).lean()
@@ -768,9 +754,9 @@ router.get('/leaderboard/:roomId', async (req, res) => {
     const { roomId } = req.params
     const currentUser = req.user
 
-    // Check if teacher owns the room
+    // Check if teacher hosts the room (owner or co-host)
     const room = await Room.findById(roomId)
-    const isTeacher = room && room.teacher.toString() === currentUser._id.toString()
+    const isTeacher = !!roomRole(room, currentUser._id)
     
     // Check if student is a member of the room
     const isStudentMember = await RoomMember.findOne({ roomId, studentId: currentUser._id })
@@ -801,6 +787,8 @@ router.get('/leaderboard/:roomId', async (req, res) => {
     const anonPct = room?.settings?.anonymityPercent ?? 0
     // Only meaningful while anonymous is on: also show students the bottom-slice real names.
     const revealBottom = anonymous && !!room?.settings?.revealBottomToStudents
+    // Anonymous board, but each student may see their own position (teacher setting)
+    const showOwn = anonymous && !!room?.settings?.showOwnPositionToStudents
     const total = leaderboard.length
 
     // Students: top N + their own row (with ellipsis) — never the full board. Teachers: full board.
@@ -819,6 +807,17 @@ router.get('/leaderboard/:roomId', async (req, res) => {
         pct: anonPct, total, topN: LEADERBOARD_TOP_N, revealBottom
       })
       userRank = null
+      // Teacher lets students see their own position: their own row shows in the clear (in place of its
+      // masked row, or appended below the top N). Only the requester's own row; everyone else stays masked.
+      const own = showOwn ? leaderboard.find(e => e.studentId === currentUser._id.toString()) : null
+      if (own) {
+        userRank = own.rank
+        if (!visibleLeaderboard.some(e => e.studentId === own.studentId)) {
+          const at = visibleLeaderboard.findIndex(e => e.rank === own.rank && String(e.studentId).startsWith('anon-'))
+          if (at >= 0) visibleLeaderboard[at] = { ...own, isCurrentUser: true }
+          else visibleLeaderboard = [...visibleLeaderboard, { ...own, isCurrentUser: true }].sort((a, b) => a.rank - b.rank)
+        }
+      }
     } else {
       // Normal mode: top N + the user's own row appended if they're below the cutoff.
       const userEntry = leaderboard.find(e => e.studentId === currentUser._id.toString())
@@ -842,6 +841,7 @@ router.get('/leaderboard/:roomId', async (req, res) => {
       leaderboard: visibleLeaderboard,
       isTeacher,
       anonymous,
+      showOwn,
       userRank,
       totalParticipants: leaderboard.length,
       topN: LEADERBOARD_TOP_N
@@ -865,7 +865,7 @@ router.get('/room/:roomId/export', async (req, res) => {
 
     const room = await Room.findById(roomId).lean()
     if (!room) return res.status(404).json({ error: 'Room not found' })
-    if (room.teacher.toString() !== currentUser._id.toString()) {
+    if (!roomRole(room, currentUser._id)) {
       return res.status(403).json({ error: 'Not authorized to export this room' })
     }
 

@@ -7,6 +7,7 @@ import { config, AI_PROVIDERS } from '../config.js'
 import { callGemini } from '../agents/geminiClient.js'
 import { callProviders, resolveProviders } from '../agents/providerRace.js'
 import { TEACHER_QUESTION_RULES } from '../agents/questionRules.js'
+import { answerKeyProblem } from './answerKey.js'
 
 // Re-export for convenience
 export { AI_PROVIDERS }
@@ -249,6 +250,7 @@ const FORMAT_EXAMPLES = {
         { "text": "Option C", "isCorrect": false },
         { "text": "Option D", "isCorrect": false }
       ],
+      "answer": "A",
       "explanation": "Brief explanation of the answer"
     }`,
   TF: `    {
@@ -258,6 +260,7 @@ const FORMAT_EXAMPLES = {
         { "text": "True", "isCorrect": true },
         { "text": "False", "isCorrect": false }
       ],
+      "answer": "True",
       "explanation": "Brief explanation"
     }`,
   MSQ: `    {
@@ -269,6 +272,7 @@ const FORMAT_EXAMPLES = {
         { "text": "Option C", "isCorrect": true },
         { "text": "Option D", "isCorrect": false }
       ],
+      "answer": ["A", "C"],
       "explanation": "Brief explanation of which options are correct"
     }`
 }
@@ -405,6 +409,7 @@ ${formatExamples}
 
 IMPORTANT:
 - Respond ONLY with valid JSON, no markdown or additional text
+- EVERY question MUST have an "answer" field that names its correct option(s), matching the options marked "isCorrect": true: for MCQ one letter ("B"), for True/False "True" or "False", for MSQ a list of letters (["A", "C"]); letters follow the order of the options (A = first)
 - Make questions clear and unambiguous
 - Base every question ONLY on the session content; use NO outside knowledge or external domains.
 - All vocabulary, terms, and subject matter in the questions must come directly from the transcript only. Do not go out of context.
@@ -464,15 +469,22 @@ export function parseQuestions(responseText, expectedTypes) {
     const parsed = JSON.parse(rawJson)
     const questions = Array.isArray(parsed) ? parsed : (parsed.questions || [])
     
-    return questions.map((q, index) => ({ ...q, type: normalizeType(q, expectedTypes?.[index]) })).map((q, index) => ({
+    const mapped = questions.map((q, index) => ({ ...q, type: normalizeType(q, expectedTypes?.[index]) })).map((q, index) => ({
       id: `q_${Date.now()}_${index}`,
       type: q.type,
       question: q.question || 'Question text missing',
-      options: parseOptions(q.options || [], q.type),
+      options: applyAnswerField(parseOptions(q.options || [], q.type), q.answer, q.type || expectedTypes?.[index] || 'MCQ'),
       explanation: q.explanation || '',
       segmentIndex: 0,
       createdAt: new Date().toISOString()
     }))
+    // A question without a valid answer key never reaches the teacher: drop it (logged) rather than
+    // guess which option is correct.
+    return mapped.filter((q, index) => {
+      const problem = answerKeyProblem(q)
+      if (problem) console.warn(`[gen:answer-key] dropped question ${index + 1} (${q.type}): ${problem}`)
+      return !problem
+    })
   } catch (error) {
     // Log the RAW model text so a failure is diagnosable instead of a silent []. Truncate huge
     // responses (keep head + tail) so logs stay readable.
@@ -484,6 +496,30 @@ export function parseQuestions(responseText, expectedTypes) {
     console.error(`[gen:parse-fail] raw model response (${raw.length} chars): ${shown}`)
     return []
   }
+}
+
+// The model also names the answer in a separate "answer" field (a letter, a list of letters, "True"/"False", or the
+// option text). When that field can be read it decides which options are correct (it is harder for the model to skip
+// than a tick); when it is missing or unreadable the ticks stay as they are. The answer-key rule still runs after.
+export function applyAnswerField(options, answer, type) {
+  if (!Array.isArray(options) || options.length < 2 || answer === undefined || answer === null || answer === '') return options
+  const items = Array.isArray(answer) ? answer : [answer]
+  const idx = new Set()
+  for (const raw of items) {
+    let i = -1
+    if (typeof raw === 'boolean') {
+      if (type === 'TF') i = options.findIndex((o) => o.text.toLowerCase() === String(raw))
+    } else {
+      const a = String(raw ?? '').trim()
+      const letter = a.replace(/^option\s+/i, '').replace(/[).:]$/, '')
+      if (/^[A-Za-z]$/.test(letter) && type !== 'TF') i = letter.toUpperCase().charCodeAt(0) - 65
+      if (i < 0 || i >= options.length) i = options.findIndex((o) => o.text.trim().toLowerCase() === a.toLowerCase())
+    }
+    if (i < 0 || i >= options.length) return options // unreadable: keep the ticks
+    idx.add(i)
+  }
+  if (!idx.size) return options
+  return options.map((o, i) => ({ ...o, isCorrect: idx.has(i) }))
 }
 
 // Parse options ensuring correct structure
@@ -502,25 +538,20 @@ export function parseOptions(options, type) {
         ]
       }
     }
-    // Default TF - mark first as correct if AI didn't specify
+    // Not a usable True/False pair: return it unmarked so the answer-key check drops the question
+    // (never guess that "True" is correct)
     return [
-      { text: 'True', isCorrect: true },
+      { text: 'True', isCorrect: false },
       { text: 'False', isCorrect: false }
     ]
   }
 
-  if (!Array.isArray(options) || options.length < 2) {
-    return [
-      { text: 'Option A', isCorrect: true },
-      { text: 'Option B', isCorrect: false },
-      { text: 'Option C', isCorrect: false },
-      { text: 'Option D', isCorrect: false }
-    ]
-  }
+  // Fewer than two options: return none so the answer-key check drops the question (no placeholders)
+  if (!Array.isArray(options) || options.length < 2) return []
 
   return options.map(opt => ({
-    text: opt.text || opt.option || 'Unknown',
-    isCorrect: opt.isCorrect || opt.correct || false
+    text: String(opt?.text || opt?.option || ''),
+    isCorrect: opt?.isCorrect === true || opt?.correct === true
   }))
 }
 

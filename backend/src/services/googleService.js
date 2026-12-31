@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken'
 import User from '../models/User.js'
 import { sendWelcomeEmail } from './emailService.js'
 import { TERMS_VERSION } from '../config/terms.js'
+import { getJwtSecret } from '../config/jwtSecret.js'
 
 // Read config at call-time (not module load) so it never depends on dotenv import ordering.
 const cfg = () => ({
@@ -10,7 +11,7 @@ const cfg = () => ({
   clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET || '',
   redirectUri: process.env.GOOGLE_OAUTH_REDIRECT_URI || '',
   allowedHd: (process.env.GOOGLE_ALLOWED_HD || '').trim(),
-  jwtSecret: process.env.JWT_SECRET || 'your-secret-key-change-in-production'
+  jwtSecret: getJwtSecret()
 })
 
 // Google OAuth is only usable once the client id/secret/redirect are all set. Routes check this

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import SpandanIcon from './SpandanIcon'
-import { LayoutDashboard, Plus, Settings, History as HistoryIcon, Link as LinkIcon, ShieldCheck, FlaskConical, Menu, X } from 'lucide-react'
+import { LayoutDashboard, Plus, Settings, History as HistoryIcon, Link as LinkIcon, ShieldCheck, FlaskConical, Menu, UserPlus, X } from 'lucide-react'
 import { renderIcon } from './icons'
 import useResearchOptOutStore from '../stores/researchOptOutStore'
 
@@ -10,6 +10,7 @@ const menuItems = {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/teacher' },
     { id: 'create-room', label: 'Create Room', icon: Plus, path: '/teacher/create-room' },
     { id: 'manage-room', label: 'Manage Room', icon: Settings, path: '/teacher/manage-room' },
+    { id: 'join-cohost', label: 'Co-host Room', icon: UserPlus, path: '/teacher/cohost' },
     { id: 'room-history', label: 'Room History', icon: HistoryIcon, path: '/teacher/room-history' },
   ],
   student: [

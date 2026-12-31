@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import useAuthStore from '../stores/authStore'
 import useSocketStore from '../stores/socketStore'
@@ -12,7 +12,8 @@ import YouTubeVideo, { extractYouTubeId } from '../components/YouTubeVideo'
 import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
-import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, TriangleAlert, Trophy, X } from 'lucide-react'
+import { questionColourFor, TEXT as CARD_TEXT } from '../lib/questionColour'
+import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, MonitorSpeaker, TriangleAlert, Trophy, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
 // Spread the ~N students' navigation to the results page over this window (ms). When a big room
@@ -33,6 +34,13 @@ function StudentRoomPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
   const [currentQuestion, setCurrentQuestion] = useState(null)
+  // Light card colour for the live question (lib/questionColour.js): same for the class, kept on reload.
+  // Falls back to the question text, so a payload without an id still gets a (stable) colour.
+  const liveQuestionId = currentQuestion
+    ? String(currentQuestion._id || currentQuestion.question?._id || currentQuestion.questionId ||
+      (typeof currentQuestion.question === 'string' ? currentQuestion.question : '') || 'live')
+    : null
+  const cardColour = useMemo(() => (liveQuestionId ? questionColourFor(roomCode, liveQuestionId) : null), [roomCode, liveQuestionId])
   const [selectedOptions, setSelectedOptions] = useState([]) // Array for MSQ support
   const [submitted, setSubmitted] = useState(false)
   const [hasAnsweredPoll, setHasAnsweredPoll] = useState(false) // Track if student has answered at least one poll
@@ -61,6 +69,10 @@ function StudentRoomPage() {
   // True when a "question time" chime could not play because the browser has not seen a user gesture on
   // this page yet (e.g. after a reload). Shows a one-tap "Enable sound" button; cleared once sound works.
   const [soundBlocked, setSoundBlocked] = useState(false)
+  // Teacher's class-wide chime switch. Off = this student's bell is locked off (their own choice is kept).
+  const [classChimeOn, setClassChimeOn] = useState(true)
+  const classChimeRef = useRef(true)
+  const applyClassChime = (on) => { classChimeRef.current = on; setClassChimeOn(on) }
   // One-time hint for new students (per device). Dismissed with ✕; never shown again on this browser.
   const [showHint, setShowHint] = useState(() => { try { return localStorage.getItem('spandan.studentHintSeen') !== '1' } catch (e) { return true } })
   const dismissHint = () => { setShowHint(false); try { localStorage.setItem('spandan.studentHintSeen', '1') } catch (e) { /* ignore */ } }
@@ -212,7 +224,9 @@ function StudentRoomPage() {
     const handleVideoPause = () => setTeacherVideoPaused(true)
     const handleVideoResume = () => setTeacherVideoPaused(false)
     // Teacher's GENERATED batch arrived (once per segment / Paste & Generate; never for Create Q).
+    const handleRoomChime = (data) => applyClassChime(data?.enabled !== false)
     const handleQuestionsReady = async () => {
+      if (!classChimeRef.current) return // the server already drops it; guard a race with the switch
       const r = await playStudentQuestion()
       if (r === 'blocked') setSoundBlocked(true)
     }
@@ -225,6 +239,7 @@ function StudentRoomPage() {
     socket.on('video:pause', handleVideoPause)
     socket.on('video:resume', handleVideoResume)
     socket.on('questions:ready', handleQuestionsReady)
+    socket.on('room:chime', handleRoomChime)
     socket.on('connect', handleReconnect)
     socket.on('room:ended', () => {
       // Show the interstitial immediately, but stagger the actual navigation across a jitter window
@@ -244,6 +259,7 @@ function StudentRoomPage() {
       socket.off('video:pause', handleVideoPause)
       socket.off('video:resume', handleVideoResume)
       socket.off('questions:ready', handleQuestionsReady)
+      socket.off('room:chime', handleRoomChime)
       socket.off('connect', handleReconnect)
       socket.off('room:ended')
       if (resultsNavTimerRef.current) clearTimeout(resultsNavTimerRef.current)
@@ -255,13 +271,13 @@ function StudentRoomPage() {
     try {
       const roomData = await joinRoomByCode(roomCode)
       setRoom(roomData)
-
       // If a question is still running, show it immediately on join/refresh (the server sends null
       // once its time is over).
       if (roomData?.currentQuestion && !roomData.endedAt) {
         newQuestionHandlerRef.current?.(roomData.currentQuestion)
       }
 
+      applyClassChime(roomData?.settings?.classChime !== false)
       if (user?._id && socket) {
         // Join via socket - room:joined confirms the student was added to RoomMember
         return new Promise((resolve, reject) => {
@@ -407,7 +423,7 @@ function StudentRoomPage() {
               animation: 'spin 1s linear infinite',
               margin: '0 auto 16px'
             }} />
-            <p style={{ color: 'var(--text-secondary)' }}>Joining classroom session...</p>
+            <p style={{ color: 'var(--text-secondary)' }}>Joining room...</p>
           </div>
         </div>
       </div>
@@ -431,7 +447,7 @@ function StudentRoomPage() {
             border: '1px solid var(--border-color)',
             textAlign: 'center'
           }}>
-            <h2 style={{ color: 'var(--text-primary)' }}>{error || 'Failed to join session'}</h2>
+            <h2 style={{ color: 'var(--text-primary)' }}>{error || 'Failed to join room'}</h2>
             <button
               onClick={() => navigate('/student')}
               style={{
@@ -472,7 +488,7 @@ function StudentRoomPage() {
               animation: 'spin 1s linear infinite',
               margin: '0 auto 16px'
             }} />
-            <p style={{ color: 'var(--text-secondary)' }}>Session ended — loading your results...</p>
+            <p style={{ color: 'var(--text-secondary)' }}>Room ended — loading your results...</p>
           </div>
         </div>
       </div>
@@ -492,7 +508,7 @@ function StudentRoomPage() {
       <Sidebar user={user} />
       
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', marginLeft: 'var(--sidebar-width, 240px)', minWidth: 0, maxWidth: 'calc(100vw - var(--sidebar-width, 240px))', overflowX: 'hidden' }}>
-        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : Mic} eyebrow="Live session" title={room.name} subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room.code}</strong></>} />
+        <PageHeader isMobile={isMobile} icon={room.settings?.mode === 'video' ? Clapperboard : (room.settings?.mode === 'meeting' ? MonitorSpeaker : Mic)} eyebrow="Live room" title={room.name} subtitle={<>Code <strong style={{ letterSpacing: '0.1em' }}>{room.code}</strong></>} />
 
         {/* Content */}
         <div style={{ flex: 1, padding: isMobile ? '16px' : '32px', width: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
@@ -535,9 +551,9 @@ function StudentRoomPage() {
               </span>
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            {/* Sound on/off for the question-time chime (per device) */}
-            <SoundToggle />
-            {soundBlocked && (
+            {/* Sound on/off for the question-time chime (per device; locked off when the teacher turns chimes off) */}
+            <SoundToggle locked={!classChimeOn} lockedLabel="Your teacher has turned chimes off for this class" />
+            {soundBlocked && classChimeOn && (
               <button
                 onClick={enableSound}
                 title="Your browser blocked the chime until you interact with the page — tap once to enable it"
@@ -558,7 +574,7 @@ function StudentRoomPage() {
             <button
               onClick={leaveSession}
               disabled={hasAnsweredPoll}
-              title={hasAnsweredPoll ? 'You cannot leave after answering a question' : 'Leave the session'}
+              title={hasAnsweredPoll ? 'You cannot leave after answering a question' : 'Leave the room'}
               style={{
                 padding: '8px 16px',
                 background: hasAnsweredPoll ? 'var(--border-color)' : '#ef4444',
@@ -612,13 +628,13 @@ function StudentRoomPage() {
           )}
 
           {/* Live Question — only mounted while a poll is live */}
-          {currentQuestion && (
-            <div style={{
-              background: 'linear-gradient(135deg, #7c3aed, #a855f7)',
+          {currentQuestion && cardColour && (
+            <div data-card-colour={cardColour.name} style={{
+              background: `linear-gradient(135deg, ${cardColour.from}, ${cardColour.to})`,
               borderRadius: 'var(--radius-lg)',
               padding: isMobile ? '20px 16px' : '32px',
-              color: 'white',
-              boxShadow: '0 10px 40px rgba(124, 58, 237, 0.3)',
+              color: CARD_TEXT,
+              boxShadow: `0 10px 40px ${cardColour.accent}33`,
               maxWidth: '100%',
               boxSizing: 'border-box'
             }}>
@@ -628,15 +644,15 @@ function StudentRoomPage() {
                   width: '100px',
                   height: '100px',
                   borderRadius: '50%',
-                  border: '4px solid rgba(255,255,255,0.3)',
+                  border: `4px solid ${cardColour.accent}55`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   margin: '0 auto 16px'
                 }}>
-                  <span style={{ fontSize: '36px', fontWeight: '700' }}>{timeLeft}</span>
+                  <span style={{ fontSize: '36px', fontWeight: '700', color: cardColour.accent }}>{timeLeft}</span>
                 </div>
-                <p style={{ fontSize: '14px', opacity: 0.9 }}>seconds remaining</p>
+                <p style={{ fontSize: '14px', opacity: 0.85 }}>seconds remaining</p>
               </div>
 
               {/* Question */}
@@ -679,12 +695,10 @@ function StudentRoomPage() {
                         minHeight: '48px',
                         boxSizing: 'border-box',
                         padding: isMobile ? '14px 16px' : '20px 24px',
-                        background: submitted
-                          ? 'rgba(255,255,255,0.1)'
-                          : (isSelected ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.1)'),
-                        border: `2px solid ${isSelected ? '#ffd700' : 'rgba(255,255,255,0.2)'}`,
+                        background: isSelected ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.5)',
+                        border: `2px solid ${isSelected ? cardColour.accent : cardColour.accent + '33'}`,
                         borderRadius: '12px',
-                        color: 'white',
+                        color: CARD_TEXT,
                         fontSize: isMobile ? '16px' : '18px',
                         textAlign: 'left',
                         cursor: submitted ? 'default' : 'pointer',
@@ -698,12 +712,12 @@ function StudentRoomPage() {
                           width: '24px',
                           height: '24px',
                           borderRadius: '6px',
-                          background: isSelected ? '#ffd700' : 'transparent',
-                          border: `2px solid ${isSelected ? '#ffd700' : 'rgba(255,255,255,0.4)'}`,
+                          background: isSelected ? cardColour.accent : 'transparent',
+                          border: `2px solid ${isSelected ? cardColour.accent : cardColour.accent + '66'}`,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          color: isSelected ? '#1f2937' : 'white',
+                          color: 'white',
                           fontSize: '14px',
                           flexShrink: 0
                         }}>
@@ -714,12 +728,12 @@ function StudentRoomPage() {
                         width: '36px',
                         height: '36px',
                         borderRadius: '50%',
-                        background: isSelected ? '#ffd700' : 'rgba(255,255,255,0.2)',
+                        background: isSelected ? cardColour.accent : cardColour.accent + '22',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         fontWeight: '700',
-                        color: isSelected ? '#1f2937' : 'white',
+                        color: isSelected ? 'white' : cardColour.accent,
                         fontSize: '16px',
                         flexShrink: 0
                       }}>
@@ -736,10 +750,10 @@ function StudentRoomPage() {
                 <div style={{
                   textAlign: 'center',
                   padding: '20px',
-                  background: 'rgba(255,255,255,0.1)',
+                  background: 'rgba(255,255,255,0.5)',
                   borderRadius: '12px'
                 }}>
-                  <p style={{ fontSize: '18px', fontWeight: '600' }}><Ico as={CircleCheck} /> Answer Submitted</p>
+                  <p style={{ fontSize: '18px', fontWeight: '600', color: cardColour.accent }}><Ico as={CircleCheck} /> Answer Submitted</p>
                   <p style={{ fontSize: '14px', opacity: 0.9, marginTop: '8px' }}>
                     Waiting for next question...
                   </p>
@@ -751,8 +765,8 @@ function StudentRoomPage() {
                   style={{
                     width: '100%',
                     padding: '16px',
-                    background: selectedOptions.length > 0 ? '#ffd700' : 'rgba(255,255,255,0.2)',
-                    color: selectedOptions.length > 0 ? '#1f2937' : 'rgba(255,255,255,0.5)',
+                    background: selectedOptions.length > 0 ? cardColour.accent : 'rgba(255,255,255,0.5)',
+                    color: selectedOptions.length > 0 ? 'white' : 'rgba(31,41,55,0.45)',
                     border: 'none',
                     borderRadius: '12px',
                     fontSize: '16px',

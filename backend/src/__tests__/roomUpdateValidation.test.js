@@ -1,6 +1,6 @@
 // Real-schema tests for PUT /rooms/:id validation (roomUpdateSchema / roomSettingsSchema).
 // The ranges must match what RoomSettingsModal.jsx lets a teacher pick.
-import { roomUpdateSchema, roomSettingsSchema } from '../middleware/validation.js'
+import { roomUpdateSchema, roomSettingsSchema, createRoomSchema } from '../middleware/validation.js'
 
 const ok = (body) => roomUpdateSchema.safeParse(body).success
 const firstError = (body) => roomUpdateSchema.safeParse(body).error.issues[0]
@@ -30,6 +30,11 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
 
   it('accepts the video-link edit body', () => {
     expect(ok({ settings: { ...fullSettings, mode: 'video', videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } })).toBe(true)
+  })
+
+  it('accepts meeting mode and rejects an unknown mode', () => {
+    expect(ok({ settings: { ...fullSettings, mode: 'meeting' } })).toBe(true)
+    expect(ok({ settings: { ...fullSettings, mode: 'webinar' } })).toBe(false)
   })
 
   it('ignores unknown keys rather than failing (route still applies req.body)', () => {
@@ -69,6 +74,16 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
     })
     it('rejects a type-mix share outside 0-100', () => {
       expect(ok({ settings: { questionTypeMix: { MCQ: 120 } } })).toBe(false)
+      // The three percentages must add up to exactly 100 (the Settings dialog blocks Save otherwise).
+      expect(ok({ settings: { questionTypeMix: { MCQ: 0, TF: 98, MSQ: 0 } } })).toBe(false)
+      expect(ok({ settings: { questionTypeMix: { MCQ: 50, TF: 30, MSQ: 30 } } })).toBe(false)
+      expect(firstError({ settings: { questionTypeMix: { MCQ: 0, TF: 90, MSQ: 0 } } }).message).toMatch(/add up to 100/)
+      expect(ok({ settings: { questionTypeMix: { MCQ: 50, TF: 30, MSQ: 20 } } })).toBe(true)
+    })
+    it('accepts the class-wide chime switch only as a boolean', () => {
+      expect(ok({ settings: { ...fullSettings, classChime: false } })).toBe(true)
+      expect(ok({ settings: { ...fullSettings, classChime: true } })).toBe(true)
+      expect(ok({ settings: { classChime: 'off' } })).toBe(false)
     })
     it('rejects anonymityPercent outside 0-100', () => {
       expect(ok({ settings: { anonymityPercent: 101 } })).toBe(false)
@@ -83,4 +98,14 @@ describe('PUT /rooms/:id body (roomUpdateSchema)', () => {
     expect(roomSettingsSchema.safeParse(fullSettings).success).toBe(true)
     expect(roomSettingsSchema.safeParse({ segmentTime: 30 }).success).toBe(false)
   })
+})
+
+describe('POST /rooms body (createRoomSchema) room mode', () => {
+  const create = (settings) => createRoomSchema.safeParse({ name: 'Room', settings })
+  it.each(['normal', 'video', 'meeting'])('accepts mode %s and keeps it', (mode) => {
+    const r = create({ mode })
+    expect(r.success).toBe(true)
+    expect(r.data.settings.mode).toBe(mode)
+  })
+  it('rejects an unknown mode', () => expect(create({ mode: 'webinar' }).success).toBe(false))
 })

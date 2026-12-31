@@ -17,6 +17,10 @@ import { FailoverStore } from './middleware/rateLimitStore.js'
 import { initRedis, isRedisReady } from './config/redis.js'
 import { canJoinRoom } from './services/roomJoinAuthz.js'
 import { sanitizeQuestionForStudents, supersededCloseAt } from './services/pollWindow.js'
+import { checkRoomHost } from './utils/roomOwnership.js'
+import { registerHostSync, sendCaptureState, hostsChannel, dropIdentity } from './services/hostSync.js'
+import { getJwtSecret, assertJwtSecret } from './config/jwtSecret.js'
+import { rejectOperatorKeys } from './middleware/noOperators.js'
 import { computeRanked } from './services/leaderboardAgg.js'
 import { computeRankedIncremental, invalidateLeaderboardCache } from './services/leaderboardCache.js'
 import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
@@ -24,6 +28,10 @@ import { buildStudentBoard } from './services/anonymizeLeaderboard.js'
 // Import routes
 import authRoutes from './routes/auth.js'
 import roomRoutes from './routes/rooms.js'
+import questionBankRoutes from './routes/questionBank.js'
+import cohostRoutes from './routes/cohost.js'
+import notificationRoutes from './routes/notifications.js'
+import { startBankEvents } from './services/questionBankService.js'
 import questionRoutes from './routes/questions.js'
 import transcriptionRoutes from './routes/transcription.js'
 import transcriptRoutes from './routes/transcripts.js'
@@ -35,6 +43,8 @@ import adminRoutes from './routes/admin.js'
 import './models/index.js'
 
 dotenv.config()
+// Refuse to start without a real login-token secret (see config/jwtSecret.js).
+assertJwtSecret()
 
 const BASE_PATH = process.env.BASE_PATH || ''
 const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3001').split(',').map(s => s.trim())
@@ -65,6 +75,12 @@ const requestTimeout = (req, res, next) => {
 
 const app = express()
 const httpServer = createServer(app)
+
+// A rejected promise nobody awaits (e.g. a socket handler hit with a malformed payload) must not take
+// the whole API down; Node's default is to exit the process. Log it and keep serving.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason)
+})
 const io = new Server(httpServer, {
   cors: {
     origin: (origin, callback) => {
@@ -197,10 +213,13 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
     // next per-segment broadcast. See anonymizeLeaderboard.js for the rule.
     const RoomModel = (await import('./models/Room.js')).default
     const anonDoc = await RoomModel.findById(roomId)
-      .select('settings.anonymousLeaderboard settings.anonymityPercent settings.revealBottomToStudents').lean()
+      .select('settings.anonymousLeaderboard settings.anonymityPercent settings.revealBottomToStudents settings.showOwnPositionToStudents').lean()
     const anonymous = !!anonDoc?.settings?.anonymousLeaderboard
     const anonPct = anonDoc?.settings?.anonymityPercent ?? 0
     const revealBottom = anonymous && !!anonDoc?.settings?.revealBottomToStudents
+    // Anonymous board, but each student may see their own position (teacher setting)
+    const showOwn = anonymous && !!anonDoc?.settings?.showOwnPositionToStudents
+    const hideSelf = anonymous && !showOwn
 
     // Cache ranks for "rank on submit" (refreshed only when the board settles — Option A). We also
     // stash the anonymous flag (as of this fold) so "rank on submit" can withhold a student's own rank
@@ -209,7 +228,7 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
     // mid-session toggle at the next fold, consistently across instances (shared Redis hash).
     if (isRedisReady()) {
       try {
-        const flat = { _total: String(full.length), _anon: anonymous ? '1' : '0' }
+        const flat = { _total: String(full.length), _anon: hideSelf ? '1' : '0' }
         rankByStudent.forEach((rank, sid) => { flat[sid] = String(rank) })
         const key = `live:ranks:${roomId}`
         await redis.client.del(key)
@@ -220,10 +239,34 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
       const s = getRoomState(String(roomId))
       s.rankByStudent = rankByStudent
       s.total = full.length
-      s.anon = anonymous
+      s.anon = hideSelf
     }
 
     if (roomCode) {
+      // Private push, sent BEFORE the public board (so a page that places the own row inside the board never
+      // pairs the new board with last segment's row): each student ranked BELOW the public cutoff gets ONLY
+      // their own row, on their personal channel — so no student's browser ever receives the full ranking. Students inside
+      // the top N are already in the public payload, so they need no personal push. Runs once per
+      // segment; an emit to an offline user-room is a cheap no-op.
+      // Anonymous mode: SKIPPED (a student must not be able to locate their own rank), unless the teacher
+      // lets students see their own position: then EVERY student gets their own row (the public rows are
+      // masked, so a top-N student also needs it to find themselves).
+      if (!hideSelf) {
+        for (const e of full) {
+          if (e.rank > LEADERBOARD_TOP_N || showOwn) {
+            io.to('user:' + e.studentId).emit('leaderboard:you', {
+              rank: e.rank,
+              studentId: e.studentId,
+              studentName: e.studentName,
+              totalPoints: e.totalPoints,
+              correctCount: e.correctCount,
+              totalAnswered: e.totalAnswered,
+              totalParticipants: full.length,
+              roomId: String(roomId) // the student's page ignores another room's row
+            })
+          }
+        }
+      }
       // Public room push: the top N only (safe for every student to see) + the aggregate count. When
       // anonymous is ON, every public row is masked to 'Anonymous #<rank>' (student viewer) BEFORE it
       // leaves the server. anonymizeBoard returns NEW objects, so the shared cached `full` is untouched.
@@ -235,28 +278,9 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
         totalParticipants: full.length,
         topN: LEADERBOARD_TOP_N,
         anonymous,
+        showOwn,
         counts
       })
-      // Private push: each student ranked BELOW the public cutoff gets ONLY their own row, on their
-      // personal channel — so no student's browser ever receives the full ranking. Students inside
-      // the top N are already in the public payload, so they need no personal push. Runs once per
-      // segment; an emit to an offline user-room is a cheap no-op.
-      // SKIPPED entirely in anonymous mode: a student must not be able to locate their own rank.
-      if (!anonymous) {
-        for (const e of full) {
-          if (e.rank > LEADERBOARD_TOP_N) {
-            io.to('user:' + e.studentId).emit('leaderboard:you', {
-              rank: e.rank,
-              studentId: e.studentId,
-              studentName: e.studentName,
-              totalPoints: e.totalPoints,
-              correctCount: e.correctCount,
-              totalAnswered: e.totalAnswered,
-              totalParticipants: full.length
-            })
-          }
-        }
-      }
     }
   } catch (err) {
     console.error('broadcastLeaderboard error:', err.message)
@@ -268,14 +292,44 @@ async function broadcastLeaderboard(roomId, { incremental = false } = {}) {
 // calls this. We coalesce a short delay so a second segment closing quickly folds together and to
 // absorb late stragglers, then fold ONLY that segment's answers into the shared running total and
 // broadcast once (the per-segment socket push students consume). The 15s timer is per-instance.
+// If the popup closes while a poll is still running (possible in Question Bank mode, where the teacher
+// closes the bank popup when they choose), the fold also waits for that poll's timer to end, so its
+// answers are not left out of the board until room end.
 function scheduleSegmentFold(roomId) {
   const id = String(roomId)
   const s = getRoomState(id)
   if (s.segmentFoldTimer) clearTimeout(s.segmentFoldTimer) // coalesce — a new segment resets the window
-  s.segmentFoldTimer = setTimeout(() => {
-    const st = roomLive.get(id); if (st) st.segmentFoldTimer = null
-    broadcastLeaderboard(id, { incremental: true })
-  }, LEADERBOARD_SEGMENT_DELAY_MS)
+  s.segmentFoldTimer = null
+  const token = (s.segmentFoldToken || 0) + 1
+  s.segmentFoldToken = token
+  pollRemainingMs(id).then((remaining) => {
+    if (s.segmentFoldToken !== token) return // a newer call (or the room-end refresh) took over
+    s.segmentFoldTimer = setTimeout(() => {
+      const st = roomLive.get(id); if (st) st.segmentFoldTimer = null
+      broadcastLeaderboard(id, { incremental: true })
+    }, remaining + LEADERBOARD_SEGMENT_DELAY_MS)
+  })
+}
+
+// When the room's live poll stops taking answers: set on every launch (new_question) from the question's
+// own timer. Shared through Redis because the launch socket and the segment-done request can reach
+// different backend instances.
+const pollEndsAtLocal = new Map() // roomId -> ms epoch (no-Redis fallback)
+async function recordPollEnd(roomId, timeToAnswerSec) {
+  const id = String(roomId)
+  const secs = Number(timeToAnswerSec)
+  const endsAt = Date.now() + (Number.isFinite(secs) && secs > 0 ? Math.min(secs, 600) * 1000 : 0)
+  pollEndsAtLocal.set(id, endsAt)
+  if (isRedisReady()) {
+    try { await redis.client.set(`live:pollEnds:${id}`, String(endsAt), { PX: 15 * 60 * 1000 }) } catch { /* local value stands */ }
+  }
+}
+async function pollRemainingMs(id) {
+  let endsAt = pollEndsAtLocal.get(id) || 0
+  if (isRedisReady()) {
+    try { endsAt = Math.max(endsAt, Number(await redis.client.get(`live:pollEnds:${id}`)) || 0) } catch { /* use local */ }
+  }
+  return Math.max(0, endsAt - Date.now())
 }
 
 // Force a FULL (non-incremental) recompute + broadcast and drop the incremental cache, so the board
@@ -283,6 +337,7 @@ function scheduleSegmentFold(roomId) {
 async function refreshLeaderboardNow(roomId) {
   const id = String(roomId)
   const s = roomLive.get(id)
+  if (s) s.segmentFoldToken = (s.segmentFoldToken || 0) + 1 // cancels a fold still waiting for its poll to end
   if (s?.segmentFoldTimer) { clearTimeout(s.segmentFoldTimer); s.segmentFoldTimer = null }
   try { await invalidateLeaderboardCache(id) } catch (e) { /* non-fatal */ }
   await broadcastLeaderboard(id) // full recompute
@@ -352,6 +407,30 @@ const responseLimiter = rateLimit({
   message: { error: 'Too many response submissions, please try again later' }
 })
 
+// AI question generation: per TEACHER (not per IP), so one account can't run up the LLM bill or flood
+// the 2-slot generation queue that every live room shares. In real sessions a teacher has generated at
+// most ~10 batches in an hour (Dec 2026), so 60/hour leaves wide headroom. Applied inside
+// routes/questions.js after authentication (needs req.user).
+const generateLimiter = rateLimit({
+  store: rlStore('rl:gen:'),
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+  keyGenerator: (req) => 'user:' + String(req.user?._id || req.ip),
+  message: { success: false, error: 'Too many question generations in the last hour, please try again later' }
+})
+app.set('generateLimiter', generateLimiter)
+
+// Co-host link/code lookups: per TEACHER, so an 8-character code cannot be brute-forced (32^8 codes, at most
+// 30 tries per 15 minutes per account). A real teacher opens a link or types a code a handful of times.
+const cohostLimiter = rateLimit({
+  store: rlStore('rl:cohost:'),
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => 'user:' + String(req.user?._id || req.ip),
+  message: { error: 'Too many co-host attempts, please try again later' }
+})
+app.set('cohostLimiter', cohostLimiter)
+
 const leaderboardLimiter = rateLimit({
   store: rlStore('rl:lb:'),
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -377,6 +456,7 @@ app.use(cors({
   credentials: true
 }))
 app.use(express.json({ limit: '10mb' }))
+app.use('/api/', rejectOperatorKeys) // no $-keys in body/query (NoSQL operator injection)
 app.use('/api/', apiLimiter)           // general /api/ routes
 app.use('/api/auth/', authLimiter)     // auth routes
 app.use('/api/auth/register/send-otp', otpLimiter)  // stricter cap on the email-sending step
@@ -388,6 +468,9 @@ app.use(requestTimeout)
 
 // API Routes
 app.use('/api/auth', authRoutes)
+app.use('/api/rooms/:id/bank', questionBankRoutes)
+app.use('/api/cohost', cohostRoutes)
+app.use('/api/notifications', notificationRoutes)
 app.use('/api/rooms', roomRoutes)
 app.use('/api/questions', questionRoutes)
 app.use('/api/transcription', transcriptionRoutes)
@@ -409,19 +492,23 @@ app.get('/api/health', (req, res) => {
 // Socket.IO connection handling
 const connectedUsers = new Map() // socket.id -> userId
 
-const SOCKET_JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production'
 
 // Phase 2B — resolve identity for a socket from a JWT and attach it to socket.data, so every
 // handler trusts SERVER-derived identity (userId/role) instead of client-supplied fields.
 // Throws on an invalid/expired token.
 async function authenticateSocket(socket, token) {
-  const decoded = jwt.verify(token, SOCKET_JWT_SECRET)
+  const decoded = jwt.verify(token, getJwtSecret())
   const User = (await import('./models/User.js')).default
-  const u = await User.findById(decoded.userId).select('role termsVersion').lean()
+  const u = await User.findById(decoded.userId).select('role termsVersion name teacherApprovalStatus').lean()
   // Same Terms of Use gate as HTTP authenticate(): an account that has not accepted the current terms
   // stays unauthenticated (cannot join rooms or receive polls) until it accepts and re-authenticates.
   const { hasAcceptedCurrentTerms } = await import('./config/terms.js')
+  // Same connection, different account (another account signed in in this browser): start clean, so the
+  // previous user's private, hosts and room channels never deliver to the new one.
+  const prevUserId = socket.data?.userId
+  if (prevUserId && String(prevUserId) !== String(decoded.userId)) dropIdentity(io, socket, { allRooms: true })
   if (u && !hasAcceptedCurrentTerms(u)) {
+    if (prevUserId) dropIdentity(io, socket)
     socket.data.userId = null
     socket.data.role = null
     connectedUsers.delete(socket.id)
@@ -431,8 +518,14 @@ async function authenticateSocket(socket, token) {
   }
   socket.data.userId = decoded.userId
   socket.data.role = u?.role || null
+  // Teachers act as hosts only while approved (an admin revoking approval also disconnects their sockets)
+  socket.data.approved = u?.role !== 'teacher' || u?.teacherApprovalStatus === 'approved'
+  if (!socket.data.approved && prevUserId) dropIdentity(io, socket) // same account re-authenticated without approval
+  socket.data.userName = u?.name || '' // shown to the other hosts ("Capturing: <name>")
   socket.data.tokenExp = decoded.exp || null // seconds since epoch; used to enforce freshness below
   connectedUsers.set(socket.id, decoded.userId)
+  // Private per-user channel from sign-in on (notifications reach the bell on any page, not only in a room)
+  socket.join('user:' + decoded.userId)
   return socket.data
 }
 
@@ -447,6 +540,7 @@ function socketTokenExpired(socket) {
 }
 
 function deauthenticateSocket(socket) {
+  dropIdentity(io, socket) // leave the private + hosts channels, free a held capture
   socket.data.userId = null
   socket.data.role = null
   connectedUsers.delete(socket.id)
@@ -471,12 +565,44 @@ function scheduleSocketExpiry(socket) {
 // Returns the room doc when the socket is the room's teacher-owner, else null. Returning the room
 // (not just a bool) lets callers use room._id (e.g. to mark the current question) without re-looking
 // it up; truthiness of the result is still a valid owner check.
-async function verifyRoomOwner(socket, roomCode) {
+// Ring class (Question Bank) rate limit: one ring per room per RING_COOLDOWN_MS, across instances.
+const RING_COOLDOWN_MS = 10000
+const lastRingLocal = new Map() // roomId -> ms epoch (no-Redis fallback)
+async function claimRing(roomId) {
+  if (isRedisReady()) {
+    try { return (await redis.client.set(`live:ring:${roomId}`, '1', { NX: true, PX: RING_COOLDOWN_MS })) === 'OK' } catch { /* fall back */ }
+  }
+  const last = lastRingLocal.get(roomId) || 0
+  if (Date.now() - last < RING_COOLDOWN_MS) return false
+  lastRingLocal.set(roomId, Date.now())
+  return true
+}
+
+// The room, if this socket's teacher hosts it (owner, or a co-host while the room is live); else null.
+// Teacher approval, re-read at most every 10 s per user on this instance (an admin can revoke it at any time;
+// the revoke also disconnects the user's sockets cluster-wide, this covers a missed disconnect).
+const approvalCache = new Map() // userId -> { ok, at }
+async function stillApproved(userId) {
+  const hit = approvalCache.get(String(userId))
+  if (hit && Date.now() - hit.at < 10000) return hit.ok
+  const User = (await import('./models/User.js')).default
+  const u = await User.findById(userId).select('role teacherApprovalStatus').lean()
+  const ok = !!u && u.role === 'teacher' && u.teacherApprovalStatus === 'approved'
+  if (approvalCache.size > 5000) approvalCache.clear()
+  approvalCache.set(String(userId), { ok, at: Date.now() })
+  return ok
+}
+
+async function verifyRoomHost(socket, roomCode) {
   if (socket.data?.role !== 'teacher' || !roomCode) return null
   try {
+    if (!socket.data.approved || !(await stillApproved(socket.data.userId))) {
+      if (socket.data.approved) { socket.data.approved = false; dropIdentity(io, socket, { allRooms: true }) } // revoked: leave every channel
+      return null
+    }
     const Room = (await import('./models/Room.js')).default
     const room = await Room.findByCode(roomCode)
-    return (room && room.teacher.toString() === String(socket.data.userId)) ? room : null
+    return (room && checkRoomHost(room, socket.data.userId, { write: true }).ok) ? room : null
   } catch {
     return null
   }
@@ -504,7 +630,7 @@ async function setLiveQuestion(roomId, questionId) {
     // The grace covers in-flight/late submits; once it passes, POST /responses refuses that poll, so
     // a bot can no longer back-fill answers to polls that have already moved on. (The last poll of a
     // session is never superseded; the POST guard closes it once its own time is over.)
-    const room = await Room.findById(roomId).select('currentQuestion currentQuestionLaunchedAt')
+    const room = await Room.findById(roomId).select('currentQuestion currentQuestionLaunchedAt settings.scoringCorrectnessPercent')
     const outgoing = room?.currentQuestion
     if (outgoing && String(outgoing) !== String(questionId)) {
       const prev = await Question.findById(outgoing).select('timeToAnswer').lean()
@@ -517,7 +643,7 @@ async function setLiveQuestion(roomId, questionId) {
     // Refresh the shared room-live cache so POST /responses can check the live poll without a Mongo
     // read per submit (see services/roomLiveCache.js). Launch is the sole writer of this value.
     const { setRoomLive } = await import('./services/roomLiveCache.js')
-    await setRoomLive(roomId, questionId, launchedAt)
+    await setRoomLive(roomId, questionId, launchedAt, room?.settings?.scoringCorrectnessPercent)
   } catch { /* non-fatal */ }
 }
 
@@ -536,6 +662,8 @@ io.on('connection', (socket) => {
   console.log('Client connected:', socket.id)
   // Arm the proactive de-auth for a handshake-authenticated socket (io.use already ran authenticateSocket).
   scheduleSocketExpiry(socket)
+  // Co-hosts: capture lock, mirrored transcript, shared review popups (services/hostSync.js).
+  registerHostSync(io, socket, { verifyRoomHost, nameOf: async (s) => s.data?.userName || 'A host' })
 
   // Re-authenticate on demand (also covers clients that auth via this event, not the handshake).
   socket.on('authenticate', async (data) => {
@@ -548,6 +676,14 @@ io.on('connection', (socket) => {
       scheduleSocketExpiry(socket) // re-arm for the new token's expiry
       socket.emit('authenticated', { success: true })
     } catch (error) {
+      // A failed re-authentication must not keep the previous identity and its private / host channels
+      if (socket.data?.userId) {
+        dropIdentity(io, socket)
+        socket.data.userId = null
+        socket.data.role = null
+        socket.data.approved = false
+        connectedUsers.delete(socket.id)
+      }
       if (error.name === 'TokenExpiredError') {
         socket.emit('authenticated', { success: false, error: 'Token expired', expired: true })
       } else if (error.code === 'TERMS_REQUIRED') {
@@ -560,16 +696,21 @@ io.on('connection', (socket) => {
 
   // Join room — identity is taken from the AUTHENTICATED socket, not the client payload
   // (so a client can't join/register as another user).
-  socket.on('room:join', async ({ roomCode }) => {
+  // Payloads come straight from the client: never destructure them in the parameter list (an empty
+  // or null payload would throw) and only accept a string room code.
+  socket.on('room:join', async (data) => {
+    const roomCode = typeof data?.roomCode === 'string' ? data.roomCode : null
     let userId = socket.data?.userId
     let role = socket.data?.role
-    // Fallback: If socket.data.userId is not yet set (race condition during connect), resolve from handshake token
-    if (!userId && socket.handshake?.auth?.token) {
+    // Never authenticated on this socket (race during connect): use the handshake token. A socket whose identity
+    // was dropped (null) stays signed out.
+    if (userId === undefined && socket.handshake?.auth?.token) {
       try {
         await authenticateSocket(socket, socket.handshake.auth.token)
+        scheduleSocketExpiry(socket)
         userId = socket.data?.userId
         role = socket.data?.role
-      } catch (e) { /* ignore */ }
+      } catch { /* not authenticated: refused below */ }
     }
     if (!userId) { socket.emit('room:error', { error: 'Not authenticated' }); return }
     // Token this socket authenticated with has since lapsed — refuse the join and tell the client to
@@ -587,8 +728,16 @@ io.on('connection', (socket) => {
       // Authorize BEFORE subscribing to the room channel: resolve the room and check that this
       // caller is allowed in (teacher must own it; student may join an active room by code).
       const room = await Room.findByCode(roomCode)
-      const decision = canJoinRoom({ role, userId, room })
+      const decision = role === 'teacher' && !socket.data?.approved
+        ? { ok: false, error: 'Approval pending' }
+        : canJoinRoom({ role, userId, room })
       if (!decision.ok) {
+        // A student coming back to a room that ended while they were offline (their reconnect re-joins
+        // automatically) missed the one-time 'room:ended'. Send it to this socket now, so their page moves
+        // to the results like everyone else's. Only for students who were in the room.
+        if (role === 'student' && room?.endedAt && await RoomMember.exists({ roomId: room._id, studentId: userId })) {
+          socket.emit('room:ended', { roomId: room._id, endedAt: room.endedAt })
+        }
         socket.emit('room:error', { error: decision.error })
         return
       }
@@ -602,12 +751,30 @@ io.on('connection', (socket) => {
         )
       }
 
+      // The socket may have switched account, expired or been de-authenticated while the lookups above ran:
+      // never join (or re-join) channels for an identity the socket no longer has.
+      const stillSame = () => String(socket.data?.userId) === String(userId) && socket.data?.role === role
+      if (!stillSame()) return
+
       // Authorized → now join the socket room and announce. The room-wide event carries only the
       // aggregate count, never the joiner's userId (which would let any peer harvest participant IDs).
       socket.join(roomCode)
       // Private per-user channel: the leaderboard fold pushes each student ONLY their own row here
       // (privacy — a student never receives the full board, just the public top 10 + their own rank).
       socket.join('user:' + userId)
+      // Hosts (owner / co-hosts) also join the room's private hosts channel and learn who is capturing.
+      if (role === 'teacher') {
+        socket.join(hostsChannel(roomCode))
+        // A removal that happened while this join was being checked must not leave a stale member behind
+        const now = await Room.findById(room._id).select('teacher coHosts').lean()
+        if (!stillSame() || !now || !canJoinRoom({ role, userId, room: now }).ok) {
+          socket.leave(hostsChannel(roomCode)); socket.leave(roomCode)
+          if (!stillSame()) socket.leave('user:' + userId) // joined above for an identity that is gone now
+          else socket.emit('room:error', { error: 'Not authorized for this room' })
+          return
+        }
+        sendCaptureState(socket, room).catch(() => {})
+      }
       const participantCount = await RoomMember.countDocuments({ roomId: room._id })
 
       io.to(roomCode).emit('room:joined', { roomCode, participants: participantCount })
@@ -618,6 +785,8 @@ io.on('connection', (socket) => {
       if (vp) socket.emit('video:progress', { time: vp.time, playing: vp.playing })
       // If the teacher's question popup is currently open, a late-joining student must start paused.
       if (videoPaused.get(roomCode)) socket.emit('video:pause')
+      // Current class-wide chime switch, so a (re)joining student's bell is locked or unlocked correctly.
+      socket.emit('room:chime', { enabled: room.settings?.classChime !== false })
     } catch (error) {
       console.error('Error in room:join:', error)
       socket.emit('room:error', { error: 'Failed to join room' })
@@ -625,15 +794,17 @@ io.on('connection', (socket) => {
   })
 
   // Leave room — identity from the authenticated socket.
-  socket.on('room:leave', async ({ roomCode }) => {
+  socket.on('room:leave', async (data) => {
+    const roomCode = typeof data?.roomCode === 'string' ? data.roomCode : null
     const userId = socket.data?.userId
     const role = socket.data?.role
-    if (!roomCode) return
+    if (!roomCode || !userId) return // only an authenticated socket can leave (and trigger the count broadcast)
     try {
       const Room = (await import('./models/Room.js')).default
       const RoomMember = (await import('./models/RoomMember.js')).default
 
       socket.leave(roomCode)
+      socket.leave(hostsChannel(roomCode))
       const room = await Room.findByCode(roomCode)
 
       let participantCount = 0
@@ -657,10 +828,10 @@ io.on('connection', (socket) => {
   // from the authenticated REST submit handler (scheduleCountsBroadcast(), see routes/responses.js),
   // and the ranked leaderboard is folded per-segment via POST /responses/leaderboard/:id/segment-done.
 
-  // Question events — teacher-only and restricted to the room's OWNER (server-verified),
+  // Question events — teacher-only and restricted to the room's HOSTS (owner or co-host, server-verified),
   // so a student can no longer forge question start/end or push a fake question to the room.
   socket.on('question:start', async (data) => {
-    const room = await verifyRoomOwner(socket, data?.roomCode)
+    const room = await verifyRoomHost(socket, data?.roomCode)
     if (!room) return
     if (data.questionId) setLiveQuestion(room._id, data.questionId)
     io.to(data.roomCode).emit('question:started', {
@@ -672,7 +843,7 @@ io.on('connection', (socket) => {
   })
 
   socket.on('question:end', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
+    if (!(await verifyRoomHost(socket, data?.roomCode))) return
     io.to(data.roomCode).emit('question:ended', {
       questionId: data.questionId,
       results: data.results
@@ -681,14 +852,15 @@ io.on('connection', (socket) => {
 
   // New question pushed by the teacher (manually created)
   socket.on('new_question', async (data) => {
-    const room = await verifyRoomOwner(socket, data?.roomCode)
+    const room = await verifyRoomHost(socket, data?.roomCode)
     if (!room) {
-      console.warn('new_question rejected — not the room owner:', socket.id)
+      console.warn('new_question rejected — not a host of the room:', socket.id)
       return
     }
     if (data.question) {
       const qId = data.question._id || data.question.id
       if (qId) setLiveQuestion(room._id, qId)
+      recordPollEnd(room._id, data.question.timeToAnswer)
       io.to(data.roomCode).emit('new_question', sanitizeQuestionForStudents(data.question))
     }
   })
@@ -696,7 +868,7 @@ io.on('connection', (socket) => {
   // Video mode: teacher broadcasts their current playback position (forward-seek ceiling for students).
   // Teacher-only; students receive it and cannot forge it.
   socket.on('video:progress', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
+    if (!(await verifyRoomHost(socket, data?.roomCode))) return
     const time = Number(data?.time)
     if (!Number.isFinite(time)) return
     const playing = !!data?.playing
@@ -706,14 +878,14 @@ io.on('connection', (socket) => {
 
   // Teacher's question popup opened → students hold their video paused for the whole popup window.
   socket.on('video:pause', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
+    if (!(await verifyRoomHost(socket, data?.roomCode))) return
     videoPaused.set(data.roomCode, true)
     socket.to(data.roomCode).emit('video:pause')
   })
 
   // Teacher's popup closed → students resume and jump to the live edge (handled client-side).
   socket.on('video:resume', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
+    if (!(await verifyRoomHost(socket, data?.roomCode))) return
     videoPaused.set(data.roomCode, false)
     socket.to(data.roomCode).emit('video:resume')
   })
@@ -722,8 +894,25 @@ io.on('connection', (socket) => {
   // never sends this) → every student in the room gets a one-off "question time" cue. No payload, no
   // state: late joiners are not replayed this (they see the paused video / current question instead).
   socket.on('questions:ready', async (data) => {
-    if (!(await verifyRoomOwner(socket, data?.roomCode))) return
+    const room = await verifyRoomHost(socket, data?.roomCode)
+    if (!room) return
+    if (room.settings?.classChime === false) return // teacher turned the chime off for the whole class
+    if (room.settings?.questionFlow === 'bank') return // Question Bank mode: only Ring class chimes (class:ring)
     socket.to(data.roomCode).emit('questions:ready')
+  })
+
+  // Question Bank: the teacher's "Ring class" button (about to launch) plays the chime on every student's
+  // device, through the students' usual 'questions:ready' handler (their own mute still applies). Hosts
+  // only, Question Bank rooms only, not while the class chime is off, at most once per 10 s per room.
+  socket.on('class:ring', async (data, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {}
+    const room = await verifyRoomHost(socket, data?.roomCode)
+    if (!room) return reply({ ok: false, error: 'Not allowed' })
+    if (room.settings?.questionFlow !== 'bank') return reply({ ok: false, error: 'Only in Question Bank mode' })
+    if (room.settings?.classChime === false) return reply({ ok: false, error: 'The class chime is off' })
+    if (!(await claimRing(String(room._id)))) return reply({ ok: false, error: 'Rang a moment ago', cooldown: true })
+    socket.to(data.roomCode).emit('questions:ready')
+    reply({ ok: true, cooldownMs: RING_COOLDOWN_MS })
   })
 
   socket.on('disconnect', () => {
@@ -776,6 +965,9 @@ const PORT = process.env.PORT || 3001
 const startServer = async () => {
   await connectDB()
   
+  // Question Bank: relay finished background batches to the teacher (no-op without Redis).
+  startBankEvents(io).catch((err) => console.error('[bank] queue events failed to start:', err.message))
+
   httpServer.listen(PORT, () => {
     console.log(`Spandan backend v0.5 running on port ${PORT}`)
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`)

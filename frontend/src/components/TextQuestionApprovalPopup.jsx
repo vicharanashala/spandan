@@ -6,6 +6,8 @@ import useLiveQuestionTimer from '../hooks/useLiveQuestionTimer'
 import LiveTimerChip from './LiveTimerChip'
 import QuestionNavPills from './QuestionNavPills'
 import { newReviewBatchId } from '../lib/reviewBatchId'
+import RingClassButton from './RingClassButton'
+import { answerKeyProblem } from '../lib/answerKey'
 
 function TextQuestionApprovalPopup({
   questions,
@@ -14,23 +16,33 @@ function TextQuestionApprovalPopup({
   onSkip,
   onClose,
   onNext,
-  isLast
+  isLast,
+  // Question Bank mode only: Ring class in the header (omitted in Review mode, which chimes on its own)
+  onRing = null,
+  classChimeOn = true,
+  // Co-hosts: one shared review batch (the generating host's id) and each other's decisions
+  batchId: sharedBatchId = null,
+  remoteStatus = null
 }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [pendingQuestions, setPendingQuestions] = useState(questions || [])
   const [status, setStatus] = useState({}) // index -> 'launched' | 'rejected'
   const [isEditing, setIsEditing] = useState(false)
+  // index -> true once launch was refused for a missing / invalid answer key (message shown until fixed)
+  const [keyTried, setKeyTried] = useState({})
   const defaultTimeToAnswer = 30
 
   useEffect(() => {
     setPendingQuestions(questions || [])
     setCurrentIndex(0)
     setStatus({})
+    setRemoteBy({})
+    setKeyTried({})
   }, [questions])
 
   // Review log: `questions` keeps each question exactly as generated (edits only touch
   // pendingQuestions), so every decision can be reported with its original.
-  const batchId = useMemo(() => newReviewBatchId(), [questions])
+  const batchId = useMemo(() => sharedBatchId || newReviewBatchId(), [questions, sharedBatchId])
   const skipsReportedRef = useRef(null)
   const reviewMeta = (i) => ({ generated: (questions || [])[i], batchId, position: i })
   // Questions still undecided when the pop-up closes are reported once as skipped. A caller that has
@@ -57,6 +69,22 @@ function TextQuestionApprovalPopup({
     else onClose()
   }
 
+  // Close without deciding the rest: undecided questions are reported once as skipped (as the
+  // segment pop-up's X does), and a question already live keeps running for the students.
+  const handleClose = () => {
+    reportSkipped()
+    onClose()
+  }
+
+  // Escape: while editing it only leaves edit mode (the edit is kept); otherwise it closes, like the X.
+  const escapeRef = useRef(null)
+  escapeRef.current = () => { if (isEditing) setIsEditing(false); else handleClose() }
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') escapeRef.current?.() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   // The next question still waiting for a decision after `from` (wrapping round), or -1 if none.
   const nextUnhandled = (from, st) => {
     for (let step = 1; step <= pendingQuestions.length; step++) {
@@ -73,6 +101,29 @@ function TextQuestionApprovalPopup({
     if (next === -1) setTimeout(finish, 300)
     else if (currentIndex === index) setTimeout(() => setCurrentIndex(next), 300)
   })
+
+  // Co-hosts: another host launched or rejected a question of this shared batch (remoteStatus:
+  // index -> { status: 'launched' | 'rejected', by }). Shown with their name; a launch runs the live timer here too.
+  const [remoteBy, setRemoteBy] = useState({})
+  useEffect(() => {
+    if (!remoteStatus) return
+    const fresh = Object.entries(remoteStatus).filter(([i]) => !status[i])
+    if (!fresh.length) return
+    const st = { ...status }
+    const by = { ...remoteBy }
+    for (const [i, d] of fresh) {
+      st[i] = d.status
+      by[i] = d.by
+      if (d.status === 'launched') timer.start(Number(i), pendingQuestions[i]?.timeToAnswer || defaultTimeToAnswer)
+    }
+    setStatus(st)
+    setRemoteBy(by)
+    if (st[currentIndex]) {
+      const next = nextUnhandled(currentIndex, st)
+      if (next !== -1) setCurrentIndex(next)
+      else if (!timer.isActive && !fresh.some(([, d]) => d.status === 'launched')) finish(st)
+    }
+  }, [remoteStatus]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleReject = () => {
     if (status[currentIndex]) return
@@ -92,6 +143,8 @@ function TextQuestionApprovalPopup({
 
   const launchQuestion = () => {
     if (!currentQuestion || status[currentIndex]) return // never launch the same question twice
+    // No valid answer key -> do not launch; the question stays in review with a message until fixed
+    if (answerKeyProblem(currentQuestion)) { setKeyTried(prev => ({ ...prev, [currentIndex]: true })); return }
     setStatus(prev => ({ ...prev, [currentIndex]: 'launched' }))
     // Start (or replace) the timer when the question is launched
     timer.start(currentIndex, currentQuestion.timeToAnswer || defaultTimeToAnswer)
@@ -160,21 +213,22 @@ function TextQuestionApprovalPopup({
       <div style={{
         background: 'var(--bg-card)',
         borderRadius: '20px',
-        padding: '24px',
         width: '90%',
         maxWidth: '640px',
         maxHeight: '85vh',
-        overflow: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         boxShadow: '0 25px 80px rgba(0,0,0,0.4)',
         border: '1px solid var(--border-color)'
       }}>
-        {/* Header with progress and timer */}
+        {/* Header with progress and timer (fixed; only the question scrolls) */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px',
-          paddingBottom: '16px',
+          flexShrink: 0,
+          padding: '24px 24px 16px',
           borderBottom: '1px solid var(--border-color)'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
@@ -185,14 +239,15 @@ function TextQuestionApprovalPopup({
               </h2>
               <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
                 From pasted text • Review before sending to students
-                {currentStatus === 'launched' && <span style={{ color: '#10b981', fontWeight: '600' }}> · Launched</span>}
-                {currentStatus === 'rejected' && <span style={{ color: '#ef4444', fontWeight: '600' }}> · Rejected</span>}
+                {currentStatus === 'launched' && <span style={{ color: '#10b981', fontWeight: '600' }}> · Launched{remoteBy[currentIndex] ? ` by ${remoteBy[currentIndex]}` : ''}</span>}
+                {currentStatus === 'rejected' && <span style={{ color: '#ef4444', fontWeight: '600' }}> · Rejected{remoteBy[currentIndex] ? ` by ${remoteBy[currentIndex]}` : ''}</span>}
               </p>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
             {/* Timer in header - right side */}
             <LiveTimerChip liveIndex={timer.liveIndex} timeLeft={timer.timeLeft} isActive={timer.isActive} />
+            {onRing && <RingClassButton onRing={onRing} classChimeOn={classChimeOn} />}
             {!currentStatus && (
               <button
                 onClick={() => setIsEditing(e => !e)}
@@ -222,8 +277,24 @@ function TextQuestionApprovalPopup({
             }}>
               {currentIndex + 1} / {pendingQuestions.length}
             </span>
+            <button
+              onClick={handleClose}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                fontSize: '20px',
+                cursor: 'pointer',
+                color: 'var(--text-secondary)'
+              }}
+              aria-label="Close"
+              title="Close (Esc). Questions not launched are kept as skipped."
+            >
+              <Ico as={X} />
+            </button>
           </div>
         </div>
+
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 4px' }}>
 
         {/* Question Navigation Pills */}
         <QuestionNavPills
@@ -356,7 +427,15 @@ function TextQuestionApprovalPopup({
         </div>
         )}
 
-        {/* Action Buttons */}
+        </div>
+
+        {/* Action Buttons (fixed at the bottom so they never scroll out of view) */}
+        <div style={{ flexShrink: 0, padding: '14px 24px 24px', borderTop: '1px solid var(--border-color)' }}>
+        {keyTried[currentIndex] && answerKeyProblem(currentQuestion) && (
+          <div role="alert" data-testid="answer-key-problem" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', border: '1px solid #fca5a5', color: '#b91c1c', fontSize: '13px' }}>
+            {answerKeyProblem(currentQuestion)}
+          </div>
+        )}
         {currentStatus ? (
           // Already launched or rejected - show only "Next" button (blue)
           <button
@@ -420,10 +499,11 @@ function TextQuestionApprovalPopup({
                 gap: '8px'
               }}
             >
-              <Ico as={Play} /> Launch to Class
+              <Ico as={Play} /> Launch to students
             </button>
           </div>
         )}
+        </div>
       </div>
     </div>
   )
