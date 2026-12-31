@@ -851,10 +851,12 @@ io.on('connection', (socket) => {
   })
 
   // New question pushed by the teacher (manually created)
-  socket.on('new_question', async (data) => {
+  socket.on('new_question', async (data, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {}
     const room = await verifyRoomHost(socket, data?.roomCode)
     if (!room) {
       console.warn('new_question rejected — not a host of the room:', socket.id)
+      reply({ ok: false, error: 'Not authorized as host of this room' })
       return
     }
     if (data.question) {
@@ -863,6 +865,7 @@ io.on('connection', (socket) => {
       recordPollEnd(room._id, data.question.timeToAnswer)
       io.to(data.roomCode).emit('new_question', sanitizeQuestionForStudents(data.question))
     }
+    reply({ ok: true })
   })
 
   // Video mode: teacher broadcasts their current playback position (forward-seek ceiling for students).

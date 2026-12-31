@@ -112,12 +112,27 @@ describe('parseOptions', () => {
       { text: 'C', isCorrect: true },
       { text: 'D', isCorrect: false }
     ], 'MSQ')
-    expect(out.filter(o => o.isCorrect).map(o => o.text)).toEqual(['A', 'C'])
+    // Options are shuffled (to avoid the AI's correct-answer-first bias), so check the set of
+    // correct texts, not their order.
+    expect(out.filter(o => o.isCorrect).map(o => o.text).sort()).toEqual(['A', 'C'])
   })
 
   it('provides a safe default when MCQ options are missing/too few', () => {
     const out = parseOptions([], 'MCQ')
     expect(out).toHaveLength(4)
     expect(out.filter(o => o.isCorrect)).toHaveLength(1)
+  })
+
+  it('shuffles MCQ option order instead of always returning the AI order', () => {
+    const input = [
+      { text: 'A', isCorrect: true },
+      { text: 'B', isCorrect: false },
+      { text: 'C', isCorrect: false },
+      { text: 'D', isCorrect: false }
+    ]
+    // Run many times: with real shuffling, the correct option lands at index 0 only ~1/4 of the time,
+    // so seeing it there on every single run would indicate shuffling isn't happening.
+    const firstIsCorrect = Array.from({ length: 50 }, () => parseOptions(input, 'MCQ')[0].isCorrect)
+    expect(firstIsCorrect.some(v => v === false)).toBe(true)
   })
 })

@@ -245,6 +245,7 @@ function RoomDetailPage() {
   }, [othersDriving, hostSync.holder?.name]) // eslint-disable-line react-hooks/exhaustive-deps
   const [totalParticipants, setTotalParticipants] = useState(0)
   const [answerCounts, setAnswerCounts] = useState({}) // questionId -> count
+  const [adaptiveMeta, setAdaptiveMeta] = useState(null) // { sampleSize, correctnessPct } from the last generate call
 
   useEffect(() => {
     if (token) {
@@ -619,6 +620,7 @@ function RoomDetailPage() {
       // Backend may answer synchronously (no Redis) or async with a jobId; the helper polls the
       // job internally and returns the same { success, questions } shape either way.
       const data = await requestQuestionGeneration(text, {
+        roomId: room._id,
         numQuestions: roomSettings.questionsPerSegment,
         difficulty: roomSettings.difficulty,
         provider: roomSettings.questionProvider || 'minimax',
@@ -626,6 +628,10 @@ function RoomDetailPage() {
       }, { signal: genAbortRef.current.signal })
 
       setIsGeneratingQuestions(false)
+      if (data.adaptiveMeta) setAdaptiveMeta(data.adaptiveMeta)
+      if (data.resolvedDifficulty && data.resolvedDifficulty !== roomSettings.difficulty) {
+        setRoomSettings(prev => ({ ...prev, difficulty: data.resolvedDifficulty }))
+      }
       if (data.success && data.questions && data.questions.length > 0) {
         return data.questions.map(q => ({
           ...q,
@@ -655,6 +661,7 @@ function RoomDetailPage() {
       genAbortRef.current = new AbortController()
       // Helper handles both the sync response and the async (jobId → poll) path.
       const data = await requestQuestionGeneration(text, {
+        roomId: room._id,
         numQuestions: roomSettings.questionsPerSegment,
         difficulty: roomSettings.difficulty,
         provider: roomSettings.questionProvider || 'minimax',
@@ -663,6 +670,11 @@ function RoomDetailPage() {
 
       setIsGeneratingFromText(false)
       setShowGeneratingPopup(false) // Close generating popup
+
+      if (data.adaptiveMeta) setAdaptiveMeta(data.adaptiveMeta)
+      if (data.resolvedDifficulty && data.resolvedDifficulty !== roomSettings.difficulty) {
+        setRoomSettings(prev => ({ ...prev, difficulty: data.resolvedDifficulty }))
+      }
 
       if (data.success && data.questions && data.questions.length > 0) {
         const markedQuestions = data.questions.map(q => ({
@@ -677,6 +689,7 @@ function RoomDetailPage() {
         setPendingTextQuestions(markedQuestions)
         setShowTextQuestionPopup(true)
         hostSync.shareDrafts('paste', tb, markedQuestions)
+        setCurrentSegment(prev => prev + 1)
         // Questions generated and the review popup is up — NOW persist the pasted source text,
         // fire-and-forget so a slow/failed/hung save can never block or delay generation. A paste
         // has no segment → source='paste' + sentinel segmentIndex -1 (never collides with audio).
@@ -687,7 +700,7 @@ function RoomDetailPage() {
         // retry without re-pasting (the popup unmounts on close, so its own text is otherwise lost).
         setPastedText(text)
         setShowTextToQuestions(true)
-        showAlert(data.error || 'Failed to generate questions. Please try again.', { title: "Couldn't generate questions" })
+        showAlert(data.error || 'The AI did not return any usable questions that time (this can happen occasionally) — please try again.', { title: "Couldn't generate questions" })
       }
     } catch (error) {
       setIsGeneratingFromText(false)
@@ -697,7 +710,7 @@ function RoomDetailPage() {
         // Same as above — preserve the pasted text and reopen the popup for a retry.
         setPastedText(text)
         setShowTextToQuestions(true)
-        showAlert('Failed to generate questions. Please try again.', { title: "Couldn't generate questions" })
+        showAlert('Failed to generate questions: ' + error.message, { title: "Couldn't generate questions" })
       }
     }
   }
@@ -1559,6 +1572,21 @@ function RoomDetailPage() {
     logQuestionReviews(room?._id, entries)
   }
 
+  // Pushes a question live with a couple of retries. Covers the brief (sub-second) window right after
+  // a socket reconnect where the server hasn't finished re-verifying this socket as the room's host yet
+  // — the launch would otherwise be silently dropped with no way to resend it (the approval popup locks
+  // a question's button the instant it's clicked, so there is no "click again" for a failed launch).
+  const emitNewQuestionWithRetry = (question, { retries = 2, delayMs = 1000 } = {}) => new Promise((resolve) => {
+    const attempt = (triesLeft) => {
+      socket.timeout(5000).emit('new_question', { roomCode: room.code, question }, (err, res) => {
+        if (!err && res?.ok) return resolve(true)
+        if (triesLeft > 0) return setTimeout(() => attempt(triesLeft - 1), delayMs)
+        resolve(false)
+      })
+    }
+    attempt(retries)
+  })
+
   const handleApproveQuestion = async (question, meta) => {
     try {
       const response = await fetch(`${API_URL}/questions`, {
@@ -1587,10 +1615,8 @@ function RoomDetailPage() {
 
         // Emit to students via socket
         if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
+          const delivered = await emitNewQuestionWithRetry(data.question)
+          if (!delivered) showAlert('This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.', { title: "Didn't reach students", tone: 'warning' })
         }
       }
     } catch (error) {
@@ -1622,8 +1648,12 @@ function RoomDetailPage() {
       const data = await response.json().catch(() => ({}))
       if (!response.ok) { loadBank(); return { ok: false, error: data.error || 'The question could not be launched' } }
       setGeneratedQuestions(prev => [data.question, ...prev])
-      if (socket && isConnected) socket.emit('new_question', { roomCode: room.code, question: data.question })
+      let delivered = true
+      if (socket && isConnected) {
+        delivered = await emitNewQuestionWithRetry(data.question)
+      }
       loadBank()
+      if (!delivered) return { ok: false, error: 'This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.' }
       return { ok: true }
     } catch (error) {
       console.error('[BANK] Launch failed:', error)
@@ -1700,10 +1730,8 @@ function RoomDetailPage() {
         setGeneratedQuestions(prev => [data.question, ...prev])
 
         if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
+          const delivered = await emitNewQuestionWithRetry(data.question)
+          if (!delivered) showAlert('This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.', { title: "Didn't reach students", tone: 'warning' })
         }
       }
     } catch (error) {
@@ -1750,10 +1778,8 @@ function RoomDetailPage() {
         console.log('Emitting new_question event:', { roomCode: room.code, question: data.question })
         console.log('Socket connected:', !!socket, 'isConnected:', isConnected, 'isRoomJoined:', isRoomJoined)
         if (socket && isConnected) {
-          socket.emit('new_question', {
-            roomCode: room.code,
-            question: data.question
-          })
+          const delivered = await emitNewQuestionWithRetry(data.question)
+          if (!delivered) showAlert('This question was saved but could not be pushed to students after several attempts. Check your connection — this saved copy cannot be resent, so create a fresh question for students to see it.', { title: "Didn't reach students", tone: 'warning' })
           console.log('new_question event emitted successfully')
         } else {
           console.error('Socket not available or not connected:', { socket: !!socket, isConnected })
@@ -1911,9 +1937,20 @@ function RoomDetailPage() {
             )}
 
             {!isEnded && (
-              <button data-tour="paste-generate" onClick={() => { setPastedText(''); setShowTextToQuestions(true) }} title="Paste & Generate" aria-label="Paste & Generate" style={consoleBtn({ bg: 'var(--success-solid)' })}>
-                <Ico as={FileText} />
-                <span className="lbl-full">Paste & Generate</span><span className="lbl-short">Paste</span>
+              <button
+                data-tour="paste-generate"
+                onClick={() => { setPastedText(''); setShowTextToQuestions(true) }}
+                disabled={isGeneratingFromText || isGeneratingQuestions}
+                title="Paste & Generate"
+                aria-label="Paste & Generate"
+                style={{
+                  ...consoleBtn({ bg: (isGeneratingFromText || isGeneratingQuestions) ? '#9ca3af' : 'var(--success-solid)' }),
+                  cursor: (isGeneratingFromText || isGeneratingQuestions) ? 'not-allowed' : 'pointer'
+                }}
+              >
+                <Ico as={(isGeneratingFromText || isGeneratingQuestions) ? LoaderCircle : FileText} />
+                <span className="lbl-full">{(isGeneratingFromText || isGeneratingQuestions) ? 'Generating...' : 'Paste & Generate'}</span>
+                <span className="lbl-short">{(isGeneratingFromText || isGeneratingQuestions) ? '...' : 'Paste'}</span>
               </button>
             )}
 
@@ -2347,6 +2384,13 @@ function RoomDetailPage() {
                 <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--text-secondary)' }}>
                   {settingsDetails(roomSettings)}
                 </div>
+                {roomSettings.adaptiveDifficulty && adaptiveMeta && (
+                  <div style={{ textAlign: 'center', fontSize: '10px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                    {adaptiveMeta.sampleSize < 3
+                      ? `waiting for more students (${adaptiveMeta.sampleSize}/3 needed to adapt)`
+                      : `last batch: ${adaptiveMeta.correctnessPct}% correct (${adaptiveMeta.sampleSize} students)`}
+                  </div>
+                )}
               </div>
             </div>
 
