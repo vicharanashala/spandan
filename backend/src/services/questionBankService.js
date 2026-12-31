@@ -3,7 +3,7 @@ import QuestionDraft from '../models/QuestionDraft.js'
 import QuestionReview from '../models/QuestionReview.js'
 import Transcript from '../models/Transcript.js'
 import Room from '../models/Room.js'
-import { generateQuestions } from './questionService.js'
+import { generateQuestions, topUpQuestions } from './questionService.js'
 import { getBankQueue, BANK_QUEUE, BANK_JOB, makeBullConnection } from './generationQueue.js'
 import { toSnapshot } from './questionReviewService.js'
 import { isRedisReady, getRedisClient } from '../config/redis.js'
@@ -28,9 +28,12 @@ export const bankConfig = (room) => {
   }
 }
 
+// A failed batch (error, or nothing usable) is retried after ~30 s and ~60 s: long enough for an
+// overloaded model to recover. The teacher is not waiting on a bank batch, so the wait costs nothing.
+const RETRY_DELAY_MS = Number(process.env.BANK_RETRY_DELAY_MS) || 30000
 const jobOptions = {
   attempts: 3,
-  backoff: { type: 'exponential', delay: 3000 },
+  backoff: { type: 'exponential', delay: RETRY_DELAY_MS },
   removeOnComplete: { age: 3600 },
   removeOnFail: { age: 3600 }
 }
@@ -44,7 +47,8 @@ export const notifyHosts = (io, room, payload) => {
 }
 
 // Save the generated questions of one batch. Safe to call twice for the same batch (unique batchId+position).
-export const saveBatchQuestions = async (transcriptId, questions, provider) => {
+// startPosition: where a top-up's questions go after the first save's.
+export const saveBatchQuestions = async (transcriptId, questions, provider, startPosition = 0) => {
   const t = await Transcript.findById(transcriptId)
   if (!t) return 0
   const docs = (questions || []).map((q, i) => ({
@@ -52,7 +56,7 @@ export const saveBatchQuestions = async (transcriptId, questions, provider) => {
     teacherId: t.teacherId,
     segmentIndex: t.segmentIndex,
     batchId: t.batchId,
-    position: i,
+    position: startPosition + i,
     transcriptId: t._id,
     type: q.type,
     question: q.question,
@@ -76,6 +80,32 @@ export const saveBatchQuestions = async (transcriptId, questions, provider) => {
 export const markBatchFailed = (transcriptId) =>
   Transcript.updateOne({ _id: transcriptId }, { $set: { generation: 'failed' } })
 
+// One bank batch: generate, save the good questions at once (the teacher can already launch them), then,
+// if the batch is short, one top-up call for only the missing ones, saved after them. Throws when nothing
+// usable came back (GenerationEmptyError), so the job is retried. Returns the number of questions saved.
+export const runBankBatch = async (transcript, config) => {
+  const questions = await generateQuestions(transcript.text, { ...config, topUp: false, extra: 0 })
+  let saved = await saveBatchQuestions(transcript._id, questions, config.provider)
+  if (questions.length < (config.numQuestions || 0)) {
+    const more = await topUpQuestions(transcript.text, config, questions)
+    if (more.length) saved += await saveBatchQuestions(transcript._id, more, config.provider, questions.length)
+  }
+  return saved
+}
+
+// Without Redis there is no queue to retry a batch, so retry it here the same way (~30 s, then ~60 s).
+const runInlineWithRetry = async (transcript, config, attempts = jobOptions.attempts) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await runBankBatch(transcript, config)
+    } catch (err) {
+      if (attempt >= attempts) throw err
+      console.warn(`[bank] inline batch ${transcript.batchId} attempt ${attempt} failed (${err.message}); retrying`)
+      await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * 2 ** (attempt - 1)))
+    }
+  }
+}
+
 // Generate one batch: on the bank queue when Redis is on, otherwise inline (after the HTTP reply).
 const startGeneration = async (transcript, room, io) => {
   const config = bankConfig(room)
@@ -87,8 +117,7 @@ const startGeneration = async (transcript, room, io) => {
   }
   setImmediate(async () => {
     try {
-      const questions = await generateQuestions(transcript.text, config)
-      const count = await saveBatchQuestions(transcript._id, questions, config.provider)
+      const count = await runInlineWithRetry(transcript, config)
       notifyHosts(io, room, { segmentIndex: transcript.segmentIndex, status: 'done', count })
     } catch (err) {
       console.error(`[bank] inline generation failed for ${transcript.batchId}:`, err.message)

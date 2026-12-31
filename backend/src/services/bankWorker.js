@@ -1,9 +1,8 @@
 import mongoose from 'mongoose'
 import { Worker } from 'bullmq'
 import Transcript from '../models/Transcript.js'
-import { generateQuestions } from './questionService.js'
 import { BANK_QUEUE, makeBullConnection } from './generationQueue.js'
-import { saveBatchQuestions, markBatchFailed } from './questionBankService.js'
+import { runBankBatch, markBatchFailed } from './questionBankService.js'
 
 // Question Bank worker (started by worker.js): turns one saved segment transcript into QuestionDrafts.
 // Unlike the Generate Q queue it writes to Mongo itself, so the questions are kept even if nobody is
@@ -20,8 +19,8 @@ export async function startBankWorker() {
       const startedAt = Date.now()
       const t = await Transcript.findById(job.data.transcriptId).lean()
       if (!t) return 0 // room deleted meanwhile
-      const questions = await generateQuestions(t.text, job.data.config || {})
-      const saved = await saveBatchQuestions(t._id, questions, job.data.config?.provider)
+      // Saves the good questions at once, then tops up a short batch; throws on nothing usable (retried)
+      const saved = await runBankBatch(t, job.data.config || {})
       console.log(`[bank-worker] job ${job.id} attempt ${job.attemptsMade + 1}: ${saved} questions for segment ${t.segmentIndex} in ${Date.now() - startedAt}ms`)
       return saved
     },

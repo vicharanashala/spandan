@@ -323,6 +323,83 @@ IMPORTANT:
 - For True/False questions, balance the correct answers across the set — roughly half should be correct "True" and half correct "False"; do not make most statements True (or most False)`
 }
 
+// Thrown when a generation completes but yields zero usable questions. Returning a bare []
+// makes BullMQ treat the job as *successful*, so its retry never fires; throwing this lets the
+// queue's `attempts` retry recover server-side and fast (P0-C).
+export class GenerationEmptyError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'GenerationEmptyError'
+  }
+}
+
+// Thrown when the reasoning model runs away — it either hit the token ceiling with no answer, or
+// returned a very large blob of reasoning prose with no questions JSON. Distinct from
+// GenerationEmptyError so runaways are countable and can be handled differently (P1). Both feed
+// the same BullMQ retry via a thrown error.
+export class GenerationRunawayError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'GenerationRunawayError'
+  }
+}
+
+// A response this large that carries no questions JSON is a reasoning runaway, not a real answer
+// (valid batches are ~1-3k chars). Safely above any legitimate multi-question payload.
+const RUNAWAY_CHARS = 15000
+
+// Best-effort repair for near-valid model JSON (P0-B): strip trailing commas and balance any
+// unclosed braces/brackets (the segment-2 failure was one missing brace). Runs ONLY on the
+// already-failing parse path, so it can only turn a guaranteed failure into a possible success —
+// it never touches a payload that already parsed.
+export function repairJson(str) {
+  let s = String(str).trim()
+  s = s.replace(/,\s*([}\]])/g, '$1') // trailing commas before } or ]
+  const stack = []
+  let inStr = false, esc = false
+  for (const ch of s) {
+    if (esc) { esc = false; continue }
+    if (ch === '\\') { esc = true; continue }
+    if (ch === '"') { inStr = !inStr; continue }
+    if (inStr) continue
+    if (ch === '{' || ch === '[') stack.push(ch)
+    else if (ch === '}') { if (stack[stack.length - 1] === '{') stack.pop() }
+    else if (ch === ']') { if (stack[stack.length - 1] === '[') stack.pop() }
+  }
+  if (inStr) s += '"' // close an unterminated string
+  while (stack.length) s += (stack.pop() === '{' ? '}' : ']')
+  return s.replace(/,\s*([}\]])/g, '$1')
+}
+
+// Reads the question objects of a "questions" array one at a time (each top-level {...} inside it), so a
+// syntax error in one question only loses that question. Used only when the whole reply cannot be parsed.
+export function salvageQuestions(str) {
+  const s = String(str)
+  const key = s.search(/"questions"\s*:\s*\[/)
+  if (key === -1) return []
+  const out = []
+  let depth = 0, start = -1, inStr = false, esc = false
+  for (let i = s.indexOf('[', key) + 1; i < s.length; i++) {
+    const ch = s[i]
+    if (esc) { esc = false; continue }
+    if (ch === '\\') { esc = true; continue }
+    if (ch === '"') { inStr = !inStr; continue }
+    if (inStr) continue
+    if (ch === '{') { if (depth === 0) start = i; depth++ }
+    else if (ch === '}' && depth > 0) {
+      depth--
+      if (depth === 0 && start !== -1) {
+        const chunk = s.slice(start, i + 1)
+        try { out.push(JSON.parse(chunk)) } catch {
+          try { out.push(JSON.parse(repairJson(chunk))) } catch { /* this question is lost, keep the rest */ }
+        }
+        start = -1
+      }
+    } else if (ch === ']' && depth === 0) break
+  }
+  return out.filter((q) => q && typeof q === 'object' && !Array.isArray(q))
+}
+
 // Parse questions from AI response
 export function parseQuestions(responseText, expectedTypes) {
   try {
@@ -334,11 +411,37 @@ export function parseQuestions(responseText, expectedTypes) {
     }
     
     const objMatch = jsonStr.match(/\{[\s\S]*\}/)
-    if (!objMatch) {
-      throw new Error('No JSON found in response')
+    let candidate
+    if (objMatch) {
+      candidate = objMatch[0]
+    } else {
+      // No closing brace (truncated output): take from the first `{` to the end and let the
+      // repair pass close it, instead of failing outright.
+      const start = jsonStr.indexOf('{')
+      if (start === -1) {
+        throw new Error('No JSON found in response')
+      }
+      candidate = jsonStr.slice(start)
     }
-    
-    const parsed = JSON.parse(objMatch[0])
+
+    let parsed
+    try {
+      parsed = JSON.parse(candidate)
+    } catch (err) {
+      // P0-B: a single missing brace or trailing comma shouldn't cost a full regeneration —
+      // repair once and re-parse.
+      try {
+        parsed = JSON.parse(repairJson(candidate))
+        console.warn(`[gen:parse] recovered malformed JSON via repair pass (${err?.message || err})`)
+      } catch {
+        // Still broken (e.g. a missing comma in the middle): read the questions one by one, so one bad
+        // question does not lose the whole batch. If none can be read, the outer catch handles it.
+        const salvaged = salvageQuestions(candidate)
+        if (!salvaged.length) throw err
+        parsed = { questions: salvaged }
+        console.warn(`[gen:parse] salvaged ${salvaged.length} question(s) from malformed JSON (${err?.message || err})`)
+      }
+    }
     const questions = parsed.questions || []
     
     const mapped = questions.map((q, index) => ({
@@ -444,7 +547,10 @@ async function generateWithMiniMax(prompt) {
         }
       ],
       temperature: 0.7,
-      max_tokens: 8000
+      max_tokens: 8000,
+      // P0-A: constrain decoding to a JSON object so the model cannot emit the slightly
+      // malformed JSON that caused the segment-2 parse failure and full regeneration.
+      response_format: { type: 'json_object' }
     })
   })
 
@@ -464,7 +570,19 @@ async function generateWithMiniMax(prompt) {
   // The model normally returns the JSON answer in `content`. If `content` is empty (the reasoning
   // model occasionally puts everything in `reasoning_content`), fall back to reasoning so a
   // recoverable answer isn't lost. If BOTH are empty, log the full choice so it's diagnosable.
+  // P1: reasoning-model runaway — it hit the token ceiling (finish=length) with no JSON in
+  // `content`. Fail fast so the queue retries, rather than handing tens of thousands of chars of
+  // reasoning prose to the parser (the slowest possible failure, and it never yields questions).
+  if (!content && finish === 'length') {
+    throw new GenerationRunawayError(`MiniMax runaway: finish=length with empty content (${reasoning.length} reasoning chars, no JSON produced)`)
+  }
   const text = content || reasoning
+  // P1 (broadened): a very large response carrying no questions JSON is a reasoning runaway even
+  // when `content` is non-empty (the ~50k-char all-reasoning case). Fail fast instead of feeding
+  // it to the parser only to get zero questions after the maximum token spend.
+  if (text.length > RUNAWAY_CHARS && !/"questions"\s*:/.test(text)) {
+    throw new GenerationRunawayError(`MiniMax runaway: ${text.length}-char response with no questions JSON (finish=${finish})`)
+  }
   if (!text) {
     console.error('[gen:minimax] EMPTY response (no content, no reasoning). finish=' + finish +
       ' raw choice: ' + JSON.stringify(choice).slice(0, 1500))
@@ -569,51 +687,108 @@ async function generateWithGoogle(prompt, model = 'gemini-2.0-flash') {
 }
 
 // Main question generation function
+function callProvider(provider, prompt) {
+  switch (provider) {
+    case 'minimax':
+      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
+      return generateWithMiniMax(prompt)
+    case 'openai':
+      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
+      return generateWithOpenAI(prompt)
+    case 'anthropic':
+      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
+      return generateWithAnthropic(prompt)
+    case 'google':
+      if (!config.googleApiKey) throw new Error('Google API key not configured')
+      return generateWithGoogle(prompt)
+    default:
+      throw new Error(`Unknown provider: ${provider}`)
+  }
+}
+
+// One model call for the given list of types; returns only the questions that passed parsing and the
+// answer-key rule (may be fewer than asked, or none).
+async function generateOnce(transcript, types, difficulty, provider) {
+  const prompt = buildQuestionPrompt(transcript, types, difficulty)
+  console.log(`Generating ${types.length} questions with ${provider} from a ${transcript.length}-char transcript...`)
+  const responseText = await callProvider(provider, prompt)
+  console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
+  const questions = parseQuestions(responseText, types)
+  if (questions.length < types.length) {
+    console.warn(`[gen] ${questions.length} of ${types.length} questions usable from a ${responseText?.length || 0}-char ${provider} response (transcript=${transcript.length} chars)`)
+  }
+  return questions
+}
+
+const typesFor = (questionTypeMix, n) => (questionTypeMix ? generateFromMix(questionTypeMix, n) : getQuestionTypeMix(n))
+
+// Keep at most targetTypes.length questions, filling each wanted type first (in the order the model gave
+// them), then any leftover questions for the remaining places.
+export function pickToTarget(questions, targetTypes) {
+  const left = [...questions]
+  const picked = []
+  for (const t of targetTypes) {
+    const i = left.findIndex((q) => q.type === t)
+    if (i !== -1) picked.push(left.splice(i, 1)[0])
+  }
+  while (picked.length < targetTypes.length && left.length) picked.push(left.shift())
+  return picked
+}
+
+// The wanted types not yet covered by `have` (one entry per missing question).
+export function missingTypes(targetTypes, have) {
+  const counts = {}
+  for (const q of have) counts[q.type] = (counts[q.type] || 0) + 1
+  const missing = []
+  for (const t of targetTypes) {
+    if (counts[t] > 0) counts[t]--
+    else missing.push(t)
+  }
+  return missing.slice(0, Math.max(targetTypes.length - have.length, 0))
+}
+
+// Top-up: one more call for only the questions still missing (count and types), from the same transcript.
+// Best effort: never throws, returns [] if the call fails. At most one top-up per batch (the callers).
+export async function topUpQuestions(transcript, cfg, have) {
+  const { numQuestions = 2, difficulty = 'medium', provider = 'minimax', questionTypeMix = null } = cfg || {}
+  const missing = missingTypes(typesFor(questionTypeMix, numQuestions), have || [])
+  if (!missing.length) return []
+  try {
+    const more = await generateOnce(transcript, missing, difficulty, provider)
+    const kept = pickToTarget(more, missing)
+    console.log(`[gen] top-up: asked ${missing.length}, got ${kept.length}`)
+    return kept
+  } catch (err) {
+    console.warn(`[gen] top-up failed (keeping the ${have.length} questions we have): ${err?.message || err}`)
+    return []
+  }
+}
+
+// cfg.extra: ask the model for this many extra questions and keep the first numQuestions good ones
+// (review mode, where the teacher is waiting). cfg.topUp: if still short, make one top-up call before
+// returning. Throws GenerationEmptyError when nothing usable came back, so the queue retries.
 export async function generateQuestions(transcript, cfg) {
   const { numQuestions = 2, difficulty = 'medium', provider = 'minimax', questionTypeMix = null } = cfg || {}
+  const extra = Math.max(0, Math.min(Number(cfg?.extra) || 0, 5))
 
   if (!transcript || transcript.trim().length === 0) {
     throw new Error('Transcript is required')
   }
 
-  // Use provided questionTypeMix or generate default based on numQuestions
-  const questionTypes = questionTypeMix 
-    ? generateFromMix(questionTypeMix, numQuestions)
-    : getQuestionTypeMix(numQuestions)
-  const prompt = buildQuestionPrompt(transcript, questionTypes, difficulty)
+  const target = typesFor(questionTypeMix, numQuestions)
+  const ask = extra ? typesFor(questionTypeMix, numQuestions + extra) : target
+  let questions = pickToTarget(await generateOnce(transcript, ask, difficulty, provider), target)
 
-  console.log(`Generating ${numQuestions} questions with ${provider} from a ${transcript.length}-char transcript...`)
-
-  let responseText
-
-  switch (provider) {
-    case 'minimax':
-      if (!config.minimaxApiKey) throw new Error('MiniMax API key not configured')
-      responseText = await generateWithMiniMax(prompt)
-      break
-    case 'openai':
-      if (!config.openaiApiKey) throw new Error('OpenAI API key not configured')
-      responseText = await generateWithOpenAI(prompt)
-      break
-    case 'anthropic':
-      if (!config.anthropicApiKey) throw new Error('Anthropic API key not configured')
-      responseText = await generateWithAnthropic(prompt)
-      break
-    case 'google':
-      if (!config.googleApiKey) throw new Error('Google API key not configured')
-      responseText = await generateWithGoogle(prompt)
-      break
-    default:
-      throw new Error(`Unknown provider: ${provider}`)
-  }
-
-  console.log(`[gen] ${provider} returned ${responseText?.length || 0} chars; preview: ${JSON.stringify((responseText || '').slice(0, 140))}`)
-  const questions = parseQuestions(responseText, questionTypes)
   if (questions.length === 0) {
-    console.error(`[gen] parsed 0 questions from a ${responseText?.length || 0}-char ${provider} response (numQuestions=${numQuestions}, transcript=${transcript.length} chars) — see [gen:parse-fail] above for the raw text`)
-  } else {
-    console.log(`Generated ${questions.length} questions successfully`)
+    console.error(`[gen] 0 usable questions (numQuestions=${numQuestions}, transcript=${transcript.length} chars) — see [gen:parse-fail] / [gen:answer-key] above`)
+    // P0-C: throw instead of returning [] so BullMQ's `attempts` retry fires automatically
+    // (server-side and fast) rather than depending on a fresh client-driven regeneration.
+    throw new GenerationEmptyError(`Generation produced 0 usable questions with ${provider}`)
   }
+  if (cfg?.topUp && questions.length < numQuestions) {
+    questions = questions.concat(await topUpQuestions(transcript, cfg, questions)).slice(0, numQuestions)
+  }
+  console.log(`Generated ${questions.length} questions successfully`)
 
   return questions
 }

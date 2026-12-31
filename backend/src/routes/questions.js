@@ -78,7 +78,10 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
       return res.status(400).json({ success: false, error: 'Invalid question type mix' })
     }
 
-    const jobConfig = { numQuestions, difficulty, provider, questionTypeMix }
+    // The teacher is waiting for this popup: ask for 1 extra question in the same call (keep the first
+    // numQuestions good ones; 1 rather than 2 keeps the wait ~2-3 s shorter) and, if still short, top up
+    // once before returning.
+    const jobConfig = { numQuestions, difficulty, provider, questionTypeMix, extra: 1, topUp: true }
 
     // Async path (Redis/BullMQ): enqueue and return a jobId immediately, freeing the connection.
     // The client polls GET /questions/jobs/:jobId for the result.
@@ -88,7 +91,11 @@ router.post('/generate', authorize('teacher'), requireApprovedTeacher, generatio
         'generate',
         { transcript, config: jobConfig, requestedBy: String(req.user._id) },
         {
-          attempts: 2,
+          // P0-C: 3 attempts (was 2) so an empty/malformed generation — now thrown as
+          // GenerationEmptyError — gets an extra retry. Exponential backoff (3s, then 6s) spaces
+          // retries out so a transient network flake to the LLM API has room to clear, rather
+          // than firing all attempts into the same dead connection within ~1s.
+          attempts: 3,
           backoff: { type: 'exponential', delay: 3000 },
           removeOnComplete: { age: 900 }, // keep the result ~15 min so the client can poll it
           removeOnFail: { age: 900 }

@@ -1,6 +1,7 @@
 // Question Bank (Session Mode "Question Bank"): each segment's text is saved and generated into drafts in the
 // background; the teacher launches drafts from the bank popup. The model is faked: nothing reaches a provider.
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-key'
+process.env.BANK_RETRY_DELAY_MS = '5' // inline retries wait ~30 s in real use
 
 import express from 'express'
 import request from 'supertest'
@@ -8,8 +9,10 @@ import mongoose from 'mongoose'
 import jwt from 'jsonwebtoken'
 
 const mockGenerate = jest.fn()
+const mockTopUp = jest.fn(async () => [])
 jest.mock('../services/questionService.js', () => ({
   generateQuestions: (...args) => mockGenerate(...args),
+  topUpQuestions: (...args) => mockTopUp(...args),
   AI_PROVIDERS: {}
 }))
 let mockQueue = null
@@ -70,7 +73,7 @@ describe('Question Bank', () => {
     await mongoose.connection.dropDatabase()
     await mongoose.disconnect()
   })
-  beforeEach(() => { mockGenerate.mockReset(); mockQueue = null; emitted.length = 0 })
+  beforeEach(() => { mockGenerate.mockReset(); mockTopUp.mockReset(); mockTopUp.mockResolvedValue([]); mockQueue = null; emitted.length = 0 })
 
   describe('POST /bank/batches', () => {
     it('only the owning teacher of a live Question Bank room may post', async () => {
@@ -103,7 +106,8 @@ describe('Question Bank', () => {
       expect(mockGenerate).toHaveBeenCalledTimes(1)
       const [text, cfg] = mockGenerate.mock.calls[0]
       expect(text).toBe(TEXT)
-      expect(cfg).toEqual({ numQuestions: 3, difficulty: 'medium', provider: 'minimax', questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 } })
+      expect(cfg).toEqual({ numQuestions: 3, difficulty: 'medium', provider: 'minimax', questionTypeMix: { MCQ: 0, TF: 100, MSQ: 0 }, topUp: false, extra: 0 })
+      expect(mockTopUp).not.toHaveBeenCalled() // a full batch is never topped up
       const t = await Transcript.findOne({ roomId: room._id }).lean()
       expect(t.generation).toBe('done')
       expect(t.duration).toBe(120)
@@ -126,6 +130,44 @@ describe('Question Bank', () => {
       expect(await Transcript.countDocuments({ roomId: room._id })).toBe(1)
     })
 
+    it('a short batch is saved at once, then topped up once for only the missing questions', async () => {
+      const room = await bankRoom() // 3 questions per segment
+      mockGenerate.mockResolvedValue(generated(1))
+      let firstSaveSeen = false
+      mockTopUp.mockImplementation(async (text, cfg, have) => {
+        firstSaveSeen = (await QuestionDraft.countDocuments({ roomId: room._id })) === 1 // the good one is already saved
+        expect(text).toBe(TEXT)
+        expect(have).toHaveLength(1)
+        return [{ ...generated(1)[0], question: 'Top-up A' }, { ...generated(1)[0], question: 'Top-up B' }]
+      })
+      await post(`/api/rooms/${room._id}/bank/batches`, { segmentIndex: 1, text: TEXT })
+      expect(await waitFor(async () => (await QuestionDraft.countDocuments({ roomId: room._id })) === 3)).toBe(true)
+      expect(firstSaveSeen).toBe(true)
+      expect(mockTopUp).toHaveBeenCalledTimes(1)
+      const drafts = await QuestionDraft.find({ roomId: room._id }).sort({ position: 1 }).lean()
+      expect(drafts.map((d) => [d.position, d.question])).toEqual([[0, 'Statement 1'], [1, 'Top-up A'], [2, 'Top-up B']])
+      expect(emitted.find((e) => e.ev === 'bank:updated')?.payload).toEqual({ segmentIndex: 1, status: 'done', count: 3 })
+    })
+
+    it('a top-up that brings nothing keeps the questions already saved', async () => {
+      const room = await bankRoom()
+      mockGenerate.mockResolvedValue(generated(2))
+      await post(`/api/rooms/${room._id}/bank/batches`, { segmentIndex: 1, text: TEXT })
+      expect(await waitFor(async () => (await Transcript.findOne({ roomId: room._id }).lean())?.generation === 'done')).toBe(true)
+      expect(mockTopUp).toHaveBeenCalledTimes(1)
+      expect(await QuestionDraft.countDocuments({ roomId: room._id })).toBe(2)
+    })
+
+    it('an empty or failed batch is retried by itself (no teacher action) and then succeeds', async () => {
+      const room = await bankRoom()
+      mockGenerate.mockRejectedValueOnce(Object.assign(new Error('Generation produced 0 usable questions'), { name: 'GenerationEmptyError' })).mockResolvedValueOnce(generated(3))
+      await post(`/api/rooms/${room._id}/bank/batches`, { segmentIndex: 2, text: TEXT })
+      expect(await waitFor(async () => (await QuestionDraft.countDocuments({ roomId: room._id })) === 3)).toBe(true)
+      expect(mockGenerate).toHaveBeenCalledTimes(2)
+      expect((await Transcript.findOne({ roomId: room._id }).lean()).generation).toBe('done')
+      expect(emitted.filter((e) => e.ev === 'bank:updated').map((e) => e.payload.status)).toEqual(['done']) // the teacher never saw a failure
+    })
+
     it('short text is saved but never sent to the model', async () => {
       const room = await bankRoom()
       const res = await post(`/api/rooms/${room._id}/bank/batches`, { segmentIndex: 1, text: 'too short' })
@@ -138,7 +180,8 @@ describe('Question Bank', () => {
 
     it('a failed generation is marked failed and can be retried', async () => {
       const room = await bankRoom()
-      mockGenerate.mockRejectedValueOnce(new Error('MiniMax 529'))
+      // all 3 attempts fail (inline retries after a short wait in tests)
+      mockGenerate.mockRejectedValueOnce(new Error('MiniMax 529')).mockRejectedValueOnce(new Error('MiniMax 529')).mockRejectedValueOnce(new Error('MiniMax 529'))
       await post(`/api/rooms/${room._id}/bank/batches`, { segmentIndex: 2, text: TEXT })
       expect(await waitFor(async () => (await Transcript.findOne({ roomId: room._id }).lean()).generation === 'failed')).toBe(true)
       expect(emitted.find((e) => e.ev === 'bank:updated')?.payload).toEqual({ segmentIndex: 2, status: 'failed' })

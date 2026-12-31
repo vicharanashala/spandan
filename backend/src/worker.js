@@ -21,8 +21,19 @@ const worker = new Worker(
   GENERATION_QUEUE,
   async (job) => {
     const { transcript, config } = job.data
-    const questions = await generateQuestions(transcript, config || {})
-    return questions
+    // Observability (proposal §4): time each generation and record the attempt number so latency
+    // and retry rate are measurable directly from the logs instead of inferred.
+    const startedAt = Date.now()
+    const attempt = job.attemptsMade + 1
+    try {
+      const questions = await generateQuestions(transcript, config || {})
+      console.log(`[worker] job ${job.id} attempt ${attempt} generated ${questions.length} questions in ${Date.now() - startedAt}ms`)
+      return questions
+    } catch (err) {
+      const cause = err?.cause ? ` | cause: ${err.cause.code || err.cause.message || err.cause}` : ''
+      console.error(`[worker] job ${job.id} attempt ${attempt} failed after ${Date.now() - startedAt}ms: ${err?.name || 'Error'}: ${err?.message}${cause}`)
+      throw err
+    }
   },
   { connection: makeBullConnection(), concurrency }
 )
