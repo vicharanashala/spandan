@@ -138,10 +138,13 @@ describe('notifications', () => {
       expect(after.coHosts).toEqual([])
     })
     it('one owner can send one teacher at most 3 email invites a day, and cannot use up their allowance for others', async () => {
+      // The invite is written after the reply (so the reply never reveals an account). Wait until each of the first
+      // 3 is really saved before the next one, so the cap check never races a slow write (flaky on a slow CI runner).
       for (let i = 0; i < 5; i++) {
         const r = await mkRoom()
         await as(owner).post(`/api/rooms/${r._id}/cohost-invite/email`, { email: 'omar@example.com' }).expect(200)
-        await settle()
+        if (i < 3) await waitForCount({ userId: other._id, type: 'cohost:invite' }, i + 1)
+        else await settle()
       }
       expect(await Notification.countDocuments({ userId: other._id, type: 'cohost:invite' })).toBe(3)
       const r2 = await Room.create({ name: 'Taras room', code: 'NTF999', teacher: teacher._id })
