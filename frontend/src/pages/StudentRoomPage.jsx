@@ -14,6 +14,7 @@ import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
 import { questionColourFor, TEXT as CARD_TEXT } from '../lib/questionColour'
 import { optionOrderFor, storedOptionOrder } from '../lib/optionOrder'
+import QuestionCountdown, { secondsLeft } from '../components/QuestionCountdown'
 import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, MonitorSpeaker, TriangleAlert, Trophy, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
@@ -52,12 +53,19 @@ function StudentRoomPage() {
   const [selectedOptions, setSelectedOptions] = useState([]) // Array for MSQ support
   const [submitted, setSubmitted] = useState(false)
   const [hasAnsweredPoll, setHasAnsweredPoll] = useState(false) // Track if student has answered at least one poll
-  const [timeLeft, setTimeLeft] = useState(0)
+  // When the live question's answer time ends (ms). Set once per question; the ticking number lives in
+  // <QuestionCountdown>, so this page does not redraw every second.
+  const [deadlineAt, setDeadlineAt] = useState(null)
   const [results, setResults] = useState(null)
   // Past responses loaded from MongoDB - no sessionStorage needed
   const [pastResponses, setPastResponses] = useState([])
+  // Option order per past question (the order this student saw live), worked out once per list change,
+  // not on every redraw. The live order is a dependency so a question that just went live is included.
+  const pastOrders = useMemo(
+    () => new Map(pastResponses.map(q => [q._id, storedOptionOrder(roomCode, q._id, (q.options || []).length)])),
+    [pastResponses, roomCode, optionOrder]
+  )
   const [sessionEnded, setSessionEnded] = useState(false) // room ended → show interstitial while we stagger navigation
-  const timerIntervalRef = useRef(null)
   const resultsNavTimerRef = useRef(null)
 
   // Video mode: students watch independently (pause + rewind allowed, no forward-seek), and the
@@ -130,41 +138,12 @@ function StudentRoomPage() {
       setCurrentQuestion(data)
       setSelectedOptions([])
       setSubmitted(false)
-      setTimeLeft(data.timer || 30)
-      
-      if (data.question && data.question.timeToAnswer) {
-        setTimeLeft(data.question.timeToAnswer)
-      }
-      
-      // Clear any existing timer
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current)
-        timerIntervalRef.current = null
-      }
-      
-      timerIntervalRef.current = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            clearInterval(timerIntervalRef.current)
-            timerIntervalRef.current = null
-            // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
-            }
-            setCurrentQuestion(null)
-            return 0
-          }
-          return prev - 1
-        })
-      }, 1000)
+      const seconds = (data.question && data.question.timeToAnswer) || data.timer || 30
+      setDeadlineAt(Date.now() + seconds * 1000)
     }
 
     const handleQuestionEnded = (data) => {
-      // Clear timer if running
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current)
-        timerIntervalRef.current = null
-      }
+      setDeadlineAt(null) // stops the countdown
       
       // Only fetch if room and user are available
       if (room?._id && user?._id) {
@@ -176,32 +155,10 @@ function StudentRoomPage() {
 
     const handleNewQuestion = (question) => {
       // Handle manually created questions from teacher
-      // Clear any existing timer
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current)
-        timerIntervalRef.current = null
-      }
-      
       setCurrentQuestion(question)
       setSelectedOptions([])
       setSubmitted(false)
-      setTimeLeft(question.timeToAnswer || 30)
-      
-      timerIntervalRef.current = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            clearInterval(timerIntervalRef.current)
-            timerIntervalRef.current = null
-            // Time expired - refresh from MongoDB only if room/user available
-            if (room?._id && user?._id) {
-              fetchPastResponses(room._id, user._id)
-            }
-            setCurrentQuestion(null)
-            return 0
-          }
-          return prev - 1
-        })
-      }, 1000)
+      setDeadlineAt(Date.now() + (question.timeToAnswer || 30) * 1000)
     }
 
     // Self-heal after a socket reconnect: the store re-joins the room automatically, but a
@@ -328,6 +285,15 @@ function StudentRoomPage() {
     }
   }
 
+  // The countdown reached 0 (called once by <QuestionCountdown>): close the card and refresh Past Questions.
+  const handleTimeUp = () => {
+    setDeadlineAt(null)
+    if (room?._id && user?._id) {
+      fetchPastResponses(room._id, user._id)
+    }
+    setCurrentQuestion(null)
+  }
+
   const handleSubmitAnswer = async () => {
     if (selectedOptions.length === 0 || submitted || !currentQuestion) return
 
@@ -335,6 +301,7 @@ function StudentRoomPage() {
     const tta = currentQuestion.timeToAnswer || 30
     // Freeze responseTime at CLICK time. Scoring is based on this value, NOT on when the request
     // is actually sent, so the send-jitter below can never change a student's points.
+    const timeLeft = secondsLeft(deadlineAt) // same whole seconds the countdown shows
     const responseTime = tta - timeLeft
     const roomId = room?._id
     const studentId = user?._id
@@ -641,7 +608,7 @@ function StudentRoomPage() {
                   justifyContent: 'center',
                   margin: '0 auto 16px'
                 }}>
-                  <span style={{ fontSize: '36px', fontWeight: '700', color: cardColour.accent }}>{timeLeft}</span>
+                  <QuestionCountdown deadlineAt={deadlineAt} onExpire={handleTimeUp} color={cardColour.accent} />
                 </div>
                 <p style={{ fontSize: '14px', opacity: 0.85 }}>seconds remaining</p>
               </div>
@@ -912,7 +879,7 @@ function StudentRoomPage() {
                         
                         {/* All options - always shown */}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
-                          {storedOptionOrder(roomCode, q._id, (q.options || []).length).map((optIdx, position) => {
+                          {(pastOrders.get(q._id) || (q.options || []).map((_, i) => i)).map((optIdx, position) => {
                             // Same order this student saw live (if this tab has it), original indices kept.
                             const option = q.options[optIdx]
                             const pending = !!q.resultPending
