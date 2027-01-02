@@ -288,9 +288,32 @@ export function Scatter({ title, subtitle, points, xLabel, yLabel, height = 220,
 }
 
 // ---------- Option distribution: one stacked bar, correct segment(s) in blue, distractors grey ----------
-export function OptionBar({ options, total, height = 26 }) {
+// multi (MSQ): a student can pick several options, so the shares add up to more than 100% and cannot share
+// one bar. Each option then gets its own row, measured against everyone who answered.
+export function OptionBar({ options, total, height = 26, multi = false }) {
   useHideTipOnUnmount()
   const letters = 'ABCDEFGH'
+  if (multi) {
+    return (
+      <figure style={{ margin: 0, position: 'relative' }} aria-label="Answer distribution (each option out of everyone who answered)">
+        {options.map((o, i) => {
+          const w = total ? Math.min(100, (o.count / total) * 100) : 0
+          return (
+            <div key={i} data-testid="option-row" {...tip([`${letters[i]}. ${o.text}`, `${o.count} of ${total} picked it (${o.share}%)${o.isCorrect ? ' · correct' : ''}`])}
+              style={{ display: 'flex', alignItems: 'center', gap: 8, height: Math.max(18, height - 6), marginBottom: 4 }}>
+              <span style={{ width: 14, flexShrink: 0, fontSize: 11, fontWeight: 700, color: COLORS.text }}>{letters[i]}</span>
+              {/* empty track very light; a wrong option's fill a clearly darker grey, so 100% never looks empty */}
+              <span style={{ flex: 1, minWidth: 0, height: '100%', background: 'color-mix(in srgb, var(--border-color) 25%, transparent)', borderRadius: 3, overflow: 'hidden' }}>
+                <span style={{ display: 'block', width: `${w}%`, minWidth: o.count ? 2 : 0, height: '100%', borderRadius: 3,
+                  background: o.isCorrect ? COLORS.s1 : 'color-mix(in srgb, var(--text-secondary) 45%, transparent)' }} />
+              </span>
+              <span style={{ width: 40, flexShrink: 0, textAlign: 'right', fontSize: 11, fontWeight: 600, color: COLORS.text }}>{o.share}%</span>
+            </div>
+          )
+        })}
+      </figure>
+    )
+  }
   return (
     <figure style={{ margin: 0, position: 'relative' }} aria-label="Answer distribution">
       <div style={{ display: 'flex', gap: 2, height, width: '100%' }}>

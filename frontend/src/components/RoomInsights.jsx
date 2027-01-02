@@ -217,7 +217,7 @@ export default function RoomInsights({ insights, isTeacher, isMobile, onExportRe
                           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '2fr 1fr', gap: '18px' }}>
                             <div>
                               <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Answer distribution</div>
-                              <OptionBar options={q.options} total={q.responses} />
+                              <OptionBar options={q.options} total={q.responses} multi={q.type === 'MSQ'} />
                               <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
                                 {q.options.map((o, i) => <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400 }}>{LETTERS[i]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''} <span style={sm}>— {o.count} ({o.share}%){!o.isCorrect && o.distractorShare !== null ? `, ${o.distractorShare}% of wrong picks` : ''}</span></li>)}
                               </ol>

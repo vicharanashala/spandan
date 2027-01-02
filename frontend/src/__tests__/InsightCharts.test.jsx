@@ -35,3 +35,30 @@ describe('InsightCharts layout', () => {
     expect(screen.getAllByText(/^Q\d+$/)).toHaveLength(30)
   })
 })
+
+describe('OptionBar', () => {
+  const { OptionBar } = require('../components/InsightCharts')
+  const msq = [
+    { text: 'Four', isCorrect: false, count: 1, share: 10 },
+    { text: 'Five', isCorrect: true, count: 8, share: 80 },
+    { text: 'Nine', isCorrect: false, count: 5, share: 50 },
+    { text: 'Seven', isCorrect: true, count: 7, share: 70 }
+  ]
+
+  it('MSQ (multi): one row per option, each measured out of everyone who answered (shares can sum > 100%)', () => {
+    const { container } = render(<OptionBar options={msq} total={10} multi />)
+    const rows = screen.getAllByTestId('option-row')
+    expect(rows).toHaveLength(4)
+    expect(rows.map((r) => r.textContent)).toEqual(['A10%', 'B80%', 'C50%', 'D70%'])
+    const fills = rows.map((r) => r.children[1].firstChild.style.width)
+    expect(fills).toEqual(['10%', '80%', '50%', '70%'])
+    expect(container.querySelector('figure').getAttribute('aria-label')).toMatch(/each option out of everyone who answered/)
+  })
+
+  it('MCQ/TF (default): still one stacked bar', () => {
+    render(<OptionBar options={[{ text: 'True', isCorrect: true, count: 7, share: 70 }, { text: 'False', isCorrect: false, count: 3, share: 30 }]} total={10} />)
+    expect(screen.queryAllByTestId('option-row')).toHaveLength(0)
+    expect(screen.getByText('A 70%')).toBeInTheDocument()
+    expect(screen.getByText('B 30%')).toBeInTheDocument()
+  })
+})

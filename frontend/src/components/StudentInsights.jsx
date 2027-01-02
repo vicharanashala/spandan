@@ -124,16 +124,31 @@ export default function StudentInsights({ insights, isMobile, roomCode }) {
                           {full.responses > 0 && (
                             <>
                               <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>How the class answered</div>
-                              <OptionBar options={order.map(i => full.options[i])} total={full.responses} />
+                              <OptionBar options={order.map(i => full.options[i])} total={full.responses} multi={full.type === 'MSQ'} />
                             </>
                           )}
                           <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
                             {order.map((i, position) => {
                               const o = full.options[i]
                               const picked = q.selected.includes(i)
-                              return <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400, color: o.isCorrect ? COLORS.good : picked ? COLORS.critical : 'inherit' }}>{LETTERS[position]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''}{picked ? ' (your pick)' : ''}{o.share !== undefined && full.responses > 0 ? <span style={sm}> — {o.share}% of the class</span> : null}</li>
+                              // Right / wrong said in words, not only by colour.
+                              const label = picked ? (o.isCorrect ? ' (Your answer · correct)' : ' (Your answer · wrong)') : o.isCorrect ? ' (Correct answer)' : ''
+                              return <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400, color: o.isCorrect ? COLORS.good : picked ? COLORS.critical : 'inherit' }}>{LETTERS[position]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''}{label}{o.share !== undefined && full.responses > 0 ? <span style={sm}> — {o.share}% of the class</span> : null}</li>
                             })}
                           </ol>
+                          {full.type === 'MSQ' && q.answered && q.isCorrect === false && (() => {
+                            // Why a partly right MSQ scored 0: it counts only with ALL the correct options and no wrong one.
+                            const total = full.options.filter(o => o.isCorrect).length
+                            const right = q.selected.filter(i => full.options[i]?.isCorrect).length
+                            const wrong = q.selected.length - right
+                            const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
+                            return (
+                              <p data-testid="msq-explanation" style={{ margin: '8px 0 0', fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                                You picked {right} of {plural(total, 'correct option')}{wrong ? ` and ${plural(wrong, 'wrong option')}` : ''}.
+                                {' '}A multiple-select question counts as correct only when you pick all the correct options and no wrong ones.
+                              </p>
+                            )
+                          })()}
                           {full.explanation && <div style={{ marginTop: '10px', fontSize: '13px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '8px 10px' }}><strong>Explanation:</strong> {full.explanation}</div>}
                         </td></tr>
                       )}

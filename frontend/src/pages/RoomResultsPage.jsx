@@ -447,7 +447,10 @@ function RoomResultsPage() {
                             ).map((optIdx, position) => {
                               const opt = q.options[optIdx]
                               const isCorrect = opt.isCorrect
-                              const isSelected = q.selectedOption === optIdx
+                              // All of the student's picks (MSQ can have several); older rows only have selectedOption.
+                              const isSelected = Array.isArray(q.selectedOptions) && q.selectedOptions.length
+                                ? q.selectedOptions.includes(optIdx)
+                                : q.selectedOption === optIdx
 
                               // For student: highlight their selection. For teacher: highlight correct answer
                               const showAsSelected = isTeacher ? isCorrect : isSelected
@@ -496,7 +499,11 @@ function RoomResultsPage() {
                                     <span style={{ marginLeft: 'auto', color: '#059669', fontSize: '14px', flexShrink: 0, display: 'inline-flex' }}><Check size={16} strokeWidth={2.75} aria-label="Correct" /></span>
                                   )}
                                   {!isTeacher && isSelected && (
-                                    <span style={{ marginLeft: 'auto', color: 'var(--accent)', fontSize: '13px', fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap' }}>Your answer</span>
+                                    // Say right / wrong in words, not only by colour; a still-live poll has no
+                                    // answer key yet (resultPending), so it stays a plain "Your answer".
+                                    <span style={{ marginLeft: 'auto', color: q.resultPending ? 'var(--accent)' : (isCorrect ? '#059669' : '#dc2626'), fontSize: '13px', fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap' }}>
+                                      {q.resultPending ? 'Your answer' : isCorrect ? 'Your answer · correct' : 'Your answer · wrong'}
+                                    </span>
                                   )}
                                   {!isTeacher && isCorrect && !isSelected && (
                                     <span style={{ marginLeft: 'auto', color: '#059669', fontSize: '13px', fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap' }}>Correct answer</span>
@@ -504,6 +511,20 @@ function RoomResultsPage() {
                                 </div>
                               )
                             })}
+                            {!isTeacher && q.type === 'MSQ' && q.answered && !q.resultPending && q.isCorrect === false && (() => {
+                              // Why a partly right MSQ scored 0: it counts only with ALL the correct options and no wrong one.
+                              const picks = Array.isArray(q.selectedOptions) && q.selectedOptions.length ? q.selectedOptions : [q.selectedOption]
+                              const total = q.options.filter(o => o.isCorrect).length
+                              const right = picks.filter(i => q.options[i]?.isCorrect).length
+                              const wrong = picks.length - right
+                              const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
+                              return (
+                                <p data-testid="msq-explanation" style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                                  You picked {right} of {plural(total, 'correct option')}{wrong ? ` and ${plural(wrong, 'wrong option')}` : ''}.
+                                  {' '}A multiple-select question counts as correct only when you pick all the correct options and no wrong ones.
+                                </p>
+                              )
+                            })()}
                           </div>
 
                           {/* Teacher: visual distribution bar of class correctness (purely presentational) */}

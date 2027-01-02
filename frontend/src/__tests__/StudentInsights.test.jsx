@@ -63,7 +63,7 @@ describe('StudentInsights', () => {
     fireEvent.click(row)
     expect(row).toHaveAttribute('aria-expanded', 'true')
     expect(within(card).getByText('Question 2')).toBeInTheDocument()
-    expect(screen.getByText(/C\. C \(your pick\)/)).toBeInTheDocument()
+    expect(screen.getByText(/C\. C \(Your answer · wrong\)/)).toBeInTheDocument()
     expect(screen.getByText(/B\. B/).querySelector('svg[aria-label="correct"]')).not.toBeNull()
     expect(screen.getByText(/B because/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /Wrong \(1\)/ }))
@@ -103,9 +103,9 @@ describe('StudentInsights follows the option order the student saw live', () => 
     const card = document.querySelector('[data-tour="question-analysis"]')
     fireEvent.click(within(card).getByText('Q2').closest('tr'))
     const items = [...card.querySelectorAll('ol li')].map((li) => li.textContent)
-    expect(items[0]).toMatch(/^A\. C \(your pick\)/)        // the student's pick (original 2), shown first
+    expect(items[0]).toMatch(/^A\. C \(Your answer · wrong\)/)        // the student's pick (original 2), shown first
     expect(items[1]).toMatch(/^B\. A/)
-    expect(items[2]).toMatch(/^C\. B/)                      // the correct one (original 1)
+    expect(items[2]).toMatch(/^C\. B.*\(Correct answer\)/)                      // the correct one (original 1)
     expect(card.querySelectorAll('ol li')[2].querySelector('svg[aria-label="correct"]')).not.toBeNull()
   })
 
@@ -114,7 +114,7 @@ describe('StudentInsights follows the option order the student saw live', () => 
     const card = document.querySelector('[data-tour="question-analysis"]')
     fireEvent.click(within(card).getByText('Q2').closest('tr'))
     expect([...card.querySelectorAll('ol li')].map((li) => li.textContent[0])).toEqual(['A', 'B', 'C'])
-    expect(screen.getByText(/C\. C \(your pick\)/)).toBeInTheDocument()
+    expect(screen.getByText(/C\. C \(Your answer · wrong\)/)).toBeInTheDocument()
   })
 })
 
@@ -124,3 +124,60 @@ function hashOf(str) {
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) }
   return h >>> 0
 }
+
+describe('StudentInsights MSQ labels and explanation', () => {
+  beforeEach(() => sessionStorage.clear())
+  const withMsq = (selected, isCorrect) => ({
+    ...insights,
+    questions: [{ id: 'm1', n: 1, type: 'MSQ', text: 'Pick the primes', explanation: '', correctRate: 40,
+      options: [{ text: 'Four' }, { text: 'Five', isCorrect: true }, { text: 'Nine' }, { text: 'Seven', isCorrect: true }] }],
+    me: { ...insights.me, perQuestion: [{ id: 'm1', n: 1, answered: true, isCorrect, points: isCorrect ? 96 : 0, cumulativePoints: 0, responseTime: 5, selected, classCorrectRate: 40, classMedianResponseTime: 8, maxPoints: 100 }] }
+  })
+  const open = () => {
+    const card = document.querySelector('[data-tour="question-analysis"]')
+    fireEvent.click(within(card).getByText('Q1').closest('tr'))
+    return [...card.querySelectorAll('ol li')].map((li) => li.textContent)
+  }
+
+  it('one right + one wrong pick: correct / wrong labels, missed one marked, explanation line', () => {
+    render(<StudentInsights insights={withMsq([1, 2], false)} isMobile={false} />)
+    const items = open()
+    expect(items[1]).toMatch(/^B\. Five.*\(Your answer · correct\)/)
+    expect(items[2]).toMatch(/^C\. Nine \(Your answer · wrong\)/)
+    expect(items[3]).toMatch(/^D\. Seven.*\(Correct answer\)/)
+    expect(items[0]).not.toMatch(/\(/)
+    expect(screen.getByTestId('msq-explanation')).toHaveTextContent(
+      'You picked 1 of 2 correct options and 1 wrong option. A multiple-select question counts as correct only when you pick all the correct options and no wrong ones.')
+  })
+
+  it('missed a correct option, no wrong pick: explanation without the wrong part', () => {
+    render(<StudentInsights insights={withMsq([3], false)} isMobile={false} />)
+    open()
+    expect(screen.getByTestId('msq-explanation')).toHaveTextContent(/^You picked 1 of 2 correct options\. A multiple-select/)
+  })
+
+  it('MSQ class answers: one row per option (shares can sum over 100%)', () => {
+    const data = withMsq([1, 2], false)
+    data.questions[0].responses = 10
+    data.questions[0].options = data.questions[0].options.map((o, i) => ({ ...o, count: [1, 8, 5, 7][i], share: [10, 80, 50, 70][i] }))
+    render(<StudentInsights insights={data} isMobile={false} />)
+    open()
+    expect(screen.getAllByTestId('option-row').map((r) => r.textContent)).toEqual(['A10%', 'B80%', 'C50%', 'D70%'])
+  })
+
+  it('fully correct MSQ: both picks say correct, no explanation', () => {
+    render(<StudentInsights insights={withMsq([1, 3], true)} isMobile={false} />)
+    const items = open()
+    expect(items[1]).toMatch(/\(Your answer · correct\)/)
+    expect(items[3]).toMatch(/\(Your answer · correct\)/)
+    expect(screen.queryByTestId('msq-explanation')).toBeNull()
+  })
+
+  it('MCQ wrong answer gets the labels but no MSQ explanation', () => {
+    render(<StudentInsights insights={insights} isMobile={false} />)
+    const card = document.querySelector('[data-tour="question-analysis"]')
+    fireEvent.click(within(card).getByText('Q2').closest('tr'))
+    expect(screen.getByText(/C\. C \(Your answer · wrong\)/)).toBeInTheDocument()
+    expect(screen.queryByTestId('msq-explanation')).toBeNull()
+  })
+})
