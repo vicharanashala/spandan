@@ -13,6 +13,7 @@ import { downloadText, safeFilename } from '../lib/questionsExport'
 import { ArrowLeft, Award, ChartColumn, Check, CircleCheck, FileText, Inbox, Target, Users, X } from 'lucide-react'
 import { Ico, renderIcon } from '../components/icons'
 import { showAlert } from '../lib/appDialog'
+import { storedOptionOrder } from '../lib/optionOrder'
 
 function RoomResultsPage() {
   const { roomId } = useParams()
@@ -322,7 +323,7 @@ function RoomResultsPage() {
             <RoomInsights insights={insights} isTeacher isMobile={isMobile} onExportResponses={exportResponsesCsv} />
           )}
           {insights && user?.role !== 'teacher' && (
-            <StudentInsights insights={insights} isMobile={isMobile} />
+            <StudentInsights insights={insights} isMobile={isMobile} roomCode={room?.code} />
           )}
 
           {/* Fallback question list — only if the insights call failed; both roles otherwise get the
@@ -439,7 +440,12 @@ function RoomResultsPage() {
 
                           {/* Options - show differently for teacher vs student */}
                           <div style={{ display: 'grid', gap: '8px' }}>
-                            {q.options && q.options.map((opt, optIdx) => {
+                            {q.options && (isTeacher
+                              ? q.options.map((_, i) => i)
+                              // Student: the order this student saw live, if this tab kept it (lib/optionOrder.js).
+                              : storedOptionOrder(room?.code, q._id, q.options.length)
+                            ).map((optIdx, position) => {
+                              const opt = q.options[optIdx]
                               const isCorrect = opt.isCorrect
                               const isSelected = q.selectedOption === optIdx
 
@@ -476,7 +482,7 @@ function RoomResultsPage() {
                                     fontWeight: 700,
                                     flexShrink: 0
                                   }}>
-                                    {String.fromCharCode(65 + optIdx)}
+                                    {String.fromCharCode(65 + position)}
                                   </span>
                                   <span style={{
                                     fontSize: '14px',

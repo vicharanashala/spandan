@@ -91,3 +91,36 @@ describe('StudentInsights on a phone', () => {
     expect(screen.getByText('Class median time 8s · you were faster')).toBeInTheDocument()
   })
 })
+
+describe('StudentInsights follows the option order the student saw live', () => {
+  beforeEach(() => sessionStorage.clear())
+
+  it('lists Q2 options in the stored order, lettered by position; pick + correct still right', () => {
+    // The live card showed Q2 as C, A, B (original indices 2, 0, 1) in room ABC123.
+    sessionStorage.setItem('spandan:optorder:ABC123', JSON.stringify([{ q: hashOf('q2'), o: [2, 0, 1] }]))
+
+    render(<StudentInsights insights={insights} isMobile={false} roomCode="abc123" />)
+    const card = document.querySelector('[data-tour="question-analysis"]')
+    fireEvent.click(within(card).getByText('Q2').closest('tr'))
+    const items = [...card.querySelectorAll('ol li')].map((li) => li.textContent)
+    expect(items[0]).toMatch(/^A\. C \(your pick\)/)        // the student's pick (original 2), shown first
+    expect(items[1]).toMatch(/^B\. A/)
+    expect(items[2]).toMatch(/^C\. B/)                      // the correct one (original 1)
+    expect(card.querySelectorAll('ol li')[2].querySelector('svg[aria-label="correct"]')).not.toBeNull()
+  })
+
+  it('falls back to the original order when this tab has no saved order', () => {
+    render(<StudentInsights insights={insights} isMobile={false} roomCode="ZZZ999" />)
+    const card = document.querySelector('[data-tour="question-analysis"]')
+    fireEvent.click(within(card).getByText('Q2').closest('tr'))
+    expect([...card.querySelectorAll('ol li')].map((li) => li.textContent[0])).toEqual(['A', 'B', 'C'])
+    expect(screen.getByText(/C\. C \(your pick\)/)).toBeInTheDocument()
+  })
+})
+
+// FNV-1a, same as lib/optionOrder.js (the store keeps only this hash of the question id).
+function hashOf(str) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) }
+  return h >>> 0
+}

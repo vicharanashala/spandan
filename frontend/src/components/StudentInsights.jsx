@@ -4,6 +4,7 @@ import { scoreTicks, questionTicks, formatDuration } from '../lib/insightsFormat
 import { StatTile, TileGrid, SectionHeader, SectionLabel, HeroSummary, SectionNav, cardStyle, QPill, QuestionBox } from './InsightUI'
 import { ArrowLeftRight, Award, ChartColumn, Check, CircleCheck, FileText, Flame, RotateCcw, Search, Star, Timer, TrendingDown, TrendingUp, X } from 'lucide-react'
 import { Ico } from './icons'
+import { storedOptionOrder } from '../lib/optionOrder'
 
 const card = cardStyle
 const hint = { margin: '0 0 16px', fontSize: '13px', color: 'var(--text-secondary)' }
@@ -12,7 +13,7 @@ const LETTERS = 'ABCDEFGHIJ'
 
 // A student's own results against the class. `insights.me` comes from GET /responses/insights/:roomId
 // (member student, ended room). Nothing here names other students.
-export default function StudentInsights({ insights, isMobile }) {
+export default function StudentInsights({ insights, isMobile, roomCode }) {
   const { me, questions, scores, room, totals } = insights
   const [open, setOpen] = useState(null)        // expanded question id
   const [filter, setFilter] = useState('all')   // all | wrong | skipped
@@ -99,6 +100,9 @@ export default function StudentInsights({ insights, isMobile }) {
                 {(showAll ? rows : rows.slice(0, 10)).map(q => {
                   const full = byId.get(q.id) || { text: '', options: [], explanation: '', correctRate: null, responses: 0 }
                   const isOpen = open === q.id
+                  // The option order this student saw live, if this tab kept it (lib/optionOrder.js);
+                  // picks and correctness stay matched by the original option index.
+                  const order = storedOptionOrder(roomCode, q.id, full.options.length)
                   const band = rateBand(q.classCorrectRate)
                   return (
                     <React.Fragment key={q.id}>
@@ -120,13 +124,14 @@ export default function StudentInsights({ insights, isMobile }) {
                           {full.responses > 0 && (
                             <>
                               <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>How the class answered</div>
-                              <OptionBar options={full.options} total={full.responses} />
+                              <OptionBar options={order.map(i => full.options[i])} total={full.responses} />
                             </>
                           )}
                           <ol style={{ margin: '10px 0 0', paddingLeft: '22px', fontSize: '13px', lineHeight: 1.6 }}>
-                            {full.options.map((o, i) => {
+                            {order.map((i, position) => {
+                              const o = full.options[i]
                               const picked = q.selected.includes(i)
-                              return <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400, color: o.isCorrect ? COLORS.good : picked ? COLORS.critical : 'inherit' }}>{LETTERS[i]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''}{picked ? ' (your pick)' : ''}{o.share !== undefined && full.responses > 0 ? <span style={sm}> — {o.share}% of the class</span> : null}</li>
+                              return <li key={i} style={{ fontWeight: o.isCorrect ? 700 : 400, color: o.isCorrect ? COLORS.good : picked ? COLORS.critical : 'inherit' }}>{LETTERS[position]}. {o.text}{o.isCorrect ? <> <Ico as={Check} aria-label="correct" /></> : ''}{picked ? ' (your pick)' : ''}{o.share !== undefined && full.responses > 0 ? <span style={sm}> — {o.share}% of the class</span> : null}</li>
                             })}
                           </ol>
                           {full.explanation && <div style={{ marginTop: '10px', fontSize: '13px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '8px 10px' }}><strong>Explanation:</strong> {full.explanation}</div>}

@@ -13,6 +13,7 @@ import useIsMobile from '../hooks/useIsMobile'
 import { API_URL } from '../config.js'
 import { installUnlockOnInteraction, playStudentQuestion, unlockAudio } from '../lib/sounds'
 import { questionColourFor, TEXT as CARD_TEXT } from '../lib/questionColour'
+import { optionOrderFor, storedOptionOrder } from '../lib/optionOrder'
 import { Bell, Check, CircleCheck, Clapperboard, ClipboardList, Hourglass, Lightbulb, Mic, MonitorSpeaker, TriangleAlert, Trophy, X } from 'lucide-react'
 import { Ico } from '../components/icons'
 
@@ -41,6 +42,13 @@ function StudentRoomPage() {
       (typeof currentQuestion.question === 'string' ? currentQuestion.question : '') || 'live')
     : null
   const cardColour = useMemo(() => (liveQuestionId ? questionColourFor(roomCode, liveQuestionId) : null), [roomCode, liveQuestionId])
+  // This student's own random option order for the live question (lib/optionOrder.js): display only,
+  // the card still keeps and sends the ORIGINAL option indices. Kept on reload.
+  const liveOptionCount = currentQuestion?.options?.length || 0
+  const optionOrder = useMemo(
+    () => (liveQuestionId ? optionOrderFor(roomCode, liveQuestionId, liveOptionCount) : []),
+    [roomCode, liveQuestionId, liveOptionCount]
+  )
   const [selectedOptions, setSelectedOptions] = useState([]) // Array for MSQ support
   const [submitted, setSubmitted] = useState(false)
   const [hasAnsweredPoll, setHasAnsweredPoll] = useState(false) // Track if student has answered at least one poll
@@ -645,13 +653,15 @@ function StudentRoomPage() {
 
               {/* Options */}
               <div style={{ display: 'grid', gap: '12px', marginBottom: '24px' }}>
-                {currentQuestion.options && currentQuestion.options.map((option, index) => {
+                {currentQuestion.options && optionOrder.map((index, position) => {
+                  // index = the ORIGINAL option index (kept and sent); position = where this student sees it.
+                  const option = currentQuestion.options[index]
                   const isMSQ = currentQuestion.type === 'MSQ'
                   const isSelected = isMSQ 
                     ? selectedOptions.includes(index)
                     : selectedOptions.length === 1 && selectedOptions[0] === index
                   const optionText = typeof option === 'string' ? option : option.text
-                  const optionLabel = String.fromCharCode(65 + index)
+                  const optionLabel = String.fromCharCode(65 + position)
                   
                   const handleOptionClick = () => {
                     if (submitted) return
@@ -902,11 +912,13 @@ function StudentRoomPage() {
                         
                         {/* All options - always shown */}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
-                          {(q.options || []).map((option, optIdx) => {
+                          {storedOptionOrder(roomCode, q._id, (q.options || []).length).map((optIdx, position) => {
+                            // Same order this student saw live (if this tab has it), original indices kept.
+                            const option = q.options[optIdx]
                             const pending = !!q.resultPending
                             const isSelected = q.selectedOptions?.includes(optIdx)
                             const isCorrect = option.isCorrect
-                            const letter = String.fromCharCode(65 + optIdx)
+                            const letter = String.fromCharCode(65 + position)
 
                             let bgColor = 'var(--bg-secondary)'
                             let borderColor = 'var(--border-color)'
